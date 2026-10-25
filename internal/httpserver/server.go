@@ -18,7 +18,7 @@ import (
 	"nativesso/internal/version"
 )
 
-//go:embed templates/*.html static/*.css
+//go:embed templates/*.html static/*
 var assets embed.FS
 
 type Backend interface {
@@ -78,6 +78,15 @@ type Backend interface {
 	DisableMFA(context.Context, string, string, string) error
 	CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error)
 	CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, error)
+	CreatePasskeyChallenge(context.Context, string, string, string, time.Duration) (string, error)
+	PasskeyChallenge(context.Context, string, string) (domain.User, string, error)
+	DeletePasskeyChallenge(context.Context, string) error
+	CreatePasskeyCredential(context.Context, string, domain.PasskeyCredential, string) error
+	ListPasskeyCredentials(context.Context, string) ([]domain.PasskeyCredential, error)
+	PasskeyCredential(context.Context, string) (domain.PasskeyCredential, error)
+	PasskeyLoginUser(context.Context, string) (domain.User, []domain.PasskeyCredential, error)
+	UpdatePasskeyUse(context.Context, string, string, uint32, string) error
+	DeletePasskeyCredential(context.Context, string, string, string) error
 }
 
 type handler struct {
@@ -125,6 +134,7 @@ type page struct {
 	TOTPSecret string
 	TOTPURI string
 	RecoveryCodes []string
+	Passkeys []domain.PasskeyCredential
 }
 
 type sessionKey struct{}
@@ -136,6 +146,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 		mux: http.NewServeMux(),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
+	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)
 	h.mux.HandleFunc("GET /health/live", h.health)
 	h.mux.HandleFunc("GET /health/ready", h.health)
 	h.mux.HandleFunc("GET /.well-known/openid-configuration", h.discovery)
@@ -152,11 +163,16 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /login", h.loginPost)
 	h.mux.HandleFunc("GET /login/mfa", h.loginMFAGet)
 	h.mux.HandleFunc("POST /login/mfa", h.loginMFAPost)
+	h.mux.HandleFunc("POST /login/passkey/begin", h.beginPasskeyLogin)
+	h.mux.HandleFunc("POST /login/passkey/finish", h.finishPasskeyLogin)
 	h.mux.HandleFunc("POST /logout", h.logout)
 	h.mux.HandleFunc("GET /account/security", h.accountSecurity)
 	h.mux.HandleFunc("POST /account/security/totp/begin", h.beginTOTP)
 	h.mux.HandleFunc("POST /account/security/totp/activate", h.activateTOTP)
 	h.mux.HandleFunc("POST /account/security/mfa/disable", h.disableMFA)
+	h.mux.HandleFunc("POST /account/security/passkeys/begin", h.beginPasskeyRegistration)
+	h.mux.HandleFunc("POST /account/security/passkeys/finish", h.finishPasskeyRegistration)
+	h.mux.HandleFunc("POST /account/security/passkeys/delete", h.deletePasskey)
 	h.mux.HandleFunc("GET /admin", h.admin)
 	h.mux.HandleFunc("POST /admin/users", h.createUser)
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
@@ -326,6 +342,7 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
 func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); _, _ = w.Write(data) }
+func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/passkeys.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); _, _ = w.Write(data) }
 func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
 func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
 func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }

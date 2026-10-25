@@ -6,9 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base32"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -19,8 +17,7 @@ import (
 
 func (s *Store) MFAStatus(ctx context.Context, userID string) (domain.MFAStatus, error) {
 	var status domain.MFAStatus
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT enabled,(SELECT COUNT(*) FROM mfa_recovery_codes r WHERE r.user_id=m.user_id AND r.used_at IS NULL) FROM user_mfa m WHERE user_id=$1`), userID).Scan(&status.Enabled, &status.RecoveryCodes)
-	if errors.Is(err, sql.ErrNoRows) { return status, nil }
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1 AND enabled=true),(SELECT COUNT(*) FROM mfa_recovery_codes WHERE user_id=$1 AND used_at IS NULL),(SELECT COUNT(*) FROM passkey_credentials WHERE user_id=$1)`), userID).Scan(&status.Enabled, &status.RecoveryCodes, &status.Passkeys)
 	return status, err
 }
 

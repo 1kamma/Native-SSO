@@ -153,6 +153,20 @@ type Session struct {
 type MFAStatus struct {
 	Enabled       bool
 	RecoveryCodes int
+	Passkeys      int
+}
+
+type PasskeyCredential struct {
+	ID         string
+	UserID     string
+	Name       string
+	PublicKey  []byte
+	Algorithm  int64
+	SignCount  uint32
+	Transports string
+	AAGUID     string
+	CreatedAt  time.Time
+	LastUsedAt *time.Time
 }
 
 type OIDCClient struct {

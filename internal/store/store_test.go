@@ -57,6 +57,25 @@ func TestSQLiteTOTPRecoveryAndLoginChallenge(t *testing.T) {
 	status, err = database.MFAStatus(ctx, admin.ID); if err != nil || status.Enabled { t.Fatalf("disabled status: %#v %v", status, err) }
 }
 
+func TestSQLitePasskeyCredentialAndChallengeLifecycle(t *testing.T) {
+	ctx:=context.Background();database,err:=Open(ctx,"sqlite","file:"+filepath.Join(t.TempDir(),"passkeys.db"));if err!=nil{t.Fatal(err)};defer database.Close()
+	if err=database.Migrate(ctx);err!=nil{t.Fatal(err)}
+	if err=database.CreateInitialAdmin(ctx,"passkey-admin","admin@example.com","Administrator","correct horse battery staple","127.0.0.1:1234");err!=nil{t.Fatal(err)}
+	admin,err:=database.Authenticate(ctx,"passkey-admin","correct horse battery staple");if err!=nil{t.Fatal(err)}
+	challenge,err:=database.CreatePasskeyChallenge(ctx,admin.ID,"registration","",time.Minute);if err!=nil{t.Fatal(err)}
+	owner,next,err:=database.PasskeyChallenge(ctx,challenge,"registration");if err!=nil||owner.ID!=admin.ID||next!=""{t.Fatalf("challenge owner=%#v next=%q err=%v",owner,next,err)}
+	credential:=domain.PasskeyCredential{ID:"credential-id",UserID:admin.ID,Name:"Laptop",PublicKey:[]byte{1,2,3},Algorithm:-7,SignCount:1,Transports:"internal"}
+	if err=database.CreatePasskeyCredential(ctx,admin.ID,credential,"127.0.0.1:1234");err!=nil{t.Fatal(err)}
+	if err=database.DeletePasskeyChallenge(ctx,challenge);err!=nil{t.Fatal(err)}
+	if _,_,err=database.PasskeyChallenge(ctx,challenge,"registration");err==nil{t.Fatal("reused registration challenge")}
+	status,err:=database.MFAStatus(ctx,admin.ID);if err!=nil||status.Passkeys!=1{t.Fatalf("status=%#v err=%v",status,err)}
+	user,credentials,err:=database.PasskeyLoginUser(ctx,"passkey-admin");if err!=nil||user.ID!=admin.ID||len(credentials)!=1{t.Fatalf("login user=%#v credentials=%#v err=%v",user,credentials,err)}
+	if err=database.UpdatePasskeyUse(ctx,admin.ID,credential.ID,2,"127.0.0.1:1234");err!=nil{t.Fatal(err)}
+	if err=database.UpdatePasskeyUse(ctx,admin.ID,credential.ID,2,"127.0.0.1:1234");err==nil{t.Fatal("accepted repeated nonzero counter")}
+	if err=database.DeletePasskeyCredential(ctx,admin.ID,credential.ID,"127.0.0.1:1234");err!=nil{t.Fatal(err)}
+	status,err=database.MFAStatus(ctx,admin.ID);if err!=nil||status.Passkeys!=0{t.Fatalf("status after delete=%#v err=%v",status,err)}
+}
+
 func TestPostgresTOTPRecoveryAndLoginChallenge(t *testing.T) {
 	databaseURL := os.Getenv("NATIVESSO_TEST_POSTGRES_URL"); if databaseURL == "" { t.Skip("NATIVESSO_TEST_POSTGRES_URL is not set") }
 	ctx := context.Background()

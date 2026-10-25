@@ -33,7 +33,10 @@
   authenticate by exact-entry bind, and run scheduled full reconciliations with
   durable multi-worker leases; incremental change tracking remains
 - TOTP with encrypted secrets, replay protection and single-use recovery codes
-  is implemented; WebAuthn/passkeys remain
+  is implemented
+- WebAuthn passkey enrollment and username-first passwordless login are
+  implemented with origin/RP-ID binding, ES256, Ed25519 and RS256 credentials,
+  durable challenges and signature-counter replay protection
 - Authentication policy evaluation and step-up rules
 - Email, scheduled tasks and event notifications
 

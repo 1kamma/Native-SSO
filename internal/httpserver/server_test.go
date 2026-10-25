@@ -71,6 +71,15 @@ func (fakeBackend) VerifySecondFactor(context.Context, string, string) error { r
 func (fakeBackend) DisableMFA(context.Context, string, string, string) error { return nil }
 func (fakeBackend) CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error) { return "", nil }
 func (fakeBackend) CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, error) { return domain.User{}, "", nil }
+func (fakeBackend) CreatePasskeyChallenge(context.Context, string, string, string, time.Duration) (string, error) { return "", nil }
+func (fakeBackend) PasskeyChallenge(context.Context, string, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }
+func (fakeBackend) DeletePasskeyChallenge(context.Context, string) error { return nil }
+func (fakeBackend) CreatePasskeyCredential(context.Context, string, domain.PasskeyCredential, string) error { return nil }
+func (fakeBackend) ListPasskeyCredentials(context.Context, string) ([]domain.PasskeyCredential, error) { return nil, nil }
+func (fakeBackend) PasskeyCredential(context.Context, string) (domain.PasskeyCredential, error) { return domain.PasskeyCredential{}, context.Canceled }
+func (fakeBackend) PasskeyLoginUser(context.Context, string) (domain.User, []domain.PasskeyCredential, error) { return domain.User{}, nil, context.Canceled }
+func (fakeBackend) UpdatePasskeyUse(context.Context, string, string, uint32, string) error { return nil }
+func (fakeBackend) DeletePasskeyCredential(context.Context, string, string, string) error { return nil }
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -115,6 +124,17 @@ func TestPasswordLoginRedirectsToMFAChallenge(t *testing.T) {
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/login/mfa" { t.Fatalf("unexpected MFA redirect %d %q", response.Code, response.Header().Get("Location")) }
 	found := false; for _, cookie := range response.Result().Cookies() { if cookie.Name == "nativesso_mfa_challenge" && cookie.Value == "opaque-challenge" && cookie.HttpOnly { found = true } }
 	if !found { t.Fatal("MFA challenge cookie was not set") }
+}
+
+type passkeyBeginBackend struct{ fakeBackend }
+func (passkeyBeginBackend) PasskeyLoginUser(context.Context,string)(domain.User,[]domain.PasskeyCredential,error){return domain.User{ID:"user-1",Username:"alice",Active:true},[]domain.PasskeyCredential{{ID:"Y3JlZGVudGlhbA",UserID:"user-1"}},nil}
+func (passkeyBeginBackend) CreatePasskeyChallenge(context.Context,string,string,string,time.Duration)(string,error){return "challenge-value",nil}
+
+func TestPasskeyLoginBeginReturnsBoundOptions(t *testing.T) {
+	form:=url.Values{"csrf":{"csrf-token"},"username":{"alice"},"next":{"/admin"}}
+	request:=httptest.NewRequest(http.MethodPost,"/login/passkey/begin",strings.NewReader(form.Encode()));request.Header.Set("Content-Type","application/x-www-form-urlencoded");request.AddCookie(&http.Cookie{Name:"nativesso_login_csrf",Value:"csrf-token"})
+	response:=httptest.NewRecorder();New(config.Config{Issuer:"https://sso.example.com"},passkeyBeginBackend{}).ServeHTTP(response,request)
+	if response.Code!=http.StatusOK||!strings.Contains(response.Body.String(),`"challenge":"challenge-value"`)||!strings.Contains(response.Body.String(),`"rpId":"sso.example.com"`){t.Fatalf("unexpected options %d: %s",response.Code,response.Body.String())}
 }
 
 type ldapWebBackend struct {

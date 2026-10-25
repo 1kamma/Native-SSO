@@ -186,3 +186,19 @@ CREATE TABLE IF NOT EXISTS ldap_transport_settings (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO nativesso_schema(version) VALUES (11) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS passkey_credentials (
+    id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name text NOT NULL, public_key bytea NOT NULL, algorithm bigint NOT NULL,
+    sign_count bigint NOT NULL DEFAULT 0, transports text NOT NULL DEFAULT '',
+    aaguid text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS passkey_credentials_user_idx ON passkey_credentials(user_id);
+CREATE TABLE IF NOT EXISTS passkey_challenges (
+    challenge_hash bytea PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    ceremony text NOT NULL CHECK (ceremony IN ('registration','authentication')),
+    next_path text NOT NULL DEFAULT '', expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS passkey_challenge_expiry_idx ON passkey_challenges(expires_at);
+INSERT INTO nativesso_schema(version) VALUES (12) ON CONFLICT (version) DO NOTHING;

@@ -1,0 +1,88 @@
+"use strict";
+
+function decodeBase64URL(value) {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((value.length + 3) % 4);
+  return Uint8Array.from(atob(padded), character => character.charCodeAt(0));
+}
+
+function encodeBase64URL(value) {
+  let binary = "";
+  for (const byte of new Uint8Array(value)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function creationOptions(value) {
+  const options = value.publicKey;
+  options.challenge = decodeBase64URL(options.challenge);
+  options.user.id = decodeBase64URL(options.user.id);
+  options.excludeCredentials = (options.excludeCredentials || []).map(item => ({...item, id: decodeBase64URL(item.id)}));
+  return {publicKey: options};
+}
+
+function requestOptions(value) {
+  const options = value.publicKey;
+  options.challenge = decodeBase64URL(options.challenge);
+  options.allowCredentials = (options.allowCredentials || []).map(item => ({...item, id: decodeBase64URL(item.id)}));
+  return {publicKey: options};
+}
+
+function serializeCredential(credential) {
+  const response = credential.response;
+  const value = {id: credential.id, rawId: encodeBase64URL(credential.rawId), type: credential.type, response: {clientDataJSON: encodeBase64URL(response.clientDataJSON)}};
+  if (response.attestationObject) {
+    value.response.attestationObject = encodeBase64URL(response.attestationObject);
+    value.response.transports = response.getTransports ? response.getTransports() : [];
+  } else {
+    value.response.authenticatorData = encodeBase64URL(response.authenticatorData);
+    value.response.signature = encodeBase64URL(response.signature);
+    value.response.userHandle = response.userHandle ? encodeBase64URL(response.userHandle) : "";
+  }
+  return JSON.stringify(value);
+}
+
+async function postForm(path, fields) {
+  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: new URLSearchParams(fields), credentials: "same-origin"});
+  if (!response.ok) throw new Error((await response.text()).trim() || "The passkey operation failed.");
+  return response.json();
+}
+
+function showPasskeyError(error) {
+  const target = document.getElementById("passkey-error");
+  if (!target) return;
+  target.textContent = error && error.message ? error.message : "The passkey operation failed.";
+  target.hidden = false;
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const register = document.getElementById("passkey-register");
+  if (register) register.addEventListener("click", async () => {
+    try {
+      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      const csrf = register.dataset.csrf;
+      const verification = document.getElementById("passkey-verification").value;
+      if (!verification) throw new Error("Enter your current password or verification code.");
+      const options = await postForm("/account/security/passkeys/begin", {csrf, verification});
+      const credential = await navigator.credentials.create(creationOptions(options));
+      if (!credential) throw new Error("Passkey registration was cancelled.");
+      const result = await postForm("/account/security/passkeys/finish", {csrf, name: document.getElementById("passkey-name").value, credential: serializeCredential(credential)});
+      window.location.assign(result.redirect);
+    } catch (error) { showPasskeyError(error); }
+  });
+
+  const login = document.getElementById("passkey-login");
+  if (login) login.addEventListener("click", async () => {
+    try {
+      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      const form = document.getElementById("login-form");
+      const username = form.elements.username.value.trim();
+      if (!username) throw new Error("Enter your username before using a passkey.");
+      const csrf = form.elements.csrf.value;
+      const next = form.elements.next.value;
+      const options = await postForm("/login/passkey/begin", {csrf, username, next});
+      const credential = await navigator.credentials.get(requestOptions(options));
+      if (!credential) throw new Error("Passkey sign-in was cancelled.");
+      const result = await postForm("/login/passkey/finish", {csrf, credential: serializeCredential(credential)});
+      window.location.assign(result.redirect);
+    } catch (error) { showPasskeyError(error); }
+  });
+});

@@ -10,8 +10,10 @@ The security boundary separates protocol handling, authentication factors,
 policy evaluation and persistence. The current narrow OIDC provider uses Go's
 standard cryptographic library and remains opt-in while protocol conformance is
 tested. Broader OAuth features will be added only with maintained protocol
-components and explicit interoperability tests. WebAuthn and LDAP will likewise
-use maintained protocol libraries.
+components and explicit interoperability tests. The WebAuthn slice validates
+the ceremony, authenticator data and the limited COSE algorithms advertised by
+NativeSSO; interoperability and independent security review remain release
+gates.
 
 The server owns browser sessions, OIDC endpoints, self-service pages and the
 administration API. The worker claims durable PostgreSQL jobs for LDAP sync,

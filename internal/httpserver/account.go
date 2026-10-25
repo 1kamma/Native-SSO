@@ -46,7 +46,9 @@ func (h *handler) disableMFA(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) accountSecurityPage(r *http.Request, session domain.Session) (page, error) {
 	status, err := h.backend.MFAStatus(r.Context(), session.User.ID)
-	return page{Title: "Account security", User: &session.User, CSRF: session.CSRFToken, MFAStatus: status}, err
+	if err != nil { return page{}, err }
+	passkeys, err := h.backend.ListPasskeyCredentials(r.Context(), session.User.ID)
+	return page{Title: "Account security", User: &session.User, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys}, err
 }
 
 func (h *handler) renderAccountSecurityError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {

@@ -102,6 +102,21 @@ Both drivers are compiled into the same CGO-free binary.
 
 ## Multifactor authentication
 
+### Passkeys
+
+Sign in normally and open `/account/security` to register a platform passkey or
+hardware security key. Registration requires the current password, or a current
+TOTP/recovery code when TOTP is enabled. The login page then supports
+username-first passwordless sign-in with that passkey.
+
+Passkeys are bound to the hostname in `NATIVESSO_ISSUER`, so configure the final
+HTTPS issuer before enrolling them. NativeSSO validates the WebAuthn challenge,
+origin, relying-party ID, user presence, credential ownership, signature and
+signature counter. ES256, Ed25519 and RS256 credentials are accepted. Challenge
+records expire after five minutes and are consumed after successful use.
+
+### Authenticator applications and recovery codes
+
 Generate one encryption key before allowing users to enroll an authenticator:
 
 ```bash
