@@ -21,3 +21,11 @@ func TestAcceptsHTTPSIssuer(t *testing.T) {
 		t.Fatalf("unexpected issuer %q", cfg.Issuer)
 	}
 }
+
+func TestSQLiteGetsLocalDefaultDatabase(t *testing.T) {
+	t.Setenv("NATIVESSO_DATABASE_DRIVER", "sqlite")
+	t.Setenv("NATIVESSO_DATABASE_URL", "")
+	cfg, err := Load()
+	if err != nil { t.Fatal(err) }
+	if cfg.DatabaseURL != "file:nativesso.db" { t.Fatalf("unexpected SQLite URL %q", cfg.DatabaseURL) }
+}

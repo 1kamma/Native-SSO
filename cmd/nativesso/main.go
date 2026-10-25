@@ -53,13 +53,13 @@ func runServer() error {
 	}
 	ctx, stop := shutdownContext()
 	defer stop()
-	database, err := store.Open(ctx, cfg.DatabaseURL)
+	database, err := store.Open(ctx, cfg.DatabaseDriver, cfg.DatabaseURL)
 	if err != nil {
-		return fmt.Errorf("connect PostgreSQL: %w", err)
+		return fmt.Errorf("connect %s database: %w", cfg.DatabaseDriver, err)
 	}
 	defer database.Close()
 	if err := database.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate PostgreSQL: %w", err)
+		return fmt.Errorf("migrate %s database: %w", cfg.DatabaseDriver, err)
 	}
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,

@@ -2,8 +2,9 @@
 
 NativeSSO is designed as one statically linked Go executable with role
 subcommands. The same artifact runs the HTTP server, background worker,
-migrations and future remote outposts. PostgreSQL is the durable source of
-truth; no Redis service is planned.
+migrations and future remote outposts. PostgreSQL and SQLite are supported
+storage backends; no Redis service is planned. SQLite is limited to one
+NativeSSO node, while PostgreSQL supports multi-node deployments.
 
 The security boundary separates protocol handling, authentication factors,
 policy evaluation and persistence. OIDC will use a reviewed provider library

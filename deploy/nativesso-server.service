@@ -8,6 +8,7 @@ Type=exec
 User=nativesso
 Group=nativesso
 EnvironmentFile=/etc/nativesso/nativesso.env
+StateDirectory=nativesso
 ExecStart=/usr/local/bin/nativesso server
 Restart=on-failure
 RestartSec=5

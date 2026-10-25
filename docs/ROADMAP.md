@@ -7,11 +7,11 @@
 - Strict configuration validation and health endpoints
 - Hardened systemd unit templates
 - CI tests and tagged GitHub Release workflow
-- Initial PostgreSQL identity schema
+- Initial PostgreSQL and SQLite identity schemas
 
 ## Milestone 1 — usable core SSO
 
-- PostgreSQL migrations and durable jobs
+- Database migrations and durable jobs
 - Users, nested groups, service accounts and RBAC
 - Password authentication with Argon2id
 - OIDC authorization-code flow, PKCE, refresh rotation, discovery and JWKS
@@ -43,11 +43,10 @@
 - High availability, key rotation, backup/restore and air-gapped updates
 - Device posture, risk policies and enterprise connectors
 
-## Milestone 5 — portable databases
+## Milestone 5 — database portability and MySQL
 
-- Storage abstraction with PostgreSQL, SQLite and MySQL implementations
-- PostgreSQL for high-availability and production clusters
-- SQLite for one-node and evaluation deployments with online backup support
+- PostgreSQL and SQLite storage implementations are introduced before this milestone
+- SQLite online backup, integrity checks and operational tooling
 - MySQL 8-compatible migrations, locking and durable job claiming
 - Database selection through configuration and build tags
 - Upgrade, rollback and behavioral parity tests against every database

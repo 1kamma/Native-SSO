@@ -7,9 +7,12 @@ CGO_ENABLED ?= 0
 TAGS ?=
 LDFLAGS ?= -s -w -X nativesso/internal/version.Version=$(VERSION)
 
-.PHONY: build build-amd64 build-arm64 release test fmt vet clean
+.PHONY: deps build build-amd64 build-arm64 release test fmt vet clean
 
-build:
+deps:
+	$(GO) mod tidy
+
+build: deps
 	mkdir -p $(OUTPUT)
 	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) \
 		$(GO) build -trimpath -buildvcs=false -tags "$(TAGS)" \
@@ -24,7 +27,7 @@ build-arm64:
 release: test build-amd64 build-arm64
 	cd $(OUTPUT) && sha256sum nativesso-linux-amd64 nativesso-linux-arm64 > SHA256SUMS
 
-test:
+test: deps
 	$(GO) test ./...
 
 fmt:
