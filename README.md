@@ -153,5 +153,15 @@ NATIVESSO_RADIUS_SECRET='replace-with-a-long-random-secret' \
 ./dist/nativesso-linux-amd64 radius
 ```
 
-CHAP, MS-CHAPv2, EAP, per-client secrets, reply attributes and the management
-interface remain later Milestone 3 work.
+CHAP, MS-CHAPv2, EAP and reply attributes remain later Milestone 3 work.
+
+Administrators with the `radius.manage` permission can open `/admin/radius` to
+configure the UDP listener and create network clients. Each client receives a
+random one-time shared secret and can independently allow PAP and accounting.
+The server chooses the most specific matching CIDR. Restart
+`nativesso-radius.service` after configuration changes.
+
+The environment secret and allowed network remain a first-run fallback. Once a
+managed client exists, the database client list is authoritative. Shared
+secrets must remain recoverable by the RADIUS process, so protect access to the
+NativeSSO database and configuration interface.

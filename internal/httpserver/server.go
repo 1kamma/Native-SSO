@@ -54,6 +54,11 @@ type Backend interface {
 	SigningKey(context.Context) (*rsa.PrivateKey, string, error)
 	LDAPSettings(context.Context, domain.LDAPSettings) (domain.LDAPSettings, error)
 	UpdateLDAPSettings(context.Context, string, domain.LDAPSettings, string) error
+	RADIUSSettings(context.Context, domain.RADIUSSettings) (domain.RADIUSSettings, error)
+	UpdateRADIUSSettings(context.Context, string, domain.RADIUSSettings, string) error
+	ListRADIUSClients(context.Context) ([]domain.RADIUSClient, error)
+	CreateRADIUSClient(context.Context, string, string, string, bool, bool, string) (domain.RADIUSClient, string, error)
+	SetRADIUSClientActive(context.Context, string, string, bool, string) error
 }
 
 type handler struct {
@@ -81,6 +86,10 @@ type page struct {
 	Next    string
 	Authorize map[string]string
 	LDAPSettings *domain.LDAPSettings
+	RADIUSSettings *domain.RADIUSSettings
+	RADIUSClients []domain.RADIUSClient
+	RADIUSClient *domain.RADIUSClient
+	RADIUSSecret string
 	Saved bool
 	Version string
 }
@@ -123,6 +132,10 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/audit", h.auditEvents)
 	h.mux.HandleFunc("GET /admin/ldap", h.ldapSettings)
 	h.mux.HandleFunc("POST /admin/ldap", h.updateLDAPSettings)
+	h.mux.HandleFunc("GET /admin/radius", h.radiusSettings)
+	h.mux.HandleFunc("POST /admin/radius", h.updateRADIUSSettings)
+	h.mux.HandleFunc("POST /admin/radius/clients", h.createRADIUSClient)
+	h.mux.HandleFunc("POST /admin/radius/clients/status", h.setRADIUSClientStatus)
 	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
@@ -250,6 +263,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"users.read", "/admin"}, {"groups.read", "/admin/groups"},
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
+		{"radius.manage", "/admin/radius"},
 		{"audit.read", "/admin/audit"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }

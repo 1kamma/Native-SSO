@@ -43,3 +43,8 @@ func TestValidateLDAPSettings(t *testing.T) {
 	public.TLSCertFile, public.TLSKeyFile = "/cert", "/key"
 	if err := ValidateLDAPSettings(public); err != nil { t.Fatal(err) }
 }
+
+func TestValidateRADIUSSettings(t *testing.T) {
+	if err := ValidateRADIUSSettings(domain.RADIUSSettings{ListenAddress: "0.0.0.0:1812"}); err != nil { t.Fatal(err) }
+	if err := ValidateRADIUSSettings(domain.RADIUSSettings{ListenAddress: "1812"}); err == nil { t.Fatal("accepted an invalid listener") }
+}

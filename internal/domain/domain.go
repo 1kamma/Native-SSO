@@ -68,6 +68,21 @@ type LDAPSettings struct {
 	SearchLimit    int
 }
 
+type RADIUSSettings struct {
+	ListenAddress string
+}
+
+type RADIUSClient struct {
+	ID              string
+	Name            string
+	Network         string
+	Secret          string
+	AllowPAP        bool
+	AllowAccounting bool
+	Active          bool
+	CreatedAt       time.Time
+}
+
 type Session struct {
 	User      User
 	CSRFToken string

@@ -43,10 +43,11 @@
   schema/attribute mappings and richer access policies remain
 - Forward-auth and reverse-proxy outpost
 - Native RADIUS server role now provides PAP authentication, authenticated
-  responses, CIDR restriction and basic accounting acknowledgement; per-client
-  secrets, CHAP/MS-CHAPv2/EAP, policies and role/group mappings remain
-- RADIUS administration interface for network clients, permitted methods,
-  reply attributes, session accounting and authentication-event inspection
+  responses, per-client CIDR/secret selection and basic accounting
+  acknowledgement; CHAP/MS-CHAPv2/EAP, policies and role/group mappings remain
+- RADIUS administration now manages the listener, CIDR clients, per-client
+  secrets, PAP/accounting permissions, status and audited authentication
+  events; reply attributes and detailed session inspection remain
 - Social OIDC sources and account linking
 
 ## Milestone 4 — parity and operations

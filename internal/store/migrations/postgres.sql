@@ -102,3 +102,14 @@ CREATE TABLE IF NOT EXISTS ldap_settings (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO nativesso_schema(version) VALUES (4) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS radius_settings (
+    id smallint PRIMARY KEY CHECK (id = 1), listen_address text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS radius_clients (
+    id text PRIMARY KEY, name text NOT NULL UNIQUE, network text NOT NULL UNIQUE,
+    shared_secret text NOT NULL, allow_pap boolean NOT NULL DEFAULT true,
+    allow_accounting boolean NOT NULL DEFAULT true, active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO nativesso_schema(version) VALUES (5) ON CONFLICT (version) DO NOTHING;

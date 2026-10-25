@@ -2,6 +2,7 @@ package radiusserver
 
 import (
 	"crypto/md5"
+	"net"
 	"testing"
 )
 
@@ -28,4 +29,14 @@ func TestParseAccessRequest(t *testing.T) {
 
 func TestRejectsShortSharedSecret(t *testing.T) {
 	if _, err := New(Config{Secret: "short", AllowedNetwork: "127.0.0.0/8"}, nil); err == nil { t.Fatal("accepted a short secret") }
+}
+
+func TestMostSpecificClientNetworkWins(t *testing.T) {
+	server, err := New(Config{Clients: []Client{
+		{Name: "site", Network: "192.0.2.0/24", Secret: "site-secret-long-enough", AllowPAP: true},
+		{Name: "switch", Network: "192.0.2.10/32", Secret: "switch-secret-long-enough", AllowPAP: true},
+	}}, nil)
+	if err != nil { t.Fatal(err) }
+	client := server.clientForIP(net.ParseIP("192.0.2.10"))
+	if client == nil || client.Name != "switch" { t.Fatalf("unexpected client %#v", client) }
 }

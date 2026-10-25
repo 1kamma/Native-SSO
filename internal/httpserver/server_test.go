@@ -47,6 +47,11 @@ func (fakeBackend) UserByAccessToken(context.Context, string) (domain.User, stri
 func (fakeBackend) SigningKey(context.Context) (*rsa.PrivateKey, string, error) { return nil, "", context.Canceled }
 func (fakeBackend) LDAPSettings(_ context.Context, defaults domain.LDAPSettings) (domain.LDAPSettings, error) { return defaults, nil }
 func (fakeBackend) UpdateLDAPSettings(context.Context, string, domain.LDAPSettings, string) error { return nil }
+func (fakeBackend) RADIUSSettings(_ context.Context, defaults domain.RADIUSSettings) (domain.RADIUSSettings, error) { return defaults, nil }
+func (fakeBackend) UpdateRADIUSSettings(context.Context, string, domain.RADIUSSettings, string) error { return nil }
+func (fakeBackend) ListRADIUSClients(context.Context) ([]domain.RADIUSClient, error) { return nil, nil }
+func (fakeBackend) CreateRADIUSClient(context.Context, string, string, string, bool, bool, string) (domain.RADIUSClient, string, error) { return domain.RADIUSClient{}, "", nil }
+func (fakeBackend) SetRADIUSClientActive(context.Context, string, string, bool, string) error { return nil }
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)

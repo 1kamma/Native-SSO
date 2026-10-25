@@ -20,14 +20,30 @@ type Backend interface {
 	Audit(context.Context, string, string, string, map[string]any) error
 }
 
-type Config struct { ListenAddress, Secret, AllowedNetwork string }
-type Server struct { config Config; backend Backend; network *net.IPNet; connection net.PacketConn }
+type Client struct {
+	Name, Network, Secret string
+	AllowPAP, AllowAccounting bool
+}
+type Config struct {
+	ListenAddress string
+	Clients []Client
+	Secret, AllowedNetwork string
+}
+type runtimeClient struct { Client; network *net.IPNet }
+type Server struct { config Config; backend Backend; clients []runtimeClient; connection net.PacketConn }
 
 func New(config Config, backend Backend) (*Server, error) {
-	if len(config.Secret) < 16 { return nil, fmt.Errorf("NATIVESSO_RADIUS_SECRET must contain at least 16 characters") }
-	_, network, err := net.ParseCIDR(config.AllowedNetwork)
-	if err != nil { return nil, fmt.Errorf("invalid NATIVESSO_RADIUS_ALLOWED_NETWORK: %w", err) }
-	return &Server{config: config, backend: backend, network: network}, nil
+	if len(config.Clients) == 0 && (config.Secret != "" || config.AllowedNetwork != "") { config.Clients = []Client{{Name: "legacy", Network: config.AllowedNetwork, Secret: config.Secret, AllowPAP: true, AllowAccounting: true}} }
+	if len(config.Clients) == 0 { return nil, fmt.Errorf("at least one active RADIUS client is required") }
+	clients := make([]runtimeClient, 0, len(config.Clients))
+	for _, client := range config.Clients {
+		if len(client.Secret) < 16 { return nil, fmt.Errorf("RADIUS client %q secret must contain at least 16 characters", client.Name) }
+		_, network, err := net.ParseCIDR(client.Network)
+		if err != nil { return nil, fmt.Errorf("RADIUS client %q has invalid network: %w", client.Name, err) }
+		if !client.AllowPAP && !client.AllowAccounting { return nil, fmt.Errorf("RADIUS client %q has no enabled methods", client.Name) }
+		clients = append(clients, runtimeClient{Client: client, network: network})
+	}
+	return &Server{config: config, backend: backend, clients: clients}, nil
 }
 
 func (s *Server) ListenAndServe() error {
@@ -47,22 +63,25 @@ func (s *Server) Shutdown() error { if s.connection == nil { return nil }; retur
 
 func (s *Server) handle(packet []byte, remote net.Addr) {
 	ip := remoteIP(remote)
-	if ip == nil || !s.network.Contains(ip) { slog.Warn("RADIUS packet outside allowed network", "remote", remote.String()); return }
+	client := s.clientForIP(ip)
+	if client == nil { slog.Warn("RADIUS packet from unknown client", "remote", remote.String()); return }
 	request, err := parsePacket(packet)
 	if err != nil { slog.Debug("invalid RADIUS packet", "remote", remote.String(), "error", err); return }
-	secret := []byte(s.config.Secret)
+	secret := []byte(client.Secret)
 	if request.messageAuthenticator != nil && !validMessageAuthenticator(packet, secret, request.messageAuthenticatorOffset, request.messageAuthenticator) { return }
 	switch request.code {
 	case 1:
-		s.handleAccessRequest(request, remote, secret)
+		if !client.AllowPAP { return }
+		s.handleAccessRequest(request, remote, secret, client.Name)
 	case 4:
+		if !client.AllowAccounting { return }
 		if !validAccountingRequest(packet, secret) { return }
-		_ = s.backend.Audit(context.Background(), "", "radius.accounting", remote.String(), map[string]any{"username": request.username})
+		_ = s.backend.Audit(context.Background(), "", "radius.accounting", remote.String(), map[string]any{"username": request.username, "client": client.Name})
 		s.writeResponse(request, remote, 5, nil, secret)
 	}
 }
 
-func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secret []byte) {
+func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secret []byte, client string) {
 	if request.username == "" || len(request.encryptedPassword) == 0 {
 		s.writeResponse(request, remote, 3, nil, secret)
 		return
@@ -71,12 +90,24 @@ func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secr
 	if err != nil { s.writeResponse(request, remote, 3, nil, secret); return }
 	user, err := s.backend.Authenticate(context.Background(), request.username, password)
 	if err != nil {
-		_ = s.backend.Audit(context.Background(), "", "radius.access_rejected", remote.String(), map[string]any{"username": request.username})
+		_ = s.backend.Audit(context.Background(), "", "radius.access_rejected", remote.String(), map[string]any{"username": request.username, "client": client})
 		s.writeResponse(request, remote, 3, nil, secret)
 		return
 	}
-	_ = s.backend.Audit(context.Background(), user.ID, "radius.access_accepted", remote.String(), map[string]any{})
+	_ = s.backend.Audit(context.Background(), user.ID, "radius.access_accepted", remote.String(), map[string]any{"client": client})
 	s.writeResponse(request, remote, 2, nil, secret)
+}
+
+func (s *Server) clientForIP(ip net.IP) *runtimeClient {
+	if ip == nil { return nil }
+	bestBits := -1
+	var best *runtimeClient
+	for index := range s.clients {
+		if !s.clients[index].network.Contains(ip) { continue }
+		ones, _ := s.clients[index].network.Mask.Size()
+		if ones > bestBits { bestBits, best = ones, &s.clients[index] }
+	}
+	return best
 }
 
 func (s *Server) writeResponse(request radiusPacket, remote net.Addr, code byte, attributes []byte, secret []byte) {

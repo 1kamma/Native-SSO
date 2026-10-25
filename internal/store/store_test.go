@@ -46,6 +46,26 @@ func TestSQLiteLDAPSettings(t *testing.T) {
 	if err != nil || loaded != settings { t.Fatalf("loaded: %#v %v", loaded, err) }
 }
 
+func TestSQLiteRADIUSConfiguration(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "radius-settings.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	defaults := domain.RADIUSSettings{ListenAddress: "127.0.0.1:1812"}
+	settings, err := database.RADIUSSettings(ctx, defaults)
+	if err != nil || settings != defaults { t.Fatalf("defaults: %#v %v", settings, err) }
+	settings.ListenAddress = "0.0.0.0:1812"
+	if err = database.UpdateRADIUSSettings(ctx, "", settings, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	client, secret, err := database.CreateRADIUSClient(ctx, "", "Core switch", "192.0.2.10/32", true, true, "127.0.0.1:1234")
+	if err != nil || len(secret) < 16 { t.Fatalf("client: %#v %q %v", client, secret, err) }
+	active, err := database.ActiveRADIUSClients(ctx)
+	if err != nil || len(active) != 1 || active[0].Secret != secret { t.Fatalf("active: %#v %v", active, err) }
+	if err = database.SetRADIUSClientActive(ctx, "", client.ID, false, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	active, err = database.ActiveRADIUSClients(ctx)
+	if err != nil || len(active) != 0 { t.Fatalf("disabled client remained active: %#v %v", active, err) }
+}
+
 func TestSQLiteOIDCLifecycle(t *testing.T) {
 	ctx := context.Background()
 	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "oidc.db"))

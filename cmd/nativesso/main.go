@@ -135,10 +135,20 @@ func runRADIUS() error {
 	database, err := openDatabase(ctx, cfg)
 	if err != nil { return err }
 	defer database.Close()
-	server, err := radiusserver.New(radiusserver.Config{ListenAddress: cfg.RADIUSListenAddress, Secret: cfg.RADIUSSecret, AllowedNetwork: cfg.RADIUSAllowedNetwork}, database)
+	settings, err := database.RADIUSSettings(ctx, cfg.DefaultRADIUSSettings())
+	if err != nil { return fmt.Errorf("load RADIUS settings: %w", err) }
+	if err = config.ValidateRADIUSSettings(settings); err != nil { return fmt.Errorf("invalid RADIUS settings: %w", err) }
+	stored, err := database.ActiveRADIUSClients(ctx)
+	if err != nil { return fmt.Errorf("load RADIUS clients: %w", err) }
+	allClients, err := database.ListRADIUSClients(ctx)
+	if err != nil { return fmt.Errorf("load RADIUS client status: %w", err) }
+	clients := make([]radiusserver.Client, 0, len(stored)+1)
+	for _, client := range stored { clients = append(clients, radiusserver.Client{Name: client.Name, Network: client.Network, Secret: client.Secret, AllowPAP: client.AllowPAP, AllowAccounting: client.AllowAccounting}) }
+	if len(allClients) == 0 && cfg.RADIUSSecret != "" { clients = append(clients, radiusserver.Client{Name: "environment fallback", Network: cfg.RADIUSAllowedNetwork, Secret: cfg.RADIUSSecret, AllowPAP: true, AllowAccounting: true}) }
+	server, err := radiusserver.New(radiusserver.Config{ListenAddress: settings.ListenAddress, Clients: clients}, database)
 	if err != nil { return err }
 	done := make(chan error, 1)
-	go func() { slog.Info("RADIUS server listening", "address", cfg.RADIUSListenAddress, "allowed_network", cfg.RADIUSAllowedNetwork); done <- server.ListenAndServe() }()
+	go func() { slog.Info("RADIUS server listening", "address", settings.ListenAddress, "clients", len(clients)); done <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done(): return server.Shutdown()
 	case err = <-done: return err
