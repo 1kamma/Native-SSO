@@ -1,62 +1,184 @@
 package httpserver
 
 import (
-	"encoding/json"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"html/template"
+	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 
 	"nativesso/internal/config"
+	"nativesso/internal/domain"
 	"nativesso/internal/version"
 )
 
-type handler struct {
-	config config.Config
-	mux    *http.ServeMux
+//go:embed templates/*.html static/*.css
+var assets embed.FS
+
+type Backend interface {
+	Initialized(context.Context) (bool, error)
+	CreateInitialAdmin(context.Context, string, string, string, string, string) error
+	Authenticate(context.Context, string, string) (domain.User, error)
+	CreateSession(context.Context, string, time.Duration, string) (string, string, error)
+	Session(context.Context, string) (domain.Session, error)
+	DeleteSession(context.Context, string) error
+	ListUsers(context.Context) ([]domain.User, error)
+	CreateUser(context.Context, string, string, string, string, string, string) error
 }
 
-func New(cfg config.Config) http.Handler {
-	h := &handler{config: cfg, mux: http.NewServeMux()}
+type handler struct {
+	config    config.Config
+	backend   Backend
+	templates *template.Template
+	mux       *http.ServeMux
+}
+
+type page struct {
+	Title   string
+	User    *domain.User
+	Users   []domain.User
+	CSRF    string
+	Error   string
+	Version string
+}
+
+type sessionKey struct{}
+
+func New(cfg config.Config, backend Backend) http.Handler {
+	h := &handler{
+		config: cfg, backend: backend,
+		templates: template.Must(template.ParseFS(assets, "templates/*.html")),
+		mux: http.NewServeMux(),
+	}
+	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /health/live", h.health)
 	h.mux.HandleFunc("GET /health/ready", h.health)
 	h.mux.HandleFunc("GET /.well-known/openid-configuration", h.notImplementedDiscovery)
-	h.mux.HandleFunc("GET /", h.index)
-	return securityHeaders(h)
+	h.mux.HandleFunc("GET /", h.home)
+	h.mux.HandleFunc("GET /setup", h.setupGet)
+	h.mux.HandleFunc("POST /setup", h.setupPost)
+	h.mux.HandleFunc("GET /login", h.loginGet)
+	h.mux.HandleFunc("POST /login", h.loginPost)
+	h.mux.HandleFunc("POST /logout", h.logout)
+	h.mux.HandleFunc("GET /admin", h.admin)
+	h.mux.HandleFunc("POST /admin/users", h.createUser)
+	return securityHeaders(h.loadSession(h))
 }
 
-func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.mux.ServeHTTP(w, r)
-}
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
 
-func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.String()})
-}
-
-func (h *handler) index(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"name":    "NativeSSO",
-		"version": version.String(),
-		"status":  "foundation",
-		"issuer":  h.config.Issuer,
-	})
-}
-
-func (h *handler) notImplementedDiscovery(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusNotImplemented, map[string]string{
-		"error": "OIDC provider is not enabled in the foundation milestone",
-	})
-}
-
-func securityHeaders(next http.Handler) http.Handler {
+func (h *handler) loadSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
+		if cookie, err := r.Cookie("nativesso_session"); err == nil {
+			if session, err := h.backend.Session(r.Context(), cookie.Value); err == nil {
+				r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+			}
+		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+func currentSession(r *http.Request) (domain.Session, bool) {
+	session, ok := r.Context().Value(sessionKey{}).(domain.Session)
+	return session, ok
 }
+
+func (h *handler) home(w http.ResponseWriter, r *http.Request) {
+	if _, ok := currentSession(r); ok {
+		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+		return
+	}
+	initialized, err := h.backend.Initialized(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	if !initialized { http.Redirect(w, r, "/setup", http.StatusSeeOther); return }
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (h *handler) setupGet(w http.ResponseWriter, r *http.Request) {
+	initialized, err := h.backend.Initialized(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	if initialized { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
+	token, err := randomToken()
+	if err != nil { h.internalError(w, err); return }
+	h.setCookie(w, "nativesso_setup_csrf", token, 20*time.Minute, true)
+	h.render(w, "setup.html", page{Title: "Create administrator", CSRF: token})
+}
+
+func (h *handler) setupPost(w http.ResponseWriter, r *http.Request) {
+	if !validDoubleSubmit(r, "nativesso_setup_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
+	username := strings.TrimSpace(r.FormValue("username"))
+	display := strings.TrimSpace(r.FormValue("display_name"))
+	if username == "" || display == "" {
+		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), Error: "Username and display name are required."})
+		return
+	}
+	err := h.backend.CreateInitialAdmin(r.Context(), username, strings.TrimSpace(r.FormValue("email")), display, r.FormValue("password"), r.RemoteAddr)
+	if err != nil { h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), Error: err.Error()}); return }
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
+	initialized, err := h.backend.Initialized(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	if !initialized { http.Redirect(w, r, "/setup", http.StatusSeeOther); return }
+	token, err := randomToken()
+	if err != nil { h.internalError(w, err); return }
+	h.setCookie(w, "nativesso_login_csrf", token, 20*time.Minute, true)
+	h.render(w, "login.html", page{Title: "Sign in", CSRF: token})
+}
+
+func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
+	if !validDoubleSubmit(r, "nativesso_login_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
+	user, err := h.backend.Authenticate(r.Context(), r.FormValue("username"), r.FormValue("password"))
+	if err != nil { h.render(w, "login.html", page{Title: "Sign in", CSRF: r.FormValue("csrf"), Error: "Invalid username or password."}); return }
+	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr)
+	if err != nil { h.internalError(w, err); return }
+	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r)
+	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if cookie, err := r.Cookie("nativesso_session"); err == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
+	h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (h *handler) admin(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r)
+	if !ok { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
+	if !session.User.IsAdmin { http.Error(w, "forbidden", http.StatusForbidden); return }
+	users, err := h.backend.ListUsers(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken})
+}
+
+func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r)
+	if !ok || !session.User.IsAdmin || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	err := h.backend.CreateUser(r.Context(), session.User.ID, strings.TrimSpace(r.FormValue("username")), strings.TrimSpace(r.FormValue("email")), strings.TrimSpace(r.FormValue("display_name")), r.FormValue("password"), r.RemoteAddr)
+	if err != nil {
+		users, _ := h.backend.ListUsers(r.Context())
+		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
+func (h *handler) notImplementedDiscovery(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusNotImplemented, `{"error":"OIDC provider is not enabled yet"}`) }
+func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); _, _ = w.Write(data) }
+func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
+func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
+func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }
+func validDoubleSubmit(r *http.Request, name string) bool { if err := r.ParseForm(); err != nil { return false }; cookie, err := r.Cookie(name); if err != nil { return false }; a, b := []byte(cookie.Value), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
+func validSessionCSRF(r *http.Request, session domain.Session) bool { if err := r.ParseForm(); err != nil { return false }; a, b := []byte(session.CSRFToken), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
+func randomToken() (string, error) { b := make([]byte, 32); if _, err := rand.Read(b); err != nil { return "", err }; return base64.RawURLEncoding.EncodeToString(b), nil }
+func securityHeaders(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"); w.Header().Set("Referrer-Policy", "no-referrer"); w.Header().Set("X-Content-Type-Options", "nosniff"); w.Header().Set("X-Frame-Options", "DENY"); next.ServeHTTP(w, r) }) }
+func writeJSON(w http.ResponseWriter, status int, value string) { w.Header().Set("Content-Type", "application/json"); w.WriteHeader(status); _, _ = w.Write([]byte(value)) }

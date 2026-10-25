@@ -3,6 +3,7 @@ package config
 import "testing"
 
 func TestRejectsPublicHTTPIssuer(t *testing.T) {
+	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://test")
 	t.Setenv("NATIVESSO_ISSUER", "http://sso.example.com")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected insecure public issuer to fail")
@@ -10,6 +11,7 @@ func TestRejectsPublicHTTPIssuer(t *testing.T) {
 }
 
 func TestAcceptsHTTPSIssuer(t *testing.T) {
+	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://test")
 	t.Setenv("NATIVESSO_ISSUER", "https://sso.example.com/")
 	cfg, err := Load()
 	if err != nil {

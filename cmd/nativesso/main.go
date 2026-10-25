@@ -13,6 +13,7 @@ import (
 
 	"nativesso/internal/config"
 	"nativesso/internal/httpserver"
+	"nativesso/internal/store"
 	"nativesso/internal/version"
 )
 
@@ -52,9 +53,17 @@ func runServer() error {
 	}
 	ctx, stop := shutdownContext()
 	defer stop()
+	database, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("connect PostgreSQL: %w", err)
+	}
+	defer database.Close()
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate PostgreSQL: %w", err)
+	}
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
-		Handler:           httpserver.New(cfg),
+		Handler:           httpserver.New(cfg, database),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

@@ -7,10 +7,12 @@ Docker, an extracted runtime, Python or a Linux root filesystem bundle.
 
 ## Current status
 
-This repository contains **milestone 0**, the buildable platform foundation.
-It is intentionally not yet an identity provider. The discovery endpoint
-returns HTTP 501 so an incomplete service cannot be mistaken for working OIDC.
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the implementation order.
+This repository contains the platform foundation and the first interactive
+identity-management slice: initial administrator setup, password login,
+PostgreSQL-backed sessions, user creation, audit events and an embedded admin
+interface. It is not yet an OIDC provider. The discovery endpoint returns HTTP
+501 so an incomplete service cannot be mistaken for working OIDC. See
+[docs/ROADMAP.md](docs/ROADMAP.md) for the implementation order.
 
 ## Development
 
@@ -18,10 +20,15 @@ Go 1.26.10 or newer is required.
 
 ```bash
 go test ./...
-go run ./cmd/nativesso version
-go run ./cmd/nativesso server
+NATIVESSO_DATABASE_URL=postgres://nativesso:password@127.0.0.1/nativesso \
+  go run ./cmd/nativesso server
 curl http://127.0.0.1:8080/health/ready
 ```
+
+Create the PostgreSQL role and database before the first start, then open
+`http://127.0.0.1:8080/`. NativeSSO applies its schema and redirects to `/setup`
+to create the initial administrator. Later starts redirect unauthenticated users
+to the login interface.
 
 Configuration:
 
@@ -47,3 +54,12 @@ nativesso-linux-arm64.sha256
 ```
 
 No runtime archive or filesystem image is included.
+
+The Makefile supports build overrides:
+
+```bash
+make test
+make build VERSION=v0.1.0
+make build GOOS=linux GOARCH=arm64 OUTPUT=dist
+make release VERSION=v0.1.0
+```
