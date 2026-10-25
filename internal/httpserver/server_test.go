@@ -55,6 +55,7 @@ func (fakeBackend) SetRADIUSClientActive(context.Context, string, string, bool, 
 func (fakeBackend) ListLDAPSources(context.Context) ([]domain.LDAPSource, error) { return nil, nil }
 func (fakeBackend) LDAPSource(context.Context, string) (domain.LDAPSource, error) { return domain.LDAPSource{}, context.Canceled }
 func (fakeBackend) CreateLDAPSource(_ context.Context, _ string, source domain.LDAPSource, _ string) (domain.LDAPSource, error) { return source, nil }
+func (fakeBackend) UpdateLDAPSource(context.Context, string, domain.LDAPSource, string) error { return nil }
 func (fakeBackend) RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error { return nil }
 func (fakeBackend) SyncLDAPSource(context.Context, string, string, domain.ExternalLDAPSnapshot, string) error { return nil }
 

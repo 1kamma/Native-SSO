@@ -62,6 +62,7 @@ type Backend interface {
 	ListLDAPSources(context.Context) ([]domain.LDAPSource, error)
 	LDAPSource(context.Context, string) (domain.LDAPSource, error)
 	CreateLDAPSource(context.Context, string, domain.LDAPSource, string) (domain.LDAPSource, error)
+	UpdateLDAPSource(context.Context, string, domain.LDAPSource, string) error
 	RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error
 	SyncLDAPSource(context.Context, string, string, domain.ExternalLDAPSnapshot, string) error
 }
@@ -97,6 +98,7 @@ type page struct {
 	RADIUSSecret string
 	LDAPSources []domain.LDAPSource
 	InspectedLDAPSource *domain.LDAPSource
+	EditLDAPSource *domain.LDAPSource
 	LDAPUserSamples []string
 	LDAPGroupSamples []string
 	Saved bool
@@ -147,6 +149,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/radius/clients/status", h.setRADIUSClientStatus)
 	h.mux.HandleFunc("GET /admin/sources", h.directorySources)
 	h.mux.HandleFunc("POST /admin/sources/ldap", h.createLDAPSource)
+	h.mux.HandleFunc("GET /admin/sources/ldap/{id}", h.editLDAPSource)
+	h.mux.HandleFunc("POST /admin/sources/ldap/{id}", h.updateLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/ldap/inspect", h.inspectLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/ldap/sync", h.syncLDAPSource)
 	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)

@@ -77,6 +77,10 @@ func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	loaded, err := database.LDAPSource(ctx, created.ID)
 	if err != nil || loaded.BindPassword != "secret" { t.Fatalf("loaded source: %#v %v", loaded, err) }
+	loaded.Name, loaded.URL, loaded.UserFilter = "Updated directory", "ldaps://directory.example.com:636", "(objectClass=person)"
+	if err = database.UpdateLDAPSource(ctx, "", loaded, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	loaded, err = database.LDAPSource(ctx, created.ID)
+	if err != nil || loaded.Name != "Updated directory" || loaded.BindPassword != "secret" { t.Fatalf("updated source: %#v %v", loaded, err) }
 	if err = database.RecordLDAPSourceInspection(ctx, "", created.ID, 12, 3, "ok", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
 	sources, err := database.ListLDAPSources(ctx)
 	if err != nil || len(sources) != 1 || sources[0].LastUserCount != 12 || sources[0].BindPassword != "" { t.Fatalf("sources: %#v %v", sources, err) }

@@ -162,6 +162,11 @@ finds the exact LDAP entry with an escaped username filter, then binds as that
 entry over the same verified TLS connection. A local account is never silently
 claimed when an LDAP username or group name conflicts.
 
+Existing sources can be edited from the source table. All connection, trust,
+bind, search and mapping fields are editable. A blank password retains the
+stored password, while clearing the bind DN switches to anonymous search.
+Configuration changes mark the source for verification.
+
 ## Native RADIUS server
 
 The `radius` role implements RADIUS Access-Request PAP authentication and basic

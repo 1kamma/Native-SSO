@@ -113,6 +113,14 @@ func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source dom
 	return source, nil
 }
 
+func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source domain.LDAPSource, remote string) error {
+	statement := `UPDATE ldap_sources SET name=$1,url=$2,start_tls=$3,base_dn=$4,user_base_dn=$5,group_base_dn=$6,user_filter=$7,group_filter=$8,username_attr=$9,email_attr=$10,display_name_attr=$11,group_name_attr=$12,group_member_attr=$13,bind_dn=$14,bind_password=$15,ca_pem=$16,active=$17,last_status=$18 WHERE id=$19`
+	result, err := s.db.ExecContext(ctx, s.query(statement), source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, source.BindPassword, source.CAPEM, source.Active, "configuration changed; verification required", source.ID)
+	if err != nil { return err }
+	changed, err := result.RowsAffected(); if err != nil { return err }; if changed != 1 { return fmt.Errorf("LDAP source not found") }
+	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL})
+}
+
 func (s *Store) RecordLDAPSourceInspection(ctx context.Context, actorID, sourceID string, users, groups int, status, remote string) error {
 	now := time.Now().UTC()
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE ldap_sources SET last_status=$1,last_user_count=$2,last_group_count=$3,last_checked_at=$4 WHERE id=$5`), status, users, groups, now, sourceID)
