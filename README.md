@@ -35,6 +35,49 @@ NativeSSO applies its schema and redirects to `/setup`
 to create the initial administrator. Later starts redirect unauthenticated users
 to the login interface.
 
+## Guided server setup
+
+On a new Linux server, run the standalone bootstrap page before starting the
+normal roles:
+
+```bash
+chmod +x ./nativesso-linux-amd64
+sudo ./nativesso-linux-amd64 setup
+```
+
+The command listens on `127.0.0.1:9090` and prints a one-time URL containing a
+random setup token. For a remote server, keep it on loopback and use an SSH
+tunnel:
+
+```bash
+ssh -L 9090:127.0.0.1:9090 root@sso.example.com
+```
+
+The setup page configures the public issuer and local listener, SQLite or
+PostgreSQL, OIDC, the MFA encryption key, the worker, native LDAP/StartTLS/LDAPS,
+native RADIUS, the service account, binary and environment paths, and service
+startup. It tests and migrates the database, generates omitted secrets, writes
+the environment file with mode `0600`, installs hardened systemd units and can
+enable and start the selected roles. Existing files are preserved unless
+replacement is selected.
+
+SQLite is created completely by the wizard. For PostgreSQL, create the
+PostgreSQL server, database and login first; the wizard verifies the supplied
+connection, applies the NativeSSO schema and stops without installing services
+if the connection or migration fails.
+
+After bootstrap completes, open the displayed `/setup` URL to create the first
+NativeSSO administrator. The bootstrap page locks after a successful apply and
+can then be stopped with Ctrl+C.
+
+Alternative setup options:
+
+```bash
+sudo ./nativesso-linux-amd64 setup \
+  --listen 127.0.0.1:9090 \
+  --config /etc/nativesso/nativesso.env
+```
+
 Configuration:
 
 ```ini
@@ -43,6 +86,7 @@ NATIVESSO_ISSUER=https://sso.example.com
 NATIVESSO_DATABASE_DRIVER=postgres
 NATIVESSO_DATABASE_URL=postgres://nativesso:password@127.0.0.1/nativesso
 NATIVESSO_OIDC_ENABLED=false
+NATIVESSO_ENCRYPTION_KEY=replace-with-a-base64-encoded-32-byte-key
 ```
 
 For a self-contained SQLite installation:
@@ -55,6 +99,27 @@ NATIVESSO_DATABASE_URL=file:/var/lib/nativesso/nativesso.db
 SQLite runs in WAL mode with foreign keys enabled and is intended for a single
 NativeSSO node. PostgreSQL remains the backend for multiple server/worker nodes.
 Both drivers are compiled into the same CGO-free binary.
+
+## Multifactor authentication
+
+Generate one encryption key before allowing users to enroll an authenticator:
+
+```bash
+openssl rand -base64 32
+```
+
+Store the result as `NATIVESSO_ENCRYPTION_KEY` in
+`/etc/nativesso/nativesso.env`, restart the server, then open
+`/account/security`. The same key must be configured on every NativeSSO server
+and retained in protected backups. Losing or changing it makes enrolled TOTP
+secrets unreadable; previously saved recovery codes remain usable.
+
+NativeSSO supports six-digit RFC 6238 TOTP with a 30-second period and a
+one-step clock window. A code counter cannot be reused. Enrollment creates ten
+random recovery codes, displays them once and stores only their SHA-256 hashes.
+Each recovery code is consumed atomically. Password authentication completes
+before the short-lived second-factor challenge is created, including for LDAP
+and RADIUS-backed users.
 
 ## Experimental OIDC provider
 
@@ -105,6 +170,7 @@ The Makefile supports build overrides:
 
 ```bash
 make test
+NATIVESSO_TEST_POSTGRES_URL='postgres://nativesso:password@127.0.0.1/nativesso_test?sslmode=disable' make test-postgres
 make build VERSION=v0.1.0
 make build GOOS=linux GOARCH=arm64 OUTPUT=dist
 make release VERSION=v0.1.0
@@ -115,7 +181,10 @@ make release VERSION=v0.1.0
 The `ldap` role exposes active users and nested groups as a read-only LDAPv3
 directory. It implements LDAPv3 simple bind, anonymous search when explicitly
 enabled, Root DSE discovery, base/one-level/subtree search, equality/presence/
-AND/OR/NOT filters, and direct LDAPS. Non-loopback listeners require TLS.
+AND/OR/NOT filters, direct LDAPS and StartTLS. Non-loopback listeners require
+StartTLS or direct LDAPS. In StartTLS mode the Root DSE advertises the standard
+extension OID, and binds or non-root searches are rejected until the TLS
+upgrade succeeds.
 
 ```bash
 NATIVESSO_DATABASE_DRIVER=sqlite \
@@ -129,18 +198,22 @@ ldapsearch -x -H ldap://127.0.0.1:1389 \
   -b 'dc=nativesso,dc=local' '(objectClass=*)'
 ```
 
-The directory rejects add, modify and delete operations. StartTLS, SASL binds,
-paged results and configurable attribute mappings remain later Milestone 3 work.
+For StartTLS, select `starttls` in the LDAP administration page or set
+`NATIVESSO_LDAP_TLS_MODE=starttls`, configure the certificate and key paths, and
+connect with `ldapsearch -ZZ -H ldap://server:389`. The directory rejects add,
+modify and delete operations. SASL binds, paged results and configurable
+attribute mappings remain later Milestone 3 work.
 
 Administrators with the `ldap.manage` permission can configure the listener,
-base DN, anonymous search policy, TLS file paths and server-side search limit at
+base DN, anonymous search policy, TLS mode and file paths, and server-side search limit at
 `/admin/ldap`. The saved database settings override the LDAP environment
 defaults. Restart `nativesso-ldap.service` after a change because the LDAP role
 loads its listener and TLS configuration when it starts.
 
 The native listener address is the local address on which NativeSSO accepts
 LDAP clients. It is not the address of an existing LDAP server. A non-loopback
-native listener therefore requires its own certificate and key.
+native listener therefore requires its own certificate and key with StartTLS or
+direct LDAPS selected.
 
 ## External LDAP sources
 
@@ -153,9 +226,19 @@ be disabled.
 The source supports anonymous search or a bind DN, separate user and group base
 DNs, filters and attribute mappings. **Verify and fetch** performs paged user
 and group searches and shows counts and samples. **Synchronize** imports users,
-groups and direct user memberships using stable source/DN links. Missing users
-are disabled; stale groups are retained with empty memberships so existing role
-assignments are not destroyed.
+groups, direct user memberships and nested groups using stable source/DN links.
+Cyclic external nesting is rejected before directory changes are committed.
+Missing users are disabled; stale groups are retained with empty memberships so
+existing role assignments are not destroyed.
+
+Set an automatic interval from 5 to 10080 minutes on the source and run the
+`worker` role to schedule synchronization. An interval of 0 keeps the source
+manual. Due work is claimed with a database lease, so PostgreSQL deployments can
+run multiple workers without synchronizing the same source concurrently. A
+failed run records its error and retries at the configured interval; a worker
+that exits mid-run can be reclaimed when the ten-minute lease expires. These
+runs perform a full reconciliation; incremental LDAP change tracking remains
+future work.
 
 Synchronized users authenticate against the external directory. NativeSSO first
 finds the exact LDAP entry with an escaped username filter, then binds as that
@@ -196,5 +279,17 @@ secrets must remain recoverable by the RADIUS process, so protect access to the
 NativeSSO database and configuration interface.
 
 An external RADIUS server cannot expose a user or group directory because
-RADIUS has no enumeration operation. External RADIUS will be supported as an
-upstream authentication source using Access-Request/Accept/Reject messages.
+RADIUS has no enumeration operation. Configure one at `/admin/sources` as an
+upstream password-authentication source. NativeSSO sends PAP Access-Request
+packets with Message-Authenticator, verifies the response authenticator, and
+accepts only Access-Accept. Access-Challenge/EAP is not part of browser login.
+
+Optional just-in-time provisioning creates a NativeSSO user only after the
+first successful upstream authentication. It refuses to claim an existing
+local username. Externally linked users always authenticate through their
+source and never fall back to the local placeholder hash.
+
+Administrators can instead link an existing NativeSSO user explicitly. Linking
+changes the authoritative password provider to RADIUS, so the previous local
+password is no longer accepted. LDAP-synchronized users cannot also be linked
+to RADIUS.

@@ -23,12 +23,14 @@ func (h *handler) updateLDAPSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	limit, parseErr := strconv.Atoi(strings.TrimSpace(r.FormValue("search_limit")))
+	tlsMode := strings.ToLower(strings.TrimSpace(r.FormValue("tls_mode"))); if tlsMode == "" { tlsMode = "plain" }
 	settings := domain.LDAPSettings{
 		ListenAddress: strings.TrimSpace(r.FormValue("listen_address")),
 		BaseDN: strings.ToLower(strings.TrimSpace(r.FormValue("base_dn"))),
 		AllowAnonymous: r.FormValue("allow_anonymous") == "true",
 		TLSCertFile: strings.TrimSpace(r.FormValue("tls_cert_file")),
 		TLSKeyFile: strings.TrimSpace(r.FormValue("tls_key_file")),
+		TLSMode: tlsMode,
 		SearchLimit: limit,
 	}
 	if parseErr != nil { h.renderLDAPError(w, session, settings, "search limit must be a number"); return }

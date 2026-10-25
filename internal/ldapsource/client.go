@@ -21,6 +21,7 @@ type Inspection struct {
 }
 
 func Validate(source domain.LDAPSource) error {
+	if source.SyncIntervalMinutes != 0 && (source.SyncIntervalMinutes < 5 || source.SyncIntervalMinutes > 10080) { return fmt.Errorf("LDAP sync interval must be 0 or between 5 and 10080 minutes") }
 	parsed, err := url.Parse(strings.TrimSpace(source.URL))
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "ldap" && parsed.Scheme != "ldaps") { return fmt.Errorf("URL must use ldap:// or ldaps:// and include a host") }
 	if parsed.Scheme == "ldaps" && source.StartTLS { return fmt.Errorf("StartTLS cannot be combined with an ldaps:// URL") }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"os"
@@ -19,10 +20,12 @@ type Config struct {
 	LDAPAllowAnonymous bool
 	LDAPTLSCert string
 	LDAPTLSKey string
+	LDAPTLSMode string
 	LDAPSearchLimit int
 	RADIUSListenAddress string
 	RADIUSSecret string
 	RADIUSAllowedNetwork string
+	EncryptionKey []byte
 }
 
 func Load() (Config, error) {
@@ -39,6 +42,8 @@ func Load() (Config, error) {
 		RADIUSSecret: os.Getenv("NATIVESSO_RADIUS_SECRET"),
 		RADIUSAllowedNetwork: getenv("NATIVESSO_RADIUS_ALLOWED_NETWORK", "127.0.0.0/8"),
 	}
+	defaultLDAPTLSMode := "plain"; if cfg.LDAPTLSCert != "" { defaultLDAPTLSMode = "ldaps" }
+	cfg.LDAPTLSMode = strings.ToLower(strings.TrimSpace(getenv("NATIVESSO_LDAP_TLS_MODE", defaultLDAPTLSMode)))
 	var err error
 	cfg.LDAPSearchLimit, err = strconv.Atoi(getenv("NATIVESSO_LDAP_SEARCH_LIMIT", "1000"))
 	if err != nil || cfg.LDAPSearchLimit < 1 || cfg.LDAPSearchLimit > 10000 { return Config{}, fmt.Errorf("NATIVESSO_LDAP_SEARCH_LIMIT must be between 1 and 10000") }
@@ -61,6 +66,14 @@ func Load() (Config, error) {
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("NATIVESSO_DATABASE_URL is required")
+	}
+	if encoded := strings.TrimSpace(os.Getenv("NATIVESSO_ENCRYPTION_KEY")); encoded != "" {
+		var decoded []byte
+		for _, encoding := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
+			decoded, err = encoding.DecodeString(encoded); if err == nil { break }
+		}
+		if err != nil || len(decoded) != 32 { return Config{}, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY must be a base64-encoded 32-byte key") }
+		cfg.EncryptionKey = decoded
 	}
 	if cfg.LDAPBaseDN == "" || !strings.Contains(cfg.LDAPBaseDN, "=") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_BASE_DN must be a distinguished name") }
 	if (cfg.LDAPTLSCert == "") != (cfg.LDAPTLSKey == "") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_TLS_CERT and NATIVESSO_LDAP_TLS_KEY must be configured together") }

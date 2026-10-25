@@ -58,6 +58,19 @@ func (fakeBackend) CreateLDAPSource(_ context.Context, _ string, source domain.L
 func (fakeBackend) UpdateLDAPSource(context.Context, string, domain.LDAPSource, string) error { return nil }
 func (fakeBackend) RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error { return nil }
 func (fakeBackend) SyncLDAPSource(context.Context, string, string, domain.ExternalLDAPSnapshot, string) error { return nil }
+func (fakeBackend) ListRADIUSSources(context.Context) ([]domain.RADIUSSource, error) { return nil, nil }
+func (fakeBackend) RADIUSSource(context.Context, string) (domain.RADIUSSource, error) { return domain.RADIUSSource{}, context.Canceled }
+func (fakeBackend) CreateRADIUSSource(_ context.Context, _ string, source domain.RADIUSSource, _ string) (domain.RADIUSSource, error) { return source, nil }
+func (fakeBackend) UpdateRADIUSSource(context.Context, string, domain.RADIUSSource, string) error { return nil }
+func (fakeBackend) RecordRADIUSSourceTest(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) LinkRADIUSUser(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) MFAStatus(context.Context, string) (domain.MFAStatus, error) { return domain.MFAStatus{}, nil }
+func (fakeBackend) BeginTOTPEnrollment(context.Context, string, string) (string, error) { return "", nil }
+func (fakeBackend) ActivateTOTP(context.Context, string, string, string) ([]string, error) { return nil, nil }
+func (fakeBackend) VerifySecondFactor(context.Context, string, string) error { return nil }
+func (fakeBackend) DisableMFA(context.Context, string, string, string) error { return nil }
+func (fakeBackend) CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error) { return "", nil }
+func (fakeBackend) CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, error) { return domain.User{}, "", nil }
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -85,6 +98,23 @@ func TestOIDCIsDisabledByDefault(t *testing.T) {
 	response := httptest.NewRecorder()
 	New(config.Config{Issuer: "https://sso.example.com"}, fakeBackend{}).ServeHTTP(response, request)
 	if response.Code != http.StatusNotFound { t.Fatalf("unexpected status %d", response.Code) }
+}
+
+type mfaLoginBackend struct{ fakeBackend }
+func (mfaLoginBackend) Authenticate(context.Context, string, string) (domain.User, error) { return domain.User{ID: "user-1", Username: "alice", Active: true}, nil }
+func (mfaLoginBackend) MFAStatus(context.Context, string) (domain.MFAStatus, error) { return domain.MFAStatus{Enabled: true}, nil }
+func (mfaLoginBackend) CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error) { return "opaque-challenge", nil }
+
+func TestPasswordLoginRedirectsToMFAChallenge(t *testing.T) {
+	form := url.Values{"csrf": {"csrf-token"}, "username": {"alice"}, "password": {"password"}, "next": {"/admin"}}
+	request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "nativesso_login_csrf", Value: "csrf-token"})
+	response := httptest.NewRecorder()
+	New(config.Config{Issuer: "https://sso.example.com"}, mfaLoginBackend{}).ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/login/mfa" { t.Fatalf("unexpected MFA redirect %d %q", response.Code, response.Header().Get("Location")) }
+	found := false; for _, cookie := range response.Result().Cookies() { if cookie.Name == "nativesso_mfa_challenge" && cookie.Value == "opaque-challenge" && cookie.HttpOnly { found = true } }
+	if !found { t.Fatal("MFA challenge cookie was not set") }
 }
 
 type ldapWebBackend struct {

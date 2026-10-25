@@ -65,6 +65,19 @@ type Backend interface {
 	UpdateLDAPSource(context.Context, string, domain.LDAPSource, string) error
 	RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error
 	SyncLDAPSource(context.Context, string, string, domain.ExternalLDAPSnapshot, string) error
+	ListRADIUSSources(context.Context) ([]domain.RADIUSSource, error)
+	RADIUSSource(context.Context, string) (domain.RADIUSSource, error)
+	CreateRADIUSSource(context.Context, string, domain.RADIUSSource, string) (domain.RADIUSSource, error)
+	UpdateRADIUSSource(context.Context, string, domain.RADIUSSource, string) error
+	RecordRADIUSSourceTest(context.Context, string, string, string, string) error
+	LinkRADIUSUser(context.Context, string, string, string, string) error
+	MFAStatus(context.Context, string) (domain.MFAStatus, error)
+	BeginTOTPEnrollment(context.Context, string, string) (string, error)
+	ActivateTOTP(context.Context, string, string, string) ([]string, error)
+	VerifySecondFactor(context.Context, string, string) error
+	DisableMFA(context.Context, string, string, string) error
+	CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error)
+	CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, error)
 }
 
 type handler struct {
@@ -101,8 +114,17 @@ type page struct {
 	EditLDAPSource *domain.LDAPSource
 	LDAPUserSamples []string
 	LDAPGroupSamples []string
+	RADIUSSources []domain.RADIUSSource
+	EditRADIUSSource *domain.RADIUSSource
+	SourceMessage string
+	CanManageLDAP bool
+	CanManageRADIUS bool
 	Saved bool
 	Version string
+	MFAStatus domain.MFAStatus
+	TOTPSecret string
+	TOTPURI string
+	RecoveryCodes []string
 }
 
 type sessionKey struct{}
@@ -128,7 +150,13 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /setup", h.setupPost)
 	h.mux.HandleFunc("GET /login", h.loginGet)
 	h.mux.HandleFunc("POST /login", h.loginPost)
+	h.mux.HandleFunc("GET /login/mfa", h.loginMFAGet)
+	h.mux.HandleFunc("POST /login/mfa", h.loginMFAPost)
 	h.mux.HandleFunc("POST /logout", h.logout)
+	h.mux.HandleFunc("GET /account/security", h.accountSecurity)
+	h.mux.HandleFunc("POST /account/security/totp/begin", h.beginTOTP)
+	h.mux.HandleFunc("POST /account/security/totp/activate", h.activateTOTP)
+	h.mux.HandleFunc("POST /account/security/mfa/disable", h.disableMFA)
 	h.mux.HandleFunc("GET /admin", h.admin)
 	h.mux.HandleFunc("POST /admin/users", h.createUser)
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
@@ -153,6 +181,11 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/sources/ldap/{id}", h.updateLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/ldap/inspect", h.inspectLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/ldap/sync", h.syncLDAPSource)
+	h.mux.HandleFunc("POST /admin/sources/radius", h.createRADIUSSource)
+	h.mux.HandleFunc("GET /admin/sources/radius/{id}", h.editRADIUSSource)
+	h.mux.HandleFunc("POST /admin/sources/radius/{id}", h.updateRADIUSSource)
+	h.mux.HandleFunc("POST /admin/sources/radius/test", h.testRADIUSSource)
+	h.mux.HandleFunc("POST /admin/sources/radius/link", h.linkRADIUSUser)
 	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
@@ -226,8 +259,36 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	user, err := h.backend.Authenticate(r.Context(), r.FormValue("username"), r.FormValue("password"))
 	next := safeNext(r.FormValue("next"))
 	if err != nil { h.render(w, "login.html", page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}); return }
+	status, err := h.backend.MFAStatus(r.Context(), user.ID)
+	if err != nil { h.internalError(w, err); return }
+	if status.Enabled {
+		challenge, challengeErr := h.backend.CreateMFAChallenge(r.Context(), user.ID, next, 10*time.Minute)
+		if challengeErr != nil { h.internalError(w, challengeErr); return }
+		h.setCookie(w, "nativesso_mfa_challenge", challenge, 10*time.Minute, true)
+		http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
+		return
+	}
 	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr)
 	if err != nil { h.internalError(w, err); return }
+	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
+	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func (h *handler) loginMFAGet(w http.ResponseWriter, r *http.Request) {
+	if _, err := r.Cookie("nativesso_mfa_challenge"); err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
+	token, err := randomToken(); if err != nil { h.internalError(w, err); return }
+	h.setCookie(w, "nativesso_mfa_csrf", token, 10*time.Minute, true)
+	h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: token})
+}
+
+func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
+	if !validDoubleSubmit(r, "nativesso_mfa_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
+	cookie, err := r.Cookie("nativesso_mfa_challenge"); if err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
+	user, next, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
+	if err != nil { h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."}); return }
+	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr); if err != nil { h.internalError(w, err); return }
+	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
 	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
 	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
 	http.Redirect(w, r, next, http.StatusSeeOther)

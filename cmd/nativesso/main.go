@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,7 +15,9 @@ import (
 	"nativesso/internal/config"
 	"nativesso/internal/httpserver"
 	"nativesso/internal/ldapserver"
+	"nativesso/internal/ldapsource"
 	"nativesso/internal/radiusserver"
+	"nativesso/internal/setupwizard"
 	"nativesso/internal/store"
 	"nativesso/internal/version"
 )
@@ -40,11 +43,13 @@ func run() error {
 		return runLDAP()
 	case "radius":
 		return runRADIUS()
+	case "setup":
+		return setupwizard.Run(os.Args[2:])
 	case "version":
 		fmt.Println(version.String())
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q; use server, worker, ldap, radius, or version", command)
+		return fmt.Errorf("unknown command %q; use setup, server, worker, ldap, radius, or version", command)
 	}
 }
 
@@ -59,14 +64,9 @@ func runServer() error {
 	}
 	ctx, stop := shutdownContext()
 	defer stop()
-	database, err := store.Open(ctx, cfg.DatabaseDriver, cfg.DatabaseURL)
-	if err != nil {
-		return fmt.Errorf("connect %s database: %w", cfg.DatabaseDriver, err)
-	}
+	database, err := openDatabase(ctx, cfg)
+	if err != nil { return err }
 	defer database.Close()
-	if err := database.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrate %s database: %w", cfg.DatabaseDriver, err)
-	}
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
 		Handler:           httpserver.New(cfg, database),
@@ -94,17 +94,36 @@ func runServer() error {
 }
 
 func runWorker() error {
+	cfg, err := config.Load()
+	if err != nil { return err }
 	ctx, stop := shutdownContext()
 	defer stop()
-	slog.Info("worker started", "status", "foundation only; task engine is milestone 2")
-	<-ctx.Done()
-	slog.Info("worker stopped")
-	return nil
+	database, err := openDatabase(ctx, cfg)
+	if err != nil { return err }
+	defer database.Close()
+	hostname, _ := os.Hostname()
+	owner := fmt.Sprintf("%s:%d", hostname, os.Getpid())
+	slog.Info("worker started", "worker_id", owner)
+	ticker := time.NewTicker(15 * time.Second); defer ticker.Stop()
+	for {
+		for {
+			source, claimErr := database.ClaimDueLDAPSource(ctx, owner, 10*time.Minute)
+			if errors.Is(claimErr, sql.ErrNoRows) { break }
+			if claimErr != nil { if ctx.Err() != nil { break }; slog.Error("claim scheduled LDAP synchronization", "error", claimErr); break }
+			snapshot, syncErr := ldapsource.Fetch(source)
+			if syncErr == nil { syncErr = database.SyncLDAPSource(ctx, "", source.ID, snapshot, "worker") }
+			status := "trusted connection; scheduled directory synchronization succeeded"
+			if syncErr != nil { status = syncErr.Error(); slog.Error("scheduled LDAP synchronization failed", "source", source.Name, "error", syncErr) }
+			if finishErr := database.FinishLDAPSourceSync(ctx, owner, source.ID, syncErr == nil, len(snapshot.Users), len(snapshot.Groups), status); finishErr != nil { slog.Error("finish scheduled LDAP synchronization", "source", source.Name, "error", finishErr); _ = database.ReleaseLDAPSourceLease(context.Background(), owner, source.ID) }
+		}
+		select { case <-ctx.Done(): slog.Info("worker stopped"); return nil; case <-ticker.C: }
+	}
 }
 
 func openDatabase(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	database, err := store.Open(ctx, cfg.DatabaseDriver, cfg.DatabaseURL)
 	if err != nil { return nil, fmt.Errorf("connect %s database: %w", cfg.DatabaseDriver, err) }
+	database.SetEncryptionKey(cfg.EncryptionKey)
 	if err = database.Migrate(ctx); err != nil { database.Close(); return nil, fmt.Errorf("migrate %s database: %w", cfg.DatabaseDriver, err) }
 	return database, nil
 }
@@ -119,9 +138,9 @@ func runLDAP() error {
 	settings, err := database.LDAPSettings(ctx, cfg.DefaultLDAPSettings())
 	if err != nil { return fmt.Errorf("load LDAP settings: %w", err) }
 	if err = config.ValidateLDAPSettings(settings); err != nil { return fmt.Errorf("invalid LDAP settings: %w", err) }
-	server := ldapserver.New(ldapserver.Config{ListenAddress: settings.ListenAddress, BaseDN: settings.BaseDN, AllowAnonymous: settings.AllowAnonymous, TLSCertFile: settings.TLSCertFile, TLSKeyFile: settings.TLSKeyFile, SearchResultLimit: settings.SearchLimit}, database)
+	server := ldapserver.New(ldapserver.Config{ListenAddress: settings.ListenAddress, BaseDN: settings.BaseDN, AllowAnonymous: settings.AllowAnonymous, TLSCertFile: settings.TLSCertFile, TLSKeyFile: settings.TLSKeyFile, TLSMode: settings.TLSMode, SearchResultLimit: settings.SearchLimit}, database)
 	done := make(chan error, 1)
-	go func() { slog.Info("LDAP server listening", "address", settings.ListenAddress, "base_dn", settings.BaseDN, "tls", settings.TLSCertFile != ""); done <- server.ListenAndServe() }()
+	go func() { slog.Info("LDAP server listening", "address", settings.ListenAddress, "base_dn", settings.BaseDN, "tls_mode", settings.TLSMode); done <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done(): return server.Shutdown()
 	case err = <-done: return err

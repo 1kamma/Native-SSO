@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"nativesso/internal/domain"
 	"nativesso/internal/ldapsource"
 	"nativesso/internal/password"
+	"nativesso/internal/radiussource"
 	_ "modernc.org/sqlite"
 )
 
@@ -27,7 +29,10 @@ type Store struct {
 	db        *sql.DB
 	dialect   string
 	dummyHash string
+	encryptionKey []byte
 }
+
+func (s *Store) SetEncryptionKey(key []byte) { s.encryptionKey = append([]byte(nil), key...) }
 
 func Open(ctx context.Context, dialect, databaseURL string) (*Store, error) {
 	driver := "pgx"
@@ -92,11 +97,36 @@ func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) 
 	var hash string
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,username,email,display_name,is_admin,active,created_at,password_hash FROM users WHERE lower(username)=lower($1)`), username).
 		Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &hash)
-	if err != nil { password.Verify(s.dummyHash, rawPassword); return domain.User{}, fmt.Errorf("invalid credentials") }
+	if err != nil {
+		password.Verify(s.dummyHash, rawPassword)
+		if errors.Is(err, sql.ErrNoRows) {
+			sources, sourceErr := s.ActiveJITRADIUSSources(ctx)
+			if sourceErr == nil {
+				for _, source := range sources {
+					if radiussource.Authenticate(source, username, rawPassword) != nil { continue }
+					provisioned, provisionErr := s.ProvisionRADIUSUser(ctx, source.ID, username)
+					if provisionErr == nil { _ = s.Audit(ctx, provisioned.ID, "radius_source.user_provisioned", "", map[string]any{"source_id": source.ID}); return provisioned, nil }
+				}
+			}
+		}
+		return domain.User{}, fmt.Errorf("invalid credentials")
+	}
 	if !user.Active { password.Verify(s.dummyHash, rawPassword); return domain.User{}, fmt.Errorf("invalid credentials") }
-	if password.Verify(hash, rawPassword) { return user, nil }
 	source, sourceErr := s.ExternalLDAPSourceForUser(ctx, user.ID)
-	if sourceErr == nil && source.Active && ldapsource.Authenticate(source, user.Username, rawPassword) == nil { return user, nil }
+	if sourceErr == nil {
+		password.Verify(s.dummyHash, rawPassword)
+		if source.Active && ldapsource.Authenticate(source, user.Username, rawPassword) == nil { return user, nil }
+		return domain.User{}, fmt.Errorf("invalid credentials")
+	}
+	if !errors.Is(sourceErr, sql.ErrNoRows) { return domain.User{}, fmt.Errorf("invalid credentials") }
+	radiusSource, radiusErr := s.ExternalRADIUSSourceForUser(ctx, user.ID)
+	if radiusErr == nil {
+		password.Verify(s.dummyHash, rawPassword)
+		if radiusSource.Active && radiussource.Authenticate(radiusSource, user.Username, rawPassword) == nil { return user, nil }
+		return domain.User{}, fmt.Errorf("invalid credentials")
+	}
+	if !errors.Is(radiusErr, sql.ErrNoRows) { return domain.User{}, fmt.Errorf("invalid credentials") }
+	if password.Verify(hash, rawPassword) { return user, nil }
 	return domain.User{}, fmt.Errorf("invalid credentials")
 }
 

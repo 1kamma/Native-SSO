@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"testing"
 
 	"nativesso/internal/domain"
@@ -12,6 +13,14 @@ func TestRejectsPublicHTTPIssuer(t *testing.T) {
 	if _, err := Load(); err == nil {
 		t.Fatal("expected insecure public issuer to fail")
 	}
+}
+
+func TestEncryptionKeyValidation(t *testing.T) {
+	t.Setenv("NATIVESSO_DATABASE_DRIVER", "sqlite")
+	t.Setenv("NATIVESSO_ENCRYPTION_KEY", base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
+	cfg, err := Load(); if err != nil || len(cfg.EncryptionKey) != 32 { t.Fatalf("valid key: %d %v", len(cfg.EncryptionKey), err) }
+	t.Setenv("NATIVESSO_ENCRYPTION_KEY", "too-short")
+	if _, err = Load(); err == nil { t.Fatal("accepted invalid encryption key") }
 }
 
 func TestAcceptsHTTPSIssuer(t *testing.T) {
@@ -42,6 +51,10 @@ func TestValidateLDAPSettings(t *testing.T) {
 	if err := ValidateLDAPSettings(public); err == nil { t.Fatal("accepted a public plaintext listener") }
 	public.TLSCertFile, public.TLSKeyFile = "/cert", "/key"
 	if err := ValidateLDAPSettings(public); err != nil { t.Fatal(err) }
+	public.TLSMode = "starttls"
+	if err := ValidateLDAPSettings(public); err != nil { t.Fatal(err) }
+	public.TLSCertFile, public.TLSKeyFile = "", ""
+	if err := ValidateLDAPSettings(public); err == nil { t.Fatal("accepted StartTLS without a certificate") }
 }
 
 func TestValidateRADIUSSettings(t *testing.T) {

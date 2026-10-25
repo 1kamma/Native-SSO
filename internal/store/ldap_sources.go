@@ -11,15 +11,17 @@ import (
 )
 
 func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,url,start_tls,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr,bind_dn,active,last_status,last_user_count,last_group_count,last_checked_at,created_at FROM ldap_sources ORDER BY lower(name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.active,s.last_status,s.last_user_count,s.last_group_count,s.last_checked_at,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id ORDER BY lower(s.name)`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var sources []domain.LDAPSource
 	for rows.Next() {
 		var source domain.LDAPSource
-		var checked sql.NullTime
-		if err = rows.Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &checked, &source.CreatedAt); err != nil { return nil, err }
+		var checked, nextSync, lastSync sql.NullTime
+		if err = rows.Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &checked, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync); err != nil { return nil, err }
 		if checked.Valid { value := checked.Time; source.LastCheckedAt = &value }
+		if nextSync.Valid { value := nextSync.Time; source.NextSyncAt = &value }
+		if lastSync.Valid { value := lastSync.Time; source.LastSyncAt = &value }
 		sources = append(sources, source)
 	}
 	return sources, rows.Err()
@@ -37,6 +39,7 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		if key == "" || name == "" { return fmt.Errorf("LDAP group DN and name are required") }
 		if seenGroups[key] { return fmt.Errorf("LDAP source returned duplicate group DN %q", group.DN) }; seenGroups[key] = true
 	}
+	if err := validateLDAPGroupGraph(snapshot.Groups, seenGroups); err != nil { return err }
 	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback()
 	userLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_dn,user_id FROM external_ldap_users WHERE source_id=$1`), sourceID); if err != nil { return err }
 	groupLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_dn,group_id FROM external_ldap_groups WHERE source_id=$1`), sourceID); if err != nil { return err }
@@ -70,17 +73,50 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE groups SET name=$1 WHERE id=$2`), name, groupID); err != nil { return err }
 		groupIDByDN[dn] = groupID
 	}
-	for _, groupID := range groupLinks { if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil { return err } }
+	managedGroups := map[string]bool{}
+	for _, groupID := range groupLinks { managedGroups[groupID] = true }
+	for _, groupID := range groupIDByDN { managedGroups[groupID] = true }
+	for groupID := range managedGroups {
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil { return err }
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_parents WHERE parent_group_id=$1`), groupID); err != nil { return err }
+	}
 	for _, group := range snapshot.Groups {
 		groupID := groupIDByDN[strings.ToLower(strings.TrimSpace(group.DN))]
-		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil { return err }
 		for _, member := range group.Members {
-			userID := userByMember[strings.ToLower(strings.TrimSpace(member))]; if userID == "" { continue }
+			memberKey := strings.ToLower(strings.TrimSpace(member))
+			if childID := groupIDByDN[memberKey]; childID != "" {
+				if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_parents(parent_group_id,child_group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), groupID, childID); err != nil { return err }
+				continue
+			}
+			userID := userByMember[memberKey]; if userID == "" { continue }
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_memberships(user_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), userID, groupID); err != nil { return err }
 		}
 	}
 	if err = tx.Commit(); err != nil { return err }
 	return s.Audit(ctx, actorID, "ldap_source.synchronized", remote, map[string]any{"source_id": sourceID, "users": len(snapshot.Users), "groups": len(snapshot.Groups)})
+}
+
+func validateLDAPGroupGraph(groups []domain.ExternalLDAPGroup, known map[string]bool) error {
+	edges := map[string][]string{}
+	for _, group := range groups {
+		parent := strings.ToLower(strings.TrimSpace(group.DN))
+		for _, member := range group.Members {
+			child := strings.ToLower(strings.TrimSpace(member))
+			if known[child] { edges[parent] = append(edges[parent], child) }
+		}
+	}
+	state := map[string]uint8{}
+	var visit func(string) error
+	visit = func(node string) error {
+		if state[node] == 1 { return fmt.Errorf("LDAP group nesting contains a cycle at %q", node) }
+		if state[node] == 2 { return nil }
+		state[node] = 1
+		for _, child := range edges[node] { if err := visit(child); err != nil { return err } }
+		state[node] = 2
+		return nil
+	}
+	for node := range known { if err := visit(node); err != nil { return err } }
+	return nil
 }
 
 func linkedIDs(ctx context.Context, tx *sql.Tx, statement, sourceID string) (map[string]string, error) {
@@ -92,8 +128,11 @@ func linkedIDs(ctx context.Context, tx *sql.Tx, statement, sourceID string) (map
 
 func (s *Store) LDAPSource(ctx context.Context, id string) (domain.LDAPSource, error) {
 	var source domain.LDAPSource
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,url,start_tls,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr,bind_dn,bind_password,ca_pem,active,last_status,last_user_count,last_group_count,created_at FROM ldap_sources WHERE id=$1`), id).
-		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt)
+	var nextSync, lastSync sql.NullTime
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id WHERE s.id=$1`), id).
+		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync)
+	if nextSync.Valid { value := nextSync.Time; source.NextSyncAt = &value }
+	if lastSync.Valid { value := lastSync.Time; source.LastSyncAt = &value }
 	return source, err
 }
 
@@ -107,17 +146,27 @@ func (s *Store) ExternalLDAPSourceForUser(ctx context.Context, userID string) (d
 func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source domain.LDAPSource, remote string) (domain.LDAPSource, error) {
 	id, err := randomUUID(); if err != nil { return domain.LDAPSource{}, err }
 	source.ID, source.Active = id, true
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO ldap_sources(id,name,url,start_tls,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr,bind_dn,bind_password,ca_pem) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`), source.ID, source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, source.BindPassword, source.CAPEM)
+	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return domain.LDAPSource{}, err }; defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_sources(id,name,url,start_tls,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr,bind_dn,bind_password,ca_pem) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`), source.ID, source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, source.BindPassword, source.CAPEM)
 	if err != nil { return domain.LDAPSource{}, err }
+	var next any
+	if source.SyncIntervalMinutes > 0 { value := time.Now().UTC(); next = value; source.NextSyncAt = &value }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_schedules(source_id,interval_minutes,next_sync_at) VALUES($1,$2,$3)`), id, source.SyncIntervalMinutes, next); err != nil { return domain.LDAPSource{}, err }
+	if err = tx.Commit(); err != nil { return domain.LDAPSource{}, err }
 	_ = s.Audit(ctx, actorID, "ldap_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "url": source.URL})
 	return source, nil
 }
 
 func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source domain.LDAPSource, remote string) error {
+	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback()
 	statement := `UPDATE ldap_sources SET name=$1,url=$2,start_tls=$3,base_dn=$4,user_base_dn=$5,group_base_dn=$6,user_filter=$7,group_filter=$8,username_attr=$9,email_attr=$10,display_name_attr=$11,group_name_attr=$12,group_member_attr=$13,bind_dn=$14,bind_password=$15,ca_pem=$16,active=$17,last_status=$18 WHERE id=$19`
-	result, err := s.db.ExecContext(ctx, s.query(statement), source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, source.BindPassword, source.CAPEM, source.Active, "configuration changed; verification required", source.ID)
+	result, err := tx.ExecContext(ctx, s.query(statement), source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, source.BindPassword, source.CAPEM, source.Active, "configuration changed; verification required", source.ID)
 	if err != nil { return err }
 	changed, err := result.RowsAffected(); if err != nil { return err }; if changed != 1 { return fmt.Errorf("LDAP source not found") }
+	var next any
+	if source.SyncIntervalMinutes > 0 { next = time.Now().UTC() }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_schedules(source_id,interval_minutes,next_sync_at,lease_owner,lease_until,updated_at) VALUES($1,$2,$3,'',NULL,CURRENT_TIMESTAMP) ON CONFLICT(source_id) DO UPDATE SET interval_minutes=$2,next_sync_at=$3,lease_owner='',lease_until=NULL,updated_at=CURRENT_TIMESTAMP`), source.ID, source.SyncIntervalMinutes, next); err != nil { return err }
+	if err = tx.Commit(); err != nil { return err }
 	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL})
 }
 

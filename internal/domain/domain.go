@@ -65,6 +65,7 @@ type LDAPSettings struct {
 	AllowAnonymous bool
 	TLSCertFile    string
 	TLSKeyFile     string
+	TLSMode        string
 	SearchLimit    int
 }
 
@@ -106,6 +107,9 @@ type LDAPSource struct {
 	LastUserCount   int
 	LastGroupCount  int
 	LastCheckedAt   *time.Time
+	SyncIntervalMinutes int
+	NextSyncAt      *time.Time
+	LastSyncAt      *time.Time
 	CreatedAt       time.Time
 }
 
@@ -127,10 +131,28 @@ type ExternalLDAPSnapshot struct {
 	Groups []ExternalLDAPGroup
 }
 
+type RADIUSSource struct {
+	ID          string
+	Name        string
+	Server      string
+	Secret      string
+	TimeoutSecs int
+	JITProvision bool
+	Active      bool
+	LastStatus  string
+	LastCheckedAt *time.Time
+	CreatedAt   time.Time
+}
+
 type Session struct {
 	User      User
 	CSRFToken string
 	ExpiresAt time.Time
+}
+
+type MFAStatus struct {
+	Enabled       bool
+	RecoveryCodes int
 }
 
 type OIDCClient struct {

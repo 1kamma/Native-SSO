@@ -138,3 +138,51 @@ CREATE TABLE IF NOT EXISTS external_ldap_groups (
     PRIMARY KEY (source_id, external_dn), UNIQUE (source_id, group_id)
 );
 INSERT INTO nativesso_schema(version) VALUES (7) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS radius_sources (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, server_address TEXT NOT NULL,
+    shared_secret TEXT NOT NULL, timeout_seconds INTEGER NOT NULL DEFAULT 5 CHECK (timeout_seconds BETWEEN 1 AND 30),
+    jit_provision INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
+    last_status TEXT NOT NULL DEFAULT '', last_checked_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS external_radius_users (
+    source_id TEXT NOT NULL REFERENCES radius_sources(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_id, user_id), UNIQUE (user_id)
+);
+INSERT INTO nativesso_schema(version) VALUES (8) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_schedules (
+    source_id TEXT PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    interval_minutes INTEGER NOT NULL DEFAULT 0 CHECK (interval_minutes = 0 OR interval_minutes BETWEEN 5 AND 10080),
+    next_sync_at TIMESTAMP, last_sync_at TIMESTAMP,
+    lease_owner TEXT NOT NULL DEFAULT '', lease_until TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ldap_source_schedule_due_idx ON ldap_source_schedules(next_sync_at);
+INSERT INTO nativesso_schema(version) VALUES (9) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS user_mfa (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    totp_ciphertext BLOB, totp_nonce BLOB,
+    pending_ciphertext BLOB, pending_nonce BLOB,
+    enabled INTEGER NOT NULL DEFAULT 0, last_counter INTEGER NOT NULL DEFAULT -1,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS mfa_recovery_codes (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash BLOB NOT NULL, used_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(user_id,code_hash)
+);
+CREATE TABLE IF NOT EXISTS mfa_login_challenges (
+    token_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    next_path TEXT NOT NULL DEFAULT '', expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS mfa_challenge_expiry_idx ON mfa_login_challenges(expires_at);
+INSERT INTO nativesso_schema(version) VALUES (10) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_transport_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1), tls_mode TEXT NOT NULL DEFAULT 'plain'
+        CHECK (tls_mode IN ('plain','starttls','ldaps')),
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO nativesso_schema(version) VALUES (11) ON CONFLICT (version) DO NOTHING;

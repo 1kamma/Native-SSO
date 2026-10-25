@@ -7,7 +7,7 @@ CGO_ENABLED ?= 0
 TAGS ?=
 LDFLAGS ?= -s -w -X nativesso/internal/version.Version=$(VERSION)
 
-.PHONY: deps build build-amd64 build-arm64 release test fmt vet clean
+.PHONY: deps build build-amd64 build-arm64 release test test-postgres fmt vet clean
 
 deps:
 	$(GO) mod tidy
@@ -29,6 +29,10 @@ release: test build-amd64 build-arm64
 
 test: deps
 	$(GO) test ./...
+
+test-postgres: deps
+	@test -n "$$NATIVESSO_TEST_POSTGRES_URL" || (echo "NATIVESSO_TEST_POSTGRES_URL is required" >&2; exit 2)
+	$(GO) test ./internal/store -run TestPostgres
 
 fmt:
 	$(GO) fmt ./...

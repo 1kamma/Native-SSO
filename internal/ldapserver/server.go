@@ -28,15 +28,17 @@ type Config struct {
 	AllowAnonymous bool
 	TLSCertFile string
 	TLSKeyFile string
+	TLSMode string
 	SearchResultLimit int
 }
 
-type Server struct { config Config; backend Backend; listener net.Listener }
+type Server struct { config Config; backend Backend; listener net.Listener; tlsConfig *tls.Config }
 
 type element struct { tag byte; value []byte }
 
 func New(config Config, backend Backend) *Server {
 	config.BaseDN = strings.ToLower(strings.TrimSpace(config.BaseDN))
+	config.TLSMode = strings.ToLower(strings.TrimSpace(config.TLSMode)); if config.TLSMode == "" { if config.TLSCertFile == "" { config.TLSMode = "plain" } else { config.TLSMode = "ldaps" } }
 	if config.SearchResultLimit < 1 { config.SearchResultLimit = 1000 }
 	return &Server{config: config, backend: backend}
 }
@@ -44,10 +46,11 @@ func New(config Config, backend Backend) *Server {
 func (s *Server) ListenAndServe() error {
 	listener, err := net.Listen("tcp", s.config.ListenAddress)
 	if err != nil { return err }
-	if s.config.TLSCertFile != "" {
+	if s.config.TLSMode == "ldaps" || s.config.TLSMode == "starttls" {
 		certificate, loadErr := tls.LoadX509KeyPair(s.config.TLSCertFile, s.config.TLSKeyFile)
 		if loadErr != nil { listener.Close(); return loadErr }
-		listener = tls.NewListener(listener, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}})
+		s.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
+		if s.config.TLSMode == "ldaps" { listener = tls.NewListener(listener, s.tlsConfig) }
 	}
 	s.listener = listener
 	for {
@@ -68,6 +71,7 @@ func (s *Server) handleConnection(connection net.Conn) {
 	reader := bufio.NewReader(connection)
 	boundUserID := ""
 	boundDN := ""
+	_, secure := connection.(*tls.Conn)
 	for {
 		message, err := readElement(reader)
 		if err != nil { if !errors.Is(err, io.EOF) { slog.Debug("LDAP connection closed", "error", err) }; return }
@@ -78,12 +82,25 @@ func (s *Server) handleConnection(connection net.Conn) {
 		operation := parts[1]
 		switch operation.tag {
 		case 0x60:
+			if s.config.TLSMode == "starttls" && !secure { if writeMessage(connection, messageID, resultResponse(0x61, 13, "StartTLS required before bind")) != nil { return }; continue }
 			userID, dn, result := s.bind(context.Background(), operation, connection.RemoteAddr().String())
 			if result == 0 { boundUserID, boundDN = userID, dn } else { boundUserID, boundDN = "", "" }
 			if writeErr := writeMessage(connection, messageID, resultResponse(0x61, result, "")); writeErr != nil { return }
 		case 0x63:
-			if boundDN == "" && !s.config.AllowAnonymous { if writeMessage(connection, messageID, resultResponse(0x65, 50, "bind required")) != nil { return }; continue }
+			base := searchBase(operation)
+			if s.config.TLSMode == "starttls" && !secure && base != "" { if writeMessage(connection, messageID, resultResponse(0x65, 13, "StartTLS required")) != nil { return }; continue }
+			if boundDN == "" && !s.config.AllowAnonymous && base != "" { if writeMessage(connection, messageID, resultResponse(0x65, 50, "bind required")) != nil { return }; continue }
 			if err = s.search(context.Background(), connection, messageID, operation); err != nil { if writeMessage(connection, messageID, resultResponse(0x65, 80, "search failed")) != nil { return } }
+		case 0x77:
+			oid, requestErr := extendedRequestOID(operation)
+			if requestErr != nil { if writeMessage(connection, messageID, resultResponse(0x78, 2, "malformed extended request")) != nil { return }; continue }
+			if oid != "1.3.6.1.4.1.1466.20037" { if writeMessage(connection, messageID, resultResponse(0x78, 53, "extended operation not supported")) != nil { return }; continue }
+			if secure || s.config.TLSMode != "starttls" || s.tlsConfig == nil { if writeMessage(connection, messageID, resultResponse(0x78, 53, "StartTLS unavailable")) != nil { return }; continue }
+			if boundDN != "" || reader.Buffered() != 0 { if writeMessage(connection, messageID, resultResponse(0x78, 1, "StartTLS must begin before bind and without pipelined data")) != nil { return }; continue }
+			if writeMessage(connection, messageID, resultResponse(0x78, 0, "")) != nil { return }
+			tlsConnection := tls.Server(connection, s.tlsConfig)
+			if err = tlsConnection.Handshake(); err != nil { return }
+			connection, reader, secure = tlsConnection, bufio.NewReader(tlsConnection), true
 		case 0x42:
 			return
 		case 0x66:
@@ -132,7 +149,9 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	filter := parts[6]
 	requested := requestedAttributes(parts[7])
 	if baseDN == "" {
-		entry := directoryEntry{"": {"objectClass": {"top"}, "vendorName": {"NativeSSO"}, "vendorVersion": {"milestone-3"}, "supportedLDAPVersion": {"3"}, "namingContexts": {s.config.BaseDN}}}
+		root := attributes{"objectClass": {"top"}, "vendorName": {"NativeSSO"}, "vendorVersion": {"milestone-3"}, "supportedLDAPVersion": {"3"}, "namingContexts": {s.config.BaseDN}}
+		if s.config.TLSMode == "starttls" { root["supportedExtension"] = []string{"1.3.6.1.4.1.1466.20037"} }
+		entry := directoryEntry{"": root}
 		if err = sendEntries(writer, messageID, entry, filter, requested, sizeLimit); err != nil { return err }
 		return writeMessage(writer, messageID, resultResponse(0x65, 0, ""))
 	}
@@ -143,6 +162,16 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	for dn, attributes := range entries { if inScope(strings.ToLower(dn), baseDN, scope) { selected[dn] = attributes } }
 	if err = sendEntries(writer, messageID, selected, filter, requested, sizeLimit); err != nil { return err }
 	return writeMessage(writer, messageID, resultResponse(0x65, 0, ""))
+}
+
+func searchBase(operation element) string {
+	parts, err := children(operation.value); if err != nil || len(parts) == 0 { return "invalid" }
+	return strings.TrimSpace(string(parts[0].value))
+}
+
+func extendedRequestOID(operation element) (string, error) {
+	parts, err := children(operation.value); if err != nil || len(parts) != 1 || parts[0].tag != 0x80 { return "", fmt.Errorf("requestName is required without a requestValue") }
+	return string(parts[0].value), nil
 }
 
 type attributes map[string][]string

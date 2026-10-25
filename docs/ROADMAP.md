@@ -8,6 +8,8 @@
 - Hardened systemd unit templates
 - CI tests and tagged GitHub Release workflow
 - Initial PostgreSQL and SQLite identity schemas
+- Token-protected loopback setup page for database initialization, secret and
+  environment generation, binary installation and hardened systemd services
 
 ## Milestone 1 — usable core SSO (in progress)
 
@@ -27,9 +29,11 @@
 ## Milestone 2 — directories and MFA
 
 - LDAP/LDAPS sources now verify system/custom CA trust, perform paged user/group
-  inspection, synchronize users/groups/direct memberships and authenticate by
-  exact-entry bind; nested external groups and scheduled incremental sync remain
-- TOTP, recovery codes and WebAuthn/passkeys
+  inspection, synchronize users, direct memberships and cycle-safe nested groups,
+  authenticate by exact-entry bind, and run scheduled full reconciliations with
+  durable multi-worker leases; incremental change tracking remains
+- TOTP with encrypted secrets, replay protection and single-use recovery codes
+  is implemented; WebAuthn/passkeys remain
 - Authentication policy evaluation and step-up rules
 - Email, scheduled tasks and event notifications
 
@@ -38,8 +42,8 @@
 - SAML 2.0 identity provider and source
 - SCIM 2.0 provider and source
 - Native LDAP/LDAPS server role now provides a read-only virtual directory,
-  password bind, nested groups, core filters and direct LDAPS; StartTLS, SASL,
-  paging and configurable mappings remain
+  password bind, nested groups, core filters, direct LDAPS and an RFC 4511
+  StartTLS upgrade; SASL, paging and configurable mappings remain
 - LDAP server administration now configures the listener, base DN, anonymous
   search policy, TLS file paths and search limit with RBAC and audit logging;
   schema/attribute mappings and richer access policies remain
@@ -51,8 +55,9 @@
   secrets, PAP/accounting permissions, status and audited authentication
   events; reply attributes and detailed session inspection remain
 - Social OIDC sources and account linking
-- External RADIUS authentication source/proxy; RADIUS does not provide
-  directory enumeration or synchronization
+- External RADIUS sources now support PAP authentication, response-authenticator
+  verification, connection testing, editing and optional JIT users; proxy
+  routing, Access-Challenge and EAP remain
 
 ## Milestone 4 — parity and operations
 

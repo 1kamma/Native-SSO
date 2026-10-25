@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/base32"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/mfa"
 )
 
 func TestSQLiteIdentityLifecycle(t *testing.T) {
@@ -31,6 +34,47 @@ func TestSQLiteIdentityLifecycle(t *testing.T) {
 	if err != nil || len(users) != 2 { t.Fatalf("users: %#v %v", users, err) }
 }
 
+func TestSQLiteTOTPRecoveryAndLoginChallenge(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "mfa.db")); if err != nil { t.Fatal(err) }; defer database.Close()
+	database.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "admin@example.com", "Administrator", "correct horse battery staple", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	admin, err := database.Authenticate(ctx, "admin", "correct horse battery staple"); if err != nil { t.Fatal(err) }
+	encoded, err := database.BeginTOTPEnrollment(ctx, admin.ID, "127.0.0.1:1234"); if err != nil { t.Fatal(err) }
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(encoded); if err != nil { t.Fatal(err) }
+	activationCode := mfa.Code(secret, time.Now().UTC())
+	recovery, err := database.ActivateTOTP(ctx, admin.ID, activationCode, "127.0.0.1:1234"); if err != nil || len(recovery) != 10 { t.Fatalf("activation: %#v %v", recovery, err) }
+	status, err := database.MFAStatus(ctx, admin.ID); if err != nil || !status.Enabled || status.RecoveryCodes != 10 { t.Fatalf("status: %#v %v", status, err) }
+	if err = database.VerifySecondFactor(ctx, admin.ID, activationCode); err == nil { t.Fatal("reused enrollment TOTP code") }
+	if err = database.VerifySecondFactor(ctx, admin.ID, recovery[0]); err != nil { t.Fatal(err) }
+	if err = database.VerifySecondFactor(ctx, admin.ID, recovery[0]); err == nil { t.Fatal("reused recovery code") }
+	challenge, err := database.CreateMFAChallenge(ctx, admin.ID, "/admin", time.Minute); if err != nil { t.Fatal(err) }
+	verified, next, err := database.CompleteMFAChallenge(ctx, challenge, recovery[1], "127.0.0.1:1234")
+	if err != nil || verified.ID != admin.ID || next != "/admin" { t.Fatalf("challenge: %#v %q %v", verified, next, err) }
+	if _, _, err = database.CompleteMFAChallenge(ctx, challenge, recovery[2], "127.0.0.1:1234"); err == nil { t.Fatal("reused login challenge") }
+	if err = database.DisableMFA(ctx, admin.ID, recovery[2], "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	status, err = database.MFAStatus(ctx, admin.ID); if err != nil || status.Enabled { t.Fatalf("disabled status: %#v %v", status, err) }
+}
+
+func TestPostgresTOTPRecoveryAndLoginChallenge(t *testing.T) {
+	databaseURL := os.Getenv("NATIVESSO_TEST_POSTGRES_URL"); if databaseURL == "" { t.Skip("NATIVESSO_TEST_POSTGRES_URL is not set") }
+	ctx := context.Background()
+	database, err := Open(ctx, "postgres", databaseURL); if err != nil { t.Fatal(err) }; defer database.Close()
+	database.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "postgres-admin", "admin@example.com", "PostgreSQL Administrator", "correct horse battery staple", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	admin, err := database.Authenticate(ctx, "postgres-admin", "correct horse battery staple"); if err != nil { t.Fatal(err) }
+	encoded, err := database.BeginTOTPEnrollment(ctx, admin.ID, "127.0.0.1:1234"); if err != nil { t.Fatal(err) }
+	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(encoded); if err != nil { t.Fatal(err) }
+	recovery, err := database.ActivateTOTP(ctx, admin.ID, mfa.Code(secret, time.Now().UTC()), "127.0.0.1:1234")
+	if err != nil || len(recovery) != 10 { t.Fatalf("activation: %#v %v", recovery, err) }
+	challenge, err := database.CreateMFAChallenge(ctx, admin.ID, "/admin", time.Minute); if err != nil { t.Fatal(err) }
+	verified, next, err := database.CompleteMFAChallenge(ctx, challenge, recovery[0], "127.0.0.1:1234")
+	if err != nil || verified.ID != admin.ID || next != "/admin" { t.Fatalf("challenge: %#v %q %v", verified, next, err) }
+	status, err := database.MFAStatus(ctx, admin.ID); if err != nil || !status.Enabled || status.RecoveryCodes != 9 { t.Fatalf("status: %#v %v", status, err) }
+}
+
 func TestSQLiteLDAPSettings(t *testing.T) {
 	ctx := context.Background()
 	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "ldap-settings.db"))
@@ -40,7 +84,7 @@ func TestSQLiteLDAPSettings(t *testing.T) {
 	defaults := domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=default,dc=test", SearchLimit: 1000}
 	settings, err := database.LDAPSettings(ctx, defaults)
 	if err != nil || settings.BaseDN != defaults.BaseDN { t.Fatalf("defaults: %#v %v", settings, err) }
-	settings = domain.LDAPSettings{ListenAddress: "127.0.0.1:1636", BaseDN: "dc=example,dc=com", TLSCertFile: "/cert", TLSKeyFile: "/key", SearchLimit: 250}
+	settings = domain.LDAPSettings{ListenAddress: "127.0.0.1:1636", BaseDN: "dc=example,dc=com", TLSCertFile: "/cert", TLSKeyFile: "/key", TLSMode: "ldaps", SearchLimit: 250}
 	if err = database.UpdateLDAPSettings(ctx, "", settings, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
 	loaded, err := database.LDAPSettings(ctx, defaults)
 	if err != nil || loaded != settings { t.Fatalf("loaded: %#v %v", loaded, err) }
@@ -72,7 +116,7 @@ func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
-	source := domain.LDAPSource{Name: "Directory", URL: "ldaps://ldap.example.com:636", BaseDN: "dc=example,dc=com", UserBaseDN: "ou=users,dc=example,dc=com", GroupBaseDN: "ou=groups,dc=example,dc=com", UserFilter: "(objectClass=inetOrgPerson)", GroupFilter: "(objectClass=groupOfNames)", UsernameAttr: "uid", EmailAttr: "mail", DisplayNameAttr: "cn", GroupNameAttr: "cn", GroupMemberAttr: "member", BindDN: "cn=reader", BindPassword: "secret", CAPEM: "certificate"}
+	source := domain.LDAPSource{Name: "Directory", URL: "ldaps://ldap.example.com:636", BaseDN: "dc=example,dc=com", UserBaseDN: "ou=users,dc=example,dc=com", GroupBaseDN: "ou=groups,dc=example,dc=com", UserFilter: "(objectClass=inetOrgPerson)", GroupFilter: "(objectClass=groupOfNames)", UsernameAttr: "uid", EmailAttr: "mail", DisplayNameAttr: "cn", GroupNameAttr: "cn", GroupMemberAttr: "member", BindDN: "cn=reader", BindPassword: "secret", CAPEM: "certificate", SyncIntervalMinutes: 5}
 	created, err := database.CreateLDAPSource(ctx, "", source, "127.0.0.1:1234")
 	if err != nil { t.Fatal(err) }
 	loaded, err := database.LDAPSource(ctx, created.ID)
@@ -83,7 +127,10 @@ func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
 	if err != nil || loaded.Name != "Updated directory" || loaded.BindPassword != "secret" { t.Fatalf("updated source: %#v %v", loaded, err) }
 	if err = database.RecordLDAPSourceInspection(ctx, "", created.ID, 12, 3, "ok", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
 	sources, err := database.ListLDAPSources(ctx)
-	if err != nil || len(sources) != 1 || sources[0].LastUserCount != 12 || sources[0].BindPassword != "" { t.Fatalf("sources: %#v %v", sources, err) }
+	if err != nil || len(sources) != 1 || sources[0].LastUserCount != 12 || sources[0].BindPassword != "" || sources[0].SyncIntervalMinutes != 5 { t.Fatalf("sources: %#v %v", sources, err) }
+	claimed, err := database.ClaimDueLDAPSource(ctx, "test-worker", time.Minute)
+	if err != nil || claimed.ID != created.ID || claimed.BindPassword != "secret" { t.Fatalf("scheduled claim: %#v %v", claimed, err) }
+	if err = database.FinishLDAPSourceSync(ctx, "test-worker", created.ID, true, 12, 3, "scheduled sync succeeded"); err != nil { t.Fatal(err) }
 	snapshot := domain.ExternalLDAPSnapshot{
 		Users: []domain.ExternalLDAPUser{{DN: "uid=alice,ou=users,dc=example,dc=com", Username: "alice", Email: "alice@example.com", DisplayName: "Alice"}, {DN: "uid=bob,ou=users,dc=example,dc=com", Username: "bob", DisplayName: "Bob"}},
 		Groups: []domain.ExternalLDAPGroup{{DN: "cn=staff,ou=groups,dc=example,dc=com", Name: "Staff", Members: []string{"uid=alice,ou=users,dc=example,dc=com", "bob"}}},
@@ -95,6 +142,54 @@ func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
 	if err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
 	users, err = database.ListUsers(ctx); if err != nil { t.Fatal(err) }
 	for _, user := range users { if user.Username == "bob" && user.Active { t.Fatal("stale external user remained active") } }
+}
+
+func TestSQLiteLDAPNestedGroupSynchronizationRejectsCycles(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "ldap-nested.db"))
+	if err != nil { t.Fatal(err) }; defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	source := domain.LDAPSource{Name: "Nested", URL: "ldaps://ldap.example.com:636", BaseDN: "dc=example,dc=com", UserBaseDN: "dc=example,dc=com", GroupBaseDN: "dc=example,dc=com", UserFilter: "(objectClass=person)", GroupFilter: "(objectClass=groupOfNames)", UsernameAttr: "uid", GroupNameAttr: "cn", GroupMemberAttr: "member"}
+	created, err := database.CreateLDAPSource(ctx, "", source, "127.0.0.1:1234"); if err != nil { t.Fatal(err) }
+	staffDN, allDN := "cn=staff,dc=example,dc=com", "cn=all,dc=example,dc=com"
+	snapshot := domain.ExternalLDAPSnapshot{
+		Users: []domain.ExternalLDAPUser{{DN: "uid=alice,dc=example,dc=com", Username: "alice", DisplayName: "Alice"}},
+		Groups: []domain.ExternalLDAPGroup{{DN: staffDN, Name: "Staff", Members: []string{"uid=alice,dc=example,dc=com"}}, {DN: allDN, Name: "All", Members: []string{staffDN}}},
+	}
+	if err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "worker"); err != nil { t.Fatal(err) }
+	groups, err := database.ListGroups(ctx); if err != nil { t.Fatal(err) }
+	var all domain.Group; for _, group := range groups { if group.Name == "All" { all = group } }
+	if all.ChildCount != 1 { t.Fatalf("nested group count: %#v", all) }
+	snapshot.Groups[0].Members = append(snapshot.Groups[0].Members, allDN)
+	if err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "worker"); err == nil { t.Fatal("accepted a nested LDAP group cycle") }
+}
+
+func TestSQLiteExternalRADIUSSourceConfiguration(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "radius-source.db"))
+	if err != nil { t.Fatal(err) }; defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	source := domain.RADIUSSource{Name: "Upstream", Server: "radius.example.com:1812", Secret: "a-long-shared-secret", TimeoutSecs: 5, JITProvision: true}
+	created, err := database.CreateRADIUSSource(ctx, "", source, "127.0.0.1:1234")
+	if err != nil { t.Fatal(err) }
+	sources, err := database.ListRADIUSSources(ctx)
+	if err != nil || len(sources) != 1 || sources[0].Secret != "" { t.Fatalf("sources: %#v %v", sources, err) }
+	created.Server, created.Active = "radius2.example.com:1812", false
+	if err = database.UpdateRADIUSSource(ctx, "", created, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	loaded, err := database.RADIUSSource(ctx, created.ID)
+	if err != nil || loaded.Server != created.Server || loaded.Active { t.Fatalf("updated source: %#v %v", loaded, err) }
+	if err = database.CreateUser(ctx, "", "linked-user", "", "Linked User", "local password value", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	allUsers, err := database.ListUsers(ctx); if err != nil { t.Fatal(err) }
+	var linkedUserID string; for _, candidate := range allUsers { if candidate.Username == "linked-user" { linkedUserID = candidate.ID } }
+	if err = database.LinkRADIUSUser(ctx, "", created.ID, linkedUserID, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	linkedExisting, err := database.ExternalRADIUSSourceForUser(ctx, linkedUserID)
+	if err != nil || linkedExisting.ID != created.ID { t.Fatalf("linked existing user: %#v %v", linkedExisting, err) }
+	if _, err = database.Authenticate(ctx, "linked-user", "local password value"); err == nil { t.Fatal("RADIUS-linked user authenticated with old local password") }
+	user, err := database.ProvisionRADIUSUser(ctx, created.ID, "radius-user")
+	if err != nil || user.ID == "" { t.Fatalf("provision: %#v %v", user, err) }
+	linked, err := database.ExternalRADIUSSourceForUser(ctx, user.ID)
+	if err != nil || linked.ID != created.ID { t.Fatalf("linked source: %#v %v", linked, err) }
+	if _, err = database.Authenticate(ctx, "radius-user", "not-a-real-user-password"); err == nil { t.Fatal("external user authenticated with internal placeholder password") }
 }
 
 func TestSQLiteOIDCLifecycle(t *testing.T) {
