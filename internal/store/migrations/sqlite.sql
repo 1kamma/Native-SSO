@@ -113,3 +113,17 @@ CREATE TABLE IF NOT EXISTS radius_clients (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO nativesso_schema(version) VALUES (5) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_sources (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, url TEXT NOT NULL,
+    start_tls INTEGER NOT NULL DEFAULT 0, base_dn TEXT NOT NULL,
+    user_base_dn TEXT NOT NULL, group_base_dn TEXT NOT NULL,
+    user_filter TEXT NOT NULL, group_filter TEXT NOT NULL,
+    username_attr TEXT NOT NULL, email_attr TEXT NOT NULL,
+    display_name_attr TEXT NOT NULL, group_name_attr TEXT NOT NULL,
+    group_member_attr TEXT NOT NULL, bind_dn TEXT NOT NULL DEFAULT '',
+    bind_password TEXT NOT NULL DEFAULT '', ca_pem TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1, last_status TEXT NOT NULL DEFAULT '',
+    last_user_count INTEGER NOT NULL DEFAULT 0, last_group_count INTEGER NOT NULL DEFAULT 0,
+    last_checked_at TIMESTAMP, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO nativesso_schema(version) VALUES (6) ON CONFLICT (version) DO NOTHING;

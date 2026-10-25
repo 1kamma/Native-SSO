@@ -66,6 +66,22 @@ func TestSQLiteRADIUSConfiguration(t *testing.T) {
 	if err != nil || len(active) != 0 { t.Fatalf("disabled client remained active: %#v %v", active, err) }
 }
 
+func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "ldap-source.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	source := domain.LDAPSource{Name: "Directory", URL: "ldaps://ldap.example.com:636", BaseDN: "dc=example,dc=com", UserBaseDN: "ou=users,dc=example,dc=com", GroupBaseDN: "ou=groups,dc=example,dc=com", UserFilter: "(objectClass=inetOrgPerson)", GroupFilter: "(objectClass=groupOfNames)", UsernameAttr: "uid", EmailAttr: "mail", DisplayNameAttr: "cn", GroupNameAttr: "cn", GroupMemberAttr: "member", BindDN: "cn=reader", BindPassword: "secret", CAPEM: "certificate"}
+	created, err := database.CreateLDAPSource(ctx, "", source, "127.0.0.1:1234")
+	if err != nil { t.Fatal(err) }
+	loaded, err := database.LDAPSource(ctx, created.ID)
+	if err != nil || loaded.BindPassword != "secret" { t.Fatalf("loaded source: %#v %v", loaded, err) }
+	if err = database.RecordLDAPSourceInspection(ctx, "", created.ID, 12, 3, "ok", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	sources, err := database.ListLDAPSources(ctx)
+	if err != nil || len(sources) != 1 || sources[0].LastUserCount != 12 || sources[0].BindPassword != "" { t.Fatalf("sources: %#v %v", sources, err) }
+}
+
 func TestSQLiteOIDCLifecycle(t *testing.T) {
 	ctx := context.Background()
 	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "oidc.db"))

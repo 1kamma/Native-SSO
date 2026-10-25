@@ -138,6 +138,23 @@ base DN, anonymous search policy, TLS file paths and server-side search limit at
 defaults. Restart `nativesso-ldap.service` after a change because the LDAP role
 loads its listener and TLS configuration when it starts.
 
+The native listener address is the local address on which NativeSSO accepts
+LDAP clients. It is not the address of an existing LDAP server. A non-loopback
+native listener therefore requires its own certificate and key.
+
+## External LDAP sources
+
+Open `/admin/sources` to configure an existing LDAP directory. External
+connections accept `ldaps://` or `ldap://` with StartTLS. NativeSSO verifies the
+server hostname and certificate chain against the operating-system trust store;
+an additional PEM CA chain can be stored with the source. Verification cannot
+be disabled.
+
+The source supports anonymous search or a bind DN, separate user and group base
+DNs, filters and attribute mappings. **Verify and fetch** performs paged user
+and group searches and shows counts and samples so filters can be checked before
+directory synchronization is enabled in the next source step.
+
 ## Native RADIUS server
 
 The `radius` role implements RADIUS Access-Request PAP authentication and basic
@@ -165,3 +182,7 @@ The environment secret and allowed network remain a first-run fallback. Once a
 managed client exists, the database client list is authoritative. Shared
 secrets must remain recoverable by the RADIUS process, so protect access to the
 NativeSSO database and configuration interface.
+
+An external RADIUS server cannot expose a user or group directory because
+RADIUS has no enumeration operation. External RADIUS will be supported as an
+upstream authentication source using Access-Request/Accept/Reject messages.

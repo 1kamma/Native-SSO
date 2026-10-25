@@ -52,6 +52,10 @@ func (fakeBackend) UpdateRADIUSSettings(context.Context, string, domain.RADIUSSe
 func (fakeBackend) ListRADIUSClients(context.Context) ([]domain.RADIUSClient, error) { return nil, nil }
 func (fakeBackend) CreateRADIUSClient(context.Context, string, string, string, bool, bool, string) (domain.RADIUSClient, string, error) { return domain.RADIUSClient{}, "", nil }
 func (fakeBackend) SetRADIUSClientActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) ListLDAPSources(context.Context) ([]domain.LDAPSource, error) { return nil, nil }
+func (fakeBackend) LDAPSource(context.Context, string) (domain.LDAPSource, error) { return domain.LDAPSource{}, context.Canceled }
+func (fakeBackend) CreateLDAPSource(_ context.Context, _ string, source domain.LDAPSource, _ string) (domain.LDAPSource, error) { return source, nil }
+func (fakeBackend) RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error { return nil }
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)

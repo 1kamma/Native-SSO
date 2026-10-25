@@ -83,6 +83,32 @@ type RADIUSClient struct {
 	CreatedAt       time.Time
 }
 
+type LDAPSource struct {
+	ID              string
+	Name            string
+	URL             string
+	StartTLS        bool
+	BaseDN          string
+	UserBaseDN      string
+	GroupBaseDN     string
+	UserFilter      string
+	GroupFilter     string
+	UsernameAttr    string
+	EmailAttr       string
+	DisplayNameAttr string
+	GroupNameAttr   string
+	GroupMemberAttr string
+	BindDN          string
+	BindPassword    string
+	CAPEM           string
+	Active          bool
+	LastStatus      string
+	LastUserCount   int
+	LastGroupCount  int
+	LastCheckedAt   *time.Time
+	CreatedAt       time.Time
+}
+
 type Session struct {
 	User      User
 	CSRFToken string

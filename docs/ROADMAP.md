@@ -26,7 +26,9 @@
 
 ## Milestone 2 — directories and MFA
 
-- LDAP/LDAPS source with paged recursive synchronization
+- LDAP/LDAPS source configuration now verifies system/custom CA trust and
+  performs paged user/group inspection; durable synchronization and external
+  authentication remain
 - TOTP, recovery codes and WebAuthn/passkeys
 - Authentication policy evaluation and step-up rules
 - Email, scheduled tasks and event notifications
@@ -49,6 +51,8 @@
   secrets, PAP/accounting permissions, status and audited authentication
   events; reply attributes and detailed session inspection remain
 - Social OIDC sources and account linking
+- External RADIUS authentication source/proxy; RADIUS does not provide
+  directory enumeration or synchronization
 
 ## Milestone 4 — parity and operations
 
