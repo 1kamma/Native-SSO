@@ -1,0 +1,88 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"nativesso/internal/config"
+	"nativesso/internal/httpserver"
+	"nativesso/internal/version"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("command failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	command := "server"
+	if len(os.Args) > 1 {
+		command = os.Args[1]
+	}
+	switch command {
+	case "server":
+		return runServer()
+	case "worker":
+		return runWorker()
+	case "version":
+		fmt.Println(version.String())
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q; use server, worker, or version", command)
+	}
+}
+
+func shutdownContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+}
+
+func runServer() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := shutdownContext()
+	defer stop()
+	server := &http.Server{
+		Addr:              cfg.ListenAddress,
+		Handler:           httpserver.New(cfg),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+	done := make(chan error, 1)
+	go func() {
+		slog.Info("server listening", "address", cfg.ListenAddress, "issuer", cfg.Issuer)
+		done <- server.ListenAndServe()
+	}()
+	select {
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdown)
+	case err := <-done:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func runWorker() error {
+	ctx, stop := shutdownContext()
+	defer stop()
+	slog.Info("worker started", "status", "foundation only; task engine is milestone 2")
+	<-ctx.Done()
+	slog.Info("worker stopped")
+	return nil
+}

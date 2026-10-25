@@ -1,0 +1,37 @@
+package config
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+)
+
+type Config struct {
+	ListenAddress string
+	Issuer        string
+	DatabaseURL   string
+}
+
+func Load() (Config, error) {
+	cfg := Config{
+		ListenAddress: getenv("NATIVESSO_LISTEN", "127.0.0.1:8080"),
+		Issuer:        strings.TrimRight(getenv("NATIVESSO_ISSUER", "http://127.0.0.1:8080"), "/"),
+		DatabaseURL:   os.Getenv("NATIVESSO_DATABASE_URL"),
+	}
+	parsed, err := url.Parse(cfg.Issuer)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return Config{}, fmt.Errorf("NATIVESSO_ISSUER must be an absolute URL")
+	}
+	if parsed.Scheme != "https" && parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "localhost" {
+		return Config{}, fmt.Errorf("NATIVESSO_ISSUER must use HTTPS outside loopback")
+	}
+	return cfg, nil
+}
+
+func getenv(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
