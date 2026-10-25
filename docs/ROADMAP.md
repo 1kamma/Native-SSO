@@ -38,8 +38,9 @@
 - Native LDAP/LDAPS server role now provides a read-only virtual directory,
   password bind, nested groups, core filters and direct LDAPS; StartTLS, SASL,
   paging and configurable mappings remain
-- LDAP server administration interface for base DNs, schema and attribute
-  mappings, access policies, TLS certificates, listeners and search limits
+- LDAP server administration now configures the listener, base DN, anonymous
+  search policy, TLS file paths and search limit with RBAC and audit logging;
+  schema/attribute mappings and richer access policies remain
 - Forward-auth and reverse-proxy outpost
 - Native RADIUS server role now provides PAP authentication, authenticated
   responses, CIDR restriction and basic accounting acknowledgement; per-client

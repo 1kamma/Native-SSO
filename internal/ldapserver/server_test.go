@@ -44,3 +44,8 @@ func TestBERLongLengthRoundTrip(t *testing.T) {
 	parsed, err := readElement(bufio.NewReaderSize(bytes.NewReader(original), len(original)))
 	if err != nil || parsed.tag != 0x04 || len(parsed.value) != 300 { t.Fatalf("element %#v: %v", parsed, err) }
 }
+
+func TestSearchResultLimitDefaults(t *testing.T) {
+	server := New(Config{BaseDN: "dc=example,dc=com"}, fakeBackend{})
+	if server.config.SearchResultLimit != 1000 { t.Fatalf("unexpected default limit %d", server.config.SearchResultLimit) }
+}

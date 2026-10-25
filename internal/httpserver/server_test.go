@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,8 @@ func (fakeBackend) IssueOIDCTokens(context.Context, string, string, string) (str
 func (fakeBackend) RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error) { return domain.RefreshGrant{}, "", "", context.Canceled }
 func (fakeBackend) UserByAccessToken(context.Context, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }
 func (fakeBackend) SigningKey(context.Context) (*rsa.PrivateKey, string, error) { return nil, "", context.Canceled }
+func (fakeBackend) LDAPSettings(_ context.Context, defaults domain.LDAPSettings) (domain.LDAPSettings, error) { return defaults, nil }
+func (fakeBackend) UpdateLDAPSettings(context.Context, string, domain.LDAPSettings, string) error { return nil }
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -71,4 +74,33 @@ func TestOIDCIsDisabledByDefault(t *testing.T) {
 	response := httptest.NewRecorder()
 	New(config.Config{Issuer: "https://sso.example.com"}, fakeBackend{}).ServeHTTP(response, request)
 	if response.Code != http.StatusNotFound { t.Fatalf("unexpected status %d", response.Code) }
+}
+
+type ldapWebBackend struct {
+	fakeBackend
+	settings domain.LDAPSettings
+}
+
+func (b *ldapWebBackend) Session(context.Context, string) (domain.Session, error) {
+	return domain.Session{User: domain.User{ID: "admin", DisplayName: "Administrator", IsAdmin: true}, CSRFToken: "csrf-token"}, nil
+}
+func (b *ldapWebBackend) LDAPSettings(context.Context, domain.LDAPSettings) (domain.LDAPSettings, error) { return b.settings, nil }
+func (b *ldapWebBackend) UpdateLDAPSettings(_ context.Context, _ string, settings domain.LDAPSettings, _ string) error { b.settings = settings; return nil }
+
+func TestLDAPSettingsPageAndUpdate(t *testing.T) {
+	backend := &ldapWebBackend{settings: domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=example,dc=com", SearchLimit: 1000}}
+	handler := New(config.Config{Issuer: "https://sso.example.com", LDAPSearchLimit: 1000}, backend)
+	request := httptest.NewRequest(http.MethodGet, "/admin/ldap", nil)
+	request.AddCookie(&http.Cookie{Name: "nativesso_session", Value: "session"})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "dc=example,dc=com") { t.Fatalf("unexpected page %d: %s", response.Code, response.Body.String()) }
+
+	form := url.Values{"csrf": {"csrf-token"}, "listen_address": {"127.0.0.1:1636"}, "base_dn": {"dc=updated,dc=test"}, "search_limit": {"250"}, "allow_anonymous": {"true"}}
+	request = httptest.NewRequest(http.MethodPost, "/admin/ldap", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "nativesso_session", Value: "session"})
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther || backend.settings.SearchLimit != 250 || !backend.settings.AllowAnonymous { t.Fatalf("unexpected update %d: %#v", response.Code, backend.settings) }
 }

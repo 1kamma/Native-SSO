@@ -59,6 +59,15 @@ type DirectorySnapshot struct {
 	Groups []LDAPGroup
 }
 
+type LDAPSettings struct {
+	ListenAddress  string
+	BaseDN         string
+	AllowAnonymous bool
+	TLSCertFile    string
+	TLSKeyFile     string
+	SearchLimit    int
+}
+
 type Session struct {
 	User      User
 	CSRFToken string

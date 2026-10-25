@@ -31,6 +31,21 @@ func TestSQLiteIdentityLifecycle(t *testing.T) {
 	if err != nil || len(users) != 2 { t.Fatalf("users: %#v %v", users, err) }
 }
 
+func TestSQLiteLDAPSettings(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "ldap-settings.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	defaults := domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=default,dc=test", SearchLimit: 1000}
+	settings, err := database.LDAPSettings(ctx, defaults)
+	if err != nil || settings.BaseDN != defaults.BaseDN { t.Fatalf("defaults: %#v %v", settings, err) }
+	settings = domain.LDAPSettings{ListenAddress: "127.0.0.1:1636", BaseDN: "dc=example,dc=com", TLSCertFile: "/cert", TLSKeyFile: "/key", SearchLimit: 250}
+	if err = database.UpdateLDAPSettings(ctx, "", settings, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	loaded, err := database.LDAPSettings(ctx, defaults)
+	if err != nil || loaded != settings { t.Fatalf("loaded: %#v %v", loaded, err) }
+}
+
 func TestSQLiteOIDCLifecycle(t *testing.T) {
 	ctx := context.Background()
 	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "oidc.db"))

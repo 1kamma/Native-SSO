@@ -19,6 +19,7 @@ type Config struct {
 	LDAPAllowAnonymous bool
 	LDAPTLSCert string
 	LDAPTLSKey string
+	LDAPSearchLimit int
 	RADIUSListenAddress string
 	RADIUSSecret string
 	RADIUSAllowedNetwork string
@@ -39,6 +40,8 @@ func Load() (Config, error) {
 		RADIUSAllowedNetwork: getenv("NATIVESSO_RADIUS_ALLOWED_NETWORK", "127.0.0.0/8"),
 	}
 	var err error
+	cfg.LDAPSearchLimit, err = strconv.Atoi(getenv("NATIVESSO_LDAP_SEARCH_LIMIT", "1000"))
+	if err != nil || cfg.LDAPSearchLimit < 1 || cfg.LDAPSearchLimit > 10000 { return Config{}, fmt.Errorf("NATIVESSO_LDAP_SEARCH_LIMIT must be between 1 and 10000") }
 	cfg.OIDCEnabled, err = strconv.ParseBool(getenv("NATIVESSO_OIDC_ENABLED", "false"))
 	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_OIDC_ENABLED must be true or false") }
 	cfg.LDAPAllowAnonymous, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ALLOW_ANONYMOUS", "false"))

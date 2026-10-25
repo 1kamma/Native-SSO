@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -113,16 +112,16 @@ func openDatabase(ctx context.Context, cfg config.Config) (*store.Store, error) 
 func runLDAP() error {
 	cfg, err := config.Load()
 	if err != nil { return err }
-	host, _, splitErr := net.SplitHostPort(cfg.LDAPListenAddress)
-	if splitErr != nil { return fmt.Errorf("invalid NATIVESSO_LDAP_LISTEN: %w", splitErr) }
-	if cfg.LDAPTLSCert == "" && host != "localhost" && !net.ParseIP(host).IsLoopback() { return fmt.Errorf("LDAP on a non-loopback address requires NATIVESSO_LDAP_TLS_CERT and NATIVESSO_LDAP_TLS_KEY") }
 	ctx, stop := shutdownContext(); defer stop()
 	database, err := openDatabase(ctx, cfg)
 	if err != nil { return err }
 	defer database.Close()
-	server := ldapserver.New(ldapserver.Config{ListenAddress: cfg.LDAPListenAddress, BaseDN: cfg.LDAPBaseDN, AllowAnonymous: cfg.LDAPAllowAnonymous, TLSCertFile: cfg.LDAPTLSCert, TLSKeyFile: cfg.LDAPTLSKey}, database)
+	settings, err := database.LDAPSettings(ctx, cfg.DefaultLDAPSettings())
+	if err != nil { return fmt.Errorf("load LDAP settings: %w", err) }
+	if err = config.ValidateLDAPSettings(settings); err != nil { return fmt.Errorf("invalid LDAP settings: %w", err) }
+	server := ldapserver.New(ldapserver.Config{ListenAddress: settings.ListenAddress, BaseDN: settings.BaseDN, AllowAnonymous: settings.AllowAnonymous, TLSCertFile: settings.TLSCertFile, TLSKeyFile: settings.TLSKeyFile, SearchResultLimit: settings.SearchLimit}, database)
 	done := make(chan error, 1)
-	go func() { slog.Info("LDAP server listening", "address", cfg.LDAPListenAddress, "base_dn", cfg.LDAPBaseDN, "tls", cfg.LDAPTLSCert != ""); done <- server.ListenAndServe() }()
+	go func() { slog.Info("LDAP server listening", "address", settings.ListenAddress, "base_dn", settings.BaseDN, "tls", settings.TLSCertFile != ""); done <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done(): return server.Shutdown()
 	case err = <-done: return err

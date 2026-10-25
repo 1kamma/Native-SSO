@@ -94,3 +94,11 @@ CREATE TABLE IF NOT EXISTS service_account_roles (
     PRIMARY KEY (service_account_id, role_id)
 );
 INSERT INTO nativesso_schema(version) VALUES (3) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1), listen_address TEXT NOT NULL,
+    base_dn TEXT NOT NULL, allow_anonymous INTEGER NOT NULL DEFAULT 0,
+    tls_cert_file TEXT NOT NULL DEFAULT '', tls_key_file TEXT NOT NULL DEFAULT '',
+    search_limit INTEGER NOT NULL DEFAULT 1000 CHECK (search_limit BETWEEN 1 AND 10000),
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO nativesso_schema(version) VALUES (4) ON CONFLICT (version) DO NOTHING;

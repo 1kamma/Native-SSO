@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"testing"
+
+	"nativesso/internal/domain"
+)
 
 func TestRejectsPublicHTTPIssuer(t *testing.T) {
 	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://test")
@@ -28,4 +32,14 @@ func TestSQLiteGetsLocalDefaultDatabase(t *testing.T) {
 	cfg, err := Load()
 	if err != nil { t.Fatal(err) }
 	if cfg.DatabaseURL != "file:nativesso.db" { t.Fatalf("unexpected SQLite URL %q", cfg.DatabaseURL) }
+}
+
+func TestValidateLDAPSettings(t *testing.T) {
+	valid := domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=example,dc=com", SearchLimit: 1000}
+	if err := ValidateLDAPSettings(valid); err != nil { t.Fatal(err) }
+	public := valid
+	public.ListenAddress = "0.0.0.0:636"
+	if err := ValidateLDAPSettings(public); err == nil { t.Fatal("accepted a public plaintext listener") }
+	public.TLSCertFile, public.TLSKeyFile = "/cert", "/key"
+	if err := ValidateLDAPSettings(public); err != nil { t.Fatal(err) }
 }

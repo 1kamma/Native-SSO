@@ -28,6 +28,7 @@ type Config struct {
 	AllowAnonymous bool
 	TLSCertFile string
 	TLSKeyFile string
+	SearchResultLimit int
 }
 
 type Server struct { config Config; backend Backend; listener net.Listener }
@@ -36,6 +37,7 @@ type element struct { tag byte; value []byte }
 
 func New(config Config, backend Backend) *Server {
 	config.BaseDN = strings.ToLower(strings.TrimSpace(config.BaseDN))
+	if config.SearchResultLimit < 1 { config.SearchResultLimit = 1000 }
 	return &Server{config: config, backend: backend}
 }
 
@@ -126,6 +128,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	baseDN := strings.ToLower(strings.TrimSpace(string(parts[0].value)))
 	scope := decodeInteger(parts[1].value)
 	sizeLimit := decodeInteger(parts[3].value)
+	if sizeLimit == 0 || sizeLimit > s.config.SearchResultLimit { sizeLimit = s.config.SearchResultLimit }
 	filter := parts[6]
 	requested := requestedAttributes(parts[7])
 	if baseDN == "" {

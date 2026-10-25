@@ -132,6 +132,12 @@ ldapsearch -x -H ldap://127.0.0.1:1389 \
 The directory rejects add, modify and delete operations. StartTLS, SASL binds,
 paged results and configurable attribute mappings remain later Milestone 3 work.
 
+Administrators with the `ldap.manage` permission can configure the listener,
+base DN, anonymous search policy, TLS file paths and server-side search limit at
+`/admin/ldap`. The saved database settings override the LDAP environment
+defaults. Restart `nativesso-ldap.service` after a change because the LDAP role
+loads its listener and TLS configuration when it starts.
+
 ## Native RADIUS server
 
 The `radius` role implements RADIUS Access-Request PAP authentication and basic
