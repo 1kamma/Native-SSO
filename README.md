@@ -9,10 +9,12 @@ Docker, an extracted runtime, Python or a Linux root filesystem bundle.
 
 This repository contains the platform foundation and the first interactive
 identity-management slice: initial administrator setup, password login,
-PostgreSQL- or SQLite-backed sessions, user creation, audit events and an embedded admin
-interface. It is not yet an OIDC provider. The discovery endpoint returns HTTP
-501 so an incomplete service cannot be mistaken for working OIDC. See
-[docs/ROADMAP.md](docs/ROADMAP.md) for the implementation order.
+PostgreSQL- or SQLite-backed sessions, user creation, audit events and an
+embedded admin interface. Milestone 1 now includes an experimental OIDC
+authorization-code provider with mandatory S256 PKCE, consent, rotating refresh
+tokens, UserInfo, discovery, JWKS and RS256 ID tokens. It remains disabled by
+default until conformance and upgrade testing are complete. See
+[docs/ROADMAP.md](docs/ROADMAP.md) for the remaining work.
 
 ## Development
 
@@ -38,6 +40,7 @@ NATIVESSO_LISTEN=127.0.0.1:8080
 NATIVESSO_ISSUER=https://sso.example.com
 NATIVESSO_DATABASE_DRIVER=postgres
 NATIVESSO_DATABASE_URL=postgres://nativesso:password@127.0.0.1/nativesso
+NATIVESSO_OIDC_ENABLED=false
 ```
 
 For a self-contained SQLite installation:
@@ -50,6 +53,19 @@ NATIVESSO_DATABASE_URL=file:/var/lib/nativesso/nativesso.db
 SQLite runs in WAL mode with foreign keys enabled and is intended for a single
 NativeSSO node. PostgreSQL remains the backend for multiple server/worker nodes.
 Both drivers are compiled into the same CGO-free binary.
+
+## Experimental OIDC provider
+
+Set `NATIVESSO_OIDC_ENABLED=true`, sign in as an administrator, and open
+`/admin/applications`. Register a confidential web client or a public client
+and enter every allowed redirect URI exactly. Confidential secrets are shown
+once. NativeSSO requires PKCE with `code_challenge_method=S256` for every
+client.
+
+The discovery document is available at
+`/.well-known/openid-configuration` only when the provider is enabled. The
+implemented grants are `authorization_code` and `refresh_token`; scopes are
+`openid`, `profile`, `email`, and `offline_access`.
 
 The issuer must use HTTPS except on loopback. Put TLS in a reverse proxy until
 native TLS configuration is implemented.

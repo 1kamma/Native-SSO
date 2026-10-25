@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -29,6 +30,16 @@ type Backend interface {
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)
 	CreateUser(context.Context, string, string, string, string, string, string) error
+	CreateOIDCClient(context.Context, string, string, []string, bool, string) (domain.OIDCClient, string, error)
+	ListOIDCClients(context.Context) ([]domain.OIDCClient, error)
+	OIDCClient(context.Context, string) (domain.OIDCClient, error)
+	AuthenticateOIDCClient(context.Context, string, string) (domain.OIDCClient, error)
+	CreateAuthorizationCode(context.Context, string, string, string, string, string, string) (string, error)
+	ConsumeAuthorizationCode(context.Context, string, string, string, string) (domain.AuthorizationGrant, error)
+	IssueOIDCTokens(context.Context, string, string, string) (string, string, error)
+	RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error)
+	UserByAccessToken(context.Context, string) (domain.User, string, error)
+	SigningKey(context.Context) (*rsa.PrivateKey, string, error)
 }
 
 type handler struct {
@@ -42,8 +53,13 @@ type page struct {
 	Title   string
 	User    *domain.User
 	Users   []domain.User
+	Clients []domain.OIDCClient
+	Client  *domain.OIDCClient
+	ClientSecret string
 	CSRF    string
 	Error   string
+	Next    string
+	Authorize map[string]string
 	Version string
 }
 
@@ -58,7 +74,13 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /health/live", h.health)
 	h.mux.HandleFunc("GET /health/ready", h.health)
-	h.mux.HandleFunc("GET /.well-known/openid-configuration", h.notImplementedDiscovery)
+	h.mux.HandleFunc("GET /.well-known/openid-configuration", h.discovery)
+	h.mux.HandleFunc("GET /oauth2/jwks", h.jwks)
+	h.mux.HandleFunc("GET /oauth2/authorize", h.authorizeGet)
+	h.mux.HandleFunc("POST /oauth2/authorize", h.authorizePost)
+	h.mux.HandleFunc("POST /oauth2/token", h.token)
+	h.mux.HandleFunc("GET /oauth2/userinfo", h.userinfo)
+	h.mux.HandleFunc("POST /oauth2/userinfo", h.userinfo)
 	h.mux.HandleFunc("GET /", h.home)
 	h.mux.HandleFunc("GET /setup", h.setupGet)
 	h.mux.HandleFunc("POST /setup", h.setupPost)
@@ -67,6 +89,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /logout", h.logout)
 	h.mux.HandleFunc("GET /admin", h.admin)
 	h.mux.HandleFunc("POST /admin/users", h.createUser)
+	h.mux.HandleFunc("GET /admin/applications", h.applications)
+	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
 	return securityHeaders(h.loadSession(h))
 }
 
@@ -129,17 +153,19 @@ func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
 	token, err := randomToken()
 	if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_login_csrf", token, 20*time.Minute, true)
-	h.render(w, "login.html", page{Title: "Sign in", CSRF: token})
+	h.render(w, "login.html", page{Title: "Sign in", CSRF: token, Next: safeNext(r.URL.Query().Get("next"))})
 }
 
 func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	if !validDoubleSubmit(r, "nativesso_login_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
 	user, err := h.backend.Authenticate(r.Context(), r.FormValue("username"), r.FormValue("password"))
-	if err != nil { h.render(w, "login.html", page{Title: "Sign in", CSRF: r.FormValue("csrf"), Error: "Invalid username or password."}); return }
+	next := safeNext(r.FormValue("next"))
+	if err != nil { h.render(w, "login.html", page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}); return }
 	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr)
 	if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	if next == "" { next = "/admin" }
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
@@ -172,7 +198,6 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
-func (h *handler) notImplementedDiscovery(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusNotImplemented, `{"error":"OIDC provider is not enabled yet"}`) }
 func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); _, _ = w.Write(data) }
 func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
 func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
@@ -182,3 +207,4 @@ func validSessionCSRF(r *http.Request, session domain.Session) bool { if err := 
 func randomToken() (string, error) { b := make([]byte, 32); if _, err := rand.Read(b); err != nil { return "", err }; return base64.RawURLEncoding.EncodeToString(b), nil }
 func securityHeaders(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"); w.Header().Set("Referrer-Policy", "no-referrer"); w.Header().Set("X-Content-Type-Options", "nosniff"); w.Header().Set("X-Frame-Options", "DENY"); next.ServeHTTP(w, r) }) }
 func writeJSON(w http.ResponseWriter, status int, value string) { w.Header().Set("Content-Type", "application/json"); w.WriteHeader(status); _, _ = w.Write([]byte(value)) }
+func safeNext(value string) string { if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") { return value }; return "" }

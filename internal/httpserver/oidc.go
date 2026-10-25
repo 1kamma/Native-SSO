@@ -1,0 +1,183 @@
+package httpserver
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"nativesso/internal/domain"
+	protocol "nativesso/internal/oidc"
+)
+
+func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
+	if !h.config.OIDCEnabled { http.NotFound(w, r); return }
+	issuer := h.config.Issuer
+	writeObject(w, http.StatusOK, map[string]any{
+		"issuer": issuer,
+		"authorization_endpoint": issuer + "/oauth2/authorize",
+		"token_endpoint": issuer + "/oauth2/token",
+		"userinfo_endpoint": issuer + "/oauth2/userinfo",
+		"jwks_uri": issuer + "/oauth2/jwks",
+		"response_types_supported": []string{"code"},
+		"grant_types_supported": []string{"authorization_code", "refresh_token"},
+		"subject_types_supported": []string{"public"},
+		"id_token_signing_alg_values_supported": []string{"RS256"},
+		"scopes_supported": []string{"openid", "profile", "email", "offline_access"},
+		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
+		"code_challenge_methods_supported": []string{"S256"},
+		"claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "nonce", "preferred_username", "name", "email", "email_verified"},
+	})
+}
+
+func (h *handler) jwks(w http.ResponseWriter, r *http.Request) {
+	if !h.oidcEnabled(w) { return }
+	key, kid, err := h.backend.SigningKey(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	writeObject(w, http.StatusOK, map[string]any{"keys": []any{protocol.PublicJWK(&key.PublicKey, kid)}})
+}
+
+func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
+	if !h.oidcEnabled(w) { return }
+	client, params, err := h.validAuthorizationRequest(r)
+	if err != nil { oauthError(w, http.StatusBadRequest, "invalid_request", err.Error()); return }
+	session, ok := currentSession(r)
+	if !ok {
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+		return
+	}
+	h.render(w, "authorize.html", page{Title: "Authorize application", User: &session.User, Client: &client, CSRF: session.CSRFToken, Authorize: params})
+}
+
+func (h *handler) authorizePost(w http.ResponseWriter, r *http.Request) {
+	if !h.oidcEnabled(w) { return }
+	session, ok := currentSession(r)
+	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	client, params, err := h.validAuthorizationRequest(r)
+	if err != nil { oauthError(w, http.StatusBadRequest, "invalid_request", err.Error()); return }
+	if r.FormValue("decision") != "allow" {
+		h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], "", "access_denied")
+		return
+	}
+	code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"])
+	if err != nil { h.internalError(w, err); return }
+	h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], code, "")
+}
+
+func (h *handler) validAuthorizationRequest(r *http.Request) (domain.OIDCClient, map[string]string, error) {
+	if err := r.ParseForm(); err != nil { return domain.OIDCClient{}, nil, err }
+	params := map[string]string{}
+	for _, name := range []string{"client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method"} { params[name] = r.FormValue(name) }
+	if r.FormValue("response_type") != "code" { return domain.OIDCClient{}, nil, fmt.Errorf("response_type must be code") }
+	if params["state"] == "" { return domain.OIDCClient{}, nil, fmt.Errorf("state is required") }
+	if params["code_challenge_method"] != "S256" || len(params["code_challenge"]) != 43 { return domain.OIDCClient{}, nil, fmt.Errorf("S256 PKCE is required") }
+	scope, err := protocol.NormalizeScopes(params["scope"])
+	if err != nil { return domain.OIDCClient{}, nil, err }
+	params["scope"] = scope
+	client, err := h.backend.OIDCClient(r.Context(), params["client_id"])
+	if err != nil { return domain.OIDCClient{}, nil, fmt.Errorf("unknown client") }
+	if !hasRedirect(client.RedirectURIs, params["redirect_uri"]) { return domain.OIDCClient{}, nil, fmt.Errorf("redirect_uri is not registered") }
+	return client, params, nil
+}
+
+func (h *handler) redirectAuthorization(w http.ResponseWriter, r *http.Request, redirectURI, state, code, failure string) {
+	target, err := url.Parse(redirectURI)
+	if err != nil { http.Error(w, "invalid redirect", http.StatusBadRequest); return }
+	query := target.Query()
+	if code != "" { query.Set("code", code) } else { query.Set("error", failure) }
+	query.Set("state", state)
+	target.RawQuery = query.Encode()
+	http.Redirect(w, r, target.String(), http.StatusSeeOther)
+}
+
+func (h *handler) token(w http.ResponseWriter, r *http.Request) {
+	if !h.oidcEnabled(w) { return }
+	if err := r.ParseForm(); err != nil { oauthError(w, http.StatusBadRequest, "invalid_request", "invalid form"); return }
+	clientID, secret, ok := r.BasicAuth()
+	if !ok { clientID, secret = r.FormValue("client_id"), r.FormValue("client_secret") }
+	client, err := h.backend.AuthenticateOIDCClient(r.Context(), clientID, secret)
+	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed"); return }
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	switch r.FormValue("grant_type") {
+	case "authorization_code":
+		grant, err := h.backend.ConsumeAuthorizationCode(r.Context(), r.FormValue("code"), client.ID, r.FormValue("redirect_uri"), r.FormValue("code_verifier"))
+		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "authorization code or verifier is invalid"); return }
+		access, refresh, err := h.backend.IssueOIDCTokens(r.Context(), grant.User.ID, client.ID, grant.Scope)
+		if err != nil { h.internalError(w, err); return }
+		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, grant.Nonce, access, refresh)
+	case "refresh_token":
+		grant, access, refresh, err := h.backend.RotateRefreshToken(r.Context(), r.FormValue("refresh_token"), client.ID)
+		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid"); return }
+		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, "", access, refresh)
+	default:
+		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant type is not supported")
+	}
+}
+
+func (h *handler) writeTokenSet(w http.ResponseWriter, r *http.Request, clientID string, user domain.User, scope, nonce, access, refresh string) {
+	key, kid, err := h.backend.SigningKey(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	idToken, err := protocol.SignIDToken(key, kid, h.config.Issuer, clientID, nonce, user, time.Now().UTC())
+	if err != nil { h.internalError(w, err); return }
+	response := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "scope": scope, "id_token": idToken}
+	if refresh != "" { response["refresh_token"] = refresh }
+	writeObject(w, http.StatusOK, response)
+}
+
+func (h *handler) userinfo(w http.ResponseWriter, r *http.Request) {
+	if !h.oidcEnabled(w) { return }
+	value := r.Header.Get("Authorization")
+	if !strings.HasPrefix(value, "Bearer ") { oauthError(w, http.StatusUnauthorized, "invalid_token", "bearer token is required"); return }
+	user, scope, err := h.backend.UserByAccessToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_token", "token is invalid or expired"); return }
+	claims := map[string]any{"sub": user.ID}
+	if protocol.ContainsScope(scope, "profile") { claims["preferred_username"] = user.Username; claims["name"] = user.DisplayName }
+	if protocol.ContainsScope(scope, "email") && user.Email != "" { claims["email"] = user.Email; claims["email_verified"] = false }
+	writeObject(w, http.StatusOK, claims)
+}
+
+func (h *handler) applications(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r)
+	if !ok { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
+	if !session.User.IsAdmin { http.Error(w, "forbidden", http.StatusForbidden); return }
+	clients, err := h.backend.ListOIDCClients(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken})
+}
+
+func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r)
+	if !ok || !session.User.IsAdmin || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	confidential := r.FormValue("client_type") == "confidential"
+	client, secret, err := h.backend.CreateOIDCClient(r.Context(), session.User.ID, r.FormValue("name"), strings.Fields(r.FormValue("redirect_uris")), confidential, r.RemoteAddr)
+	clients, listErr := h.backend.ListOIDCClients(r.Context())
+	if listErr != nil { h.internalError(w, listErr); return }
+	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
+	if err != nil { data.Error = err.Error() } else { data.Client, data.ClientSecret = &client, secret }
+	h.render(w, "applications.html", data)
+}
+
+func writeObject(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func oauthError(w http.ResponseWriter, status int, code, description string) {
+	writeObject(w, status, map[string]string{"error": code, "error_description": description})
+}
+
+func hasRedirect(values []string, wanted string) bool {
+	for _, value := range values { if value == wanted { return true } }
+	return false
+}
+
+func (h *handler) oidcEnabled(w http.ResponseWriter) bool {
+	if h.config.OIDCEnabled { return true }
+	http.Error(w, "OIDC is disabled", http.StatusNotFound)
+	return false
+}
+

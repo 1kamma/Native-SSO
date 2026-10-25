@@ -7,9 +7,11 @@ storage backends; no Redis service is planned. SQLite is limited to one
 NativeSSO node, while PostgreSQL supports multi-node deployments.
 
 The security boundary separates protocol handling, authentication factors,
-policy evaluation and persistence. OIDC will use a reviewed provider library
-instead of a new OAuth implementation. WebAuthn, password hashing and LDAP
-will likewise use maintained protocol or cryptographic libraries.
+policy evaluation and persistence. The current narrow OIDC provider uses Go's
+standard cryptographic library and remains opt-in while protocol conformance is
+tested. Broader OAuth features will be added only with maintained protocol
+components and explicit interoperability tests. WebAuthn and LDAP will likewise
+use maintained protocol libraries.
 
 The server owns browser sessions, OIDC endpoints, self-service pages and the
 administration API. The worker claims durable PostgreSQL jobs for LDAP sync,
@@ -22,7 +24,7 @@ them after compilation.
 
 ## Security rules
 
-- Never advertise protocol discovery until the implementation is complete.
+- Keep protocol discovery disabled by default until conformance testing passes.
 - Require HTTPS for every non-loopback issuer.
 - Store signing keys outside ordinary configuration values.
 - Hash passwords with Argon2id and encrypt recoverable connector credentials.

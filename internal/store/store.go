@@ -145,7 +145,9 @@ func (s *Store) Audit(ctx context.Context, actorID, event, remote string, payloa
 	data, err := json.Marshal(payload); if err != nil { return err }
 	var actor any
 	if actorID != "" { actor = actorID }
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,$4)`), actor, event, nullableIP(remote), string(data))
+	statement := `INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,$4)`
+	if s.dialect == "postgres" { statement = `INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,CAST($4 AS jsonb))` }
+	_, err = s.db.ExecContext(ctx, s.query(statement), actor, event, nullableIP(remote), string(data))
 	return err
 }
 

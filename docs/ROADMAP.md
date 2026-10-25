@@ -9,13 +9,15 @@
 - CI tests and tagged GitHub Release workflow
 - Initial PostgreSQL and SQLite identity schemas
 
-## Milestone 1 — usable core SSO
+## Milestone 1 — usable core SSO (in progress)
 
 - Database migrations and durable jobs
 - Users, nested groups, service accounts and RBAC
 - Password authentication with Argon2id
-- OIDC authorization-code flow, PKCE, refresh rotation, discovery and JWKS
-- OIDC applications, claims mappings and consent
+- OIDC authorization-code flow, mandatory S256 PKCE, refresh rotation,
+  discovery and JWKS are implemented behind an experimental enable switch
+- OIDC application registration and consent are implemented; configurable
+  claims mappings remain
 - Browser sessions, logout, recovery and audit events
 - Bootstrap CLI and embedded administrator interface
 - OpenID conformance tests and upgrade/rollback tests

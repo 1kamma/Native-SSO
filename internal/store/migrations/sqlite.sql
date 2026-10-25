@@ -27,3 +27,31 @@ CREATE TABLE IF NOT EXISTS audit_events (
 );
 UPDATE system_state SET initialized = EXISTS (SELECT 1 FROM users) WHERE id = 1 AND initialized = 0;
 INSERT INTO nativesso_schema(version) VALUES (1) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_clients (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, secret_hash BLOB,
+    redirect_uris TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS oidc_authorization_codes (
+    code_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    redirect_uri TEXT NOT NULL, scope TEXT NOT NULL, nonce TEXT NOT NULL DEFAULT '',
+    code_challenge TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS oidc_access_tokens (
+    token_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS oidc_refresh_tokens (
+    token_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL, expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS oidc_signing_keys (
+    kid TEXT PRIMARY KEY, private_key_pem TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS oidc_codes_expiry_idx ON oidc_authorization_codes(expires_at);
+CREATE INDEX IF NOT EXISTS oidc_access_expiry_idx ON oidc_access_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS oidc_refresh_expiry_idx ON oidc_refresh_tokens(expires_at);
+INSERT INTO nativesso_schema(version) VALUES (2) ON CONFLICT (version) DO NOTHING;

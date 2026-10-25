@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -12,6 +13,7 @@ type Config struct {
 	Issuer        string
 	DatabaseDriver string
 	DatabaseURL   string
+	OIDCEnabled   bool
 }
 
 func Load() (Config, error) {
@@ -21,6 +23,9 @@ func Load() (Config, error) {
 		DatabaseDriver: strings.ToLower(getenv("NATIVESSO_DATABASE_DRIVER", "postgres")),
 		DatabaseURL:   os.Getenv("NATIVESSO_DATABASE_URL"),
 	}
+	var err error
+	cfg.OIDCEnabled, err = strconv.ParseBool(getenv("NATIVESSO_OIDC_ENABLED", "false"))
+	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_OIDC_ENABLED must be true or false") }
 	parsed, err := url.Parse(cfg.Issuer)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return Config{}, fmt.Errorf("NATIVESSO_ISSUER must be an absolute URL")

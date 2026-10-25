@@ -27,3 +27,31 @@ CREATE TABLE IF NOT EXISTS audit_events (
 );
 UPDATE system_state SET initialized = EXISTS (SELECT 1 FROM users) WHERE id = 1 AND initialized = false;
 INSERT INTO nativesso_schema(version) VALUES (1) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_clients (
+    id text PRIMARY KEY, name text NOT NULL, secret_hash bytea,
+    redirect_uris jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS oidc_authorization_codes (
+    code_hash bytea PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id text NOT NULL REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    redirect_uri text NOT NULL, scope text NOT NULL, nonce text NOT NULL DEFAULT '',
+    code_challenge text NOT NULL, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS oidc_access_tokens (
+    token_hash bytea PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id text NOT NULL REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    scope text NOT NULL, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS oidc_refresh_tokens (
+    token_hash bytea PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id text NOT NULL REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    scope text NOT NULL, expires_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS oidc_signing_keys (
+    kid text PRIMARY KEY, private_key_pem text NOT NULL, active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS oidc_codes_expiry_idx ON oidc_authorization_codes(expires_at);
+CREATE INDEX IF NOT EXISTS oidc_access_expiry_idx ON oidc_access_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS oidc_refresh_expiry_idx ON oidc_refresh_tokens(expires_at);
+INSERT INTO nativesso_schema(version) VALUES (2) ON CONFLICT (version) DO NOTHING;

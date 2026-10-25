@@ -23,3 +23,28 @@ type Session struct {
 	CSRFToken string
 	ExpiresAt time.Time
 }
+
+type OIDCClient struct {
+	ID           string
+	Name         string
+	RedirectURIs []string
+	Confidential bool
+	CreatedAt    time.Time
+}
+
+type AuthorizationGrant struct {
+	User         User
+	ClientID     string
+	RedirectURI  string
+	Scope        string
+	Nonce        string
+	CodeChallenge string
+	ExpiresAt    time.Time
+}
+
+type RefreshGrant struct {
+	User      User
+	ClientID  string
+	Scope     string
+	ExpiresAt time.Time
+}
