@@ -18,6 +18,13 @@ administration API. The worker claims durable PostgreSQL jobs for LDAP sync,
 mail, cleanup and notifications. Both roles can run more than once. Outposts
 will authenticate to the core with rotated, scoped credentials.
 
+The same executable also has `ldap` and `radius` roles. The LDAP role presents
+a generated, read-only virtual directory over TCP or direct TLS and reads a
+fresh database snapshot for each search. The RADIUS role accepts UDP packets
+only from its configured CIDR, authenticates PAP credentials against the same
+Argon2id user store, and records access decisions in the audit log. These roles
+use separate systemd units so operators can expose only the protocols needed.
+
 Static administration assets will be embedded with `go:embed`. Uploaded icons,
 reports and custom themes remain external data because administrators change
 them after compilation.

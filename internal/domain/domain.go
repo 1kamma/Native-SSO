@@ -47,6 +47,18 @@ type AuditEvent struct {
 	Payload       string
 }
 
+type LDAPGroup struct {
+	ID      string
+	Name    string
+	Members []string
+	Children []string
+}
+
+type DirectorySnapshot struct {
+	Users  []User
+	Groups []LDAPGroup
+}
+
 type Session struct {
 	User      User
 	CSRFToken string

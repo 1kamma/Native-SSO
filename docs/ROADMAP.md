@@ -31,13 +31,21 @@
 - Authentication policy evaluation and step-up rules
 - Email, scheduled tasks and event notifications
 
-## Milestone 3 — protocol breadth
+## Milestone 3 — protocol breadth (in progress)
 
 - SAML 2.0 identity provider and source
 - SCIM 2.0 provider and source
-- LDAP provider/outpost
+- Native LDAP/LDAPS server role now provides a read-only virtual directory,
+  password bind, nested groups, core filters and direct LDAPS; StartTLS, SASL,
+  paging and configurable mappings remain
+- LDAP server administration interface for base DNs, schema and attribute
+  mappings, access policies, TLS certificates, listeners and search limits
 - Forward-auth and reverse-proxy outpost
-- RADIUS outpost
+- Native RADIUS server role now provides PAP authentication, authenticated
+  responses, CIDR restriction and basic accounting acknowledgement; per-client
+  secrets, CHAP/MS-CHAPv2/EAP, policies and role/group mappings remain
+- RADIUS administration interface for network clients, permitted methods,
+  reply attributes, session accounting and authentication-event inspection
 - Social OIDC sources and account linking
 
 ## Milestone 4 — parity and operations

@@ -1,0 +1,27 @@
+[Unit]
+Description=NativeSSO RADIUS server
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=nativesso
+Group=nativesso
+EnvironmentFile=/etc/nativesso/nativesso.env
+StateDirectory=nativesso
+ExecStart=/usr/local/bin/nativesso radius
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

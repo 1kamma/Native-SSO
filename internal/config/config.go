@@ -14,6 +14,14 @@ type Config struct {
 	DatabaseDriver string
 	DatabaseURL   string
 	OIDCEnabled   bool
+	LDAPListenAddress string
+	LDAPBaseDN string
+	LDAPAllowAnonymous bool
+	LDAPTLSCert string
+	LDAPTLSKey string
+	RADIUSListenAddress string
+	RADIUSSecret string
+	RADIUSAllowedNetwork string
 }
 
 func Load() (Config, error) {
@@ -22,10 +30,19 @@ func Load() (Config, error) {
 		Issuer:        strings.TrimRight(getenv("NATIVESSO_ISSUER", "http://127.0.0.1:8080"), "/"),
 		DatabaseDriver: strings.ToLower(getenv("NATIVESSO_DATABASE_DRIVER", "postgres")),
 		DatabaseURL:   os.Getenv("NATIVESSO_DATABASE_URL"),
+		LDAPListenAddress: getenv("NATIVESSO_LDAP_LISTEN", "127.0.0.1:1389"),
+		LDAPBaseDN: strings.TrimSpace(getenv("NATIVESSO_LDAP_BASE_DN", "dc=nativesso,dc=local")),
+		LDAPTLSCert: os.Getenv("NATIVESSO_LDAP_TLS_CERT"),
+		LDAPTLSKey: os.Getenv("NATIVESSO_LDAP_TLS_KEY"),
+		RADIUSListenAddress: getenv("NATIVESSO_RADIUS_LISTEN", "127.0.0.1:1812"),
+		RADIUSSecret: os.Getenv("NATIVESSO_RADIUS_SECRET"),
+		RADIUSAllowedNetwork: getenv("NATIVESSO_RADIUS_ALLOWED_NETWORK", "127.0.0.0/8"),
 	}
 	var err error
 	cfg.OIDCEnabled, err = strconv.ParseBool(getenv("NATIVESSO_OIDC_ENABLED", "false"))
 	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_OIDC_ENABLED must be true or false") }
+	cfg.LDAPAllowAnonymous, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ALLOW_ANONYMOUS", "false"))
+	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_LDAP_ALLOW_ANONYMOUS must be true or false") }
 	parsed, err := url.Parse(cfg.Issuer)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return Config{}, fmt.Errorf("NATIVESSO_ISSUER must be an absolute URL")
@@ -42,6 +59,8 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("NATIVESSO_DATABASE_URL is required")
 	}
+	if cfg.LDAPBaseDN == "" || !strings.Contains(cfg.LDAPBaseDN, "=") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_BASE_DN must be a distinguished name") }
+	if (cfg.LDAPTLSCert == "") != (cfg.LDAPTLSKey == "") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_TLS_CERT and NATIVESSO_LDAP_TLS_KEY must be configured together") }
 	return cfg, nil
 }
 

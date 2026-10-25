@@ -109,3 +109,43 @@ make build VERSION=v0.1.0
 make build GOOS=linux GOARCH=arm64 OUTPUT=dist
 make release VERSION=v0.1.0
 ```
+
+## Native LDAP/LDAPS server
+
+The `ldap` role exposes active users and nested groups as a read-only LDAPv3
+directory. It implements LDAPv3 simple bind, anonymous search when explicitly
+enabled, Root DSE discovery, base/one-level/subtree search, equality/presence/
+AND/OR/NOT filters, and direct LDAPS. Non-loopback listeners require TLS.
+
+```bash
+NATIVESSO_DATABASE_DRIVER=sqlite \
+NATIVESSO_DATABASE_URL=file:nativesso.db \
+NATIVESSO_LDAP_LISTEN=127.0.0.1:1389 \
+NATIVESSO_LDAP_BASE_DN=dc=nativesso,dc=local \
+./dist/nativesso-linux-amd64 ldap
+
+ldapsearch -x -H ldap://127.0.0.1:1389 \
+  -D 'uid=admin,ou=users,dc=nativesso,dc=local' -W \
+  -b 'dc=nativesso,dc=local' '(objectClass=*)'
+```
+
+The directory rejects add, modify and delete operations. StartTLS, SASL binds,
+paged results and configurable attribute mappings remain later Milestone 3 work.
+
+## Native RADIUS server
+
+The `radius` role implements RADIUS Access-Request PAP authentication and basic
+Accounting-Request acknowledgement over UDP. Packets are accepted only from the
+configured CIDR and responses are authenticated with the shared secret.
+
+```bash
+NATIVESSO_DATABASE_DRIVER=sqlite \
+NATIVESSO_DATABASE_URL=file:nativesso.db \
+NATIVESSO_RADIUS_LISTEN=0.0.0.0:1812 \
+NATIVESSO_RADIUS_ALLOWED_NETWORK=192.0.2.0/24 \
+NATIVESSO_RADIUS_SECRET='replace-with-a-long-random-secret' \
+./dist/nativesso-linux-amd64 radius
+```
+
+CHAP, MS-CHAPv2, EAP, per-client secrets, reply attributes and the management
+interface remain later Milestone 3 work.
