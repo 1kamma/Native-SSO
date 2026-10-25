@@ -259,7 +259,12 @@ func readLength(reader *bufio.Reader) (int, error) {
 func children(value []byte) ([]element, error) {
 	reader := bufio.NewReader(strings.NewReader(string(value)))
 	var result []element
-	for reader.Len() > 0 { item, err := readElement(reader); if err != nil { return nil, err }; result = append(result, item) }
+	for {
+		if _, err := reader.Peek(1); errors.Is(err, io.EOF) { break } else if err != nil { return nil, err }
+		item, err := readElement(reader)
+		if err != nil { return nil, err }
+		result = append(result, item)
+	}
 	return result, nil
 }
 
