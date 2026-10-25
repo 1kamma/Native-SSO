@@ -14,7 +14,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for the implementation order.
 
 ## Development
 
-Go 1.27.3 or newer is required.
+Go 1.26.10 or newer is required.
 
 ```bash
 go test ./...
