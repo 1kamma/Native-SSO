@@ -12,13 +12,15 @@
 ## Milestone 1 — usable core SSO (in progress)
 
 - Database migrations and durable jobs
-- Users, nested groups, service accounts and RBAC
+- Users, cycle-safe nested groups, service accounts and inherited RBAC are
+  implemented; token revocation and finer resource constraints remain
 - Password authentication with Argon2id
 - OIDC authorization-code flow, mandatory S256 PKCE, refresh rotation,
   discovery and JWKS are implemented behind an experimental enable switch
 - OIDC application registration and consent are implemented; configurable
   claims mappings remain
-- Browser sessions, logout, recovery and audit events
+- Browser sessions, logout and an audit-event interface are implemented;
+  account recovery remains
 - Bootstrap CLI and embedded administrator interface
 - OpenID conformance tests and upgrade/rollback tests
 

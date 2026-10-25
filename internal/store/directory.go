@@ -1,0 +1,201 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
+
+	"nativesso/internal/domain"
+)
+
+var allowedPermissions = map[string]bool{
+	"users.read": true, "users.write": true,
+	"groups.read": true, "groups.write": true,
+	"applications.read": true, "applications.write": true,
+	"service-accounts.read": true, "service-accounts.write": true,
+	"audit.read": true, "roles.manage": true,
+}
+
+func (s *Store) ListGroups(ctx context.Context) ([]domain.Group, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT g.id,g.name,COALESCE(p.description,''),g.created_at,
+        (SELECT COUNT(*) FROM group_memberships m WHERE m.group_id=g.id),
+        (SELECT COUNT(*) FROM group_parents n WHERE n.parent_group_id=g.id)
+        FROM groups g LEFT JOIN group_profiles p ON p.group_id=g.id ORDER BY lower(g.name)`)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var groups []domain.Group
+	for rows.Next() {
+		var group domain.Group
+		if err = rows.Scan(&group.ID, &group.Name, &group.Description, &group.CreatedAt, &group.MemberCount, &group.ChildCount); err != nil { return nil, err }
+		groups = append(groups, group)
+	}
+	return groups, rows.Err()
+}
+
+func (s *Store) CreateGroup(ctx context.Context, actorID, name, description, remote string) error {
+	name, description = strings.TrimSpace(name), strings.TrimSpace(description)
+	if name == "" { return fmt.Errorf("group name is required") }
+	id, err := randomUUID()
+	if err != nil { return err }
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO groups(id,name) VALUES($1,$2)`), id, name); err != nil { return err }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_profiles(group_id,description) VALUES($1,$2)`), id, description); err != nil { return err }
+	if err = tx.Commit(); err != nil { return err }
+	return s.Audit(ctx, actorID, "group.created", remote, map[string]any{"group_id": id, "name": name})
+}
+
+func (s *Store) AddGroupMember(ctx context.Context, actorID, groupID, userID, remote string) error {
+	result, err := s.db.ExecContext(ctx, s.query(`INSERT INTO group_memberships(user_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), userID, groupID)
+	if err != nil { return err }
+	changed, err := result.RowsAffected()
+	if err != nil { return err }
+	if changed > 0 { return s.Audit(ctx, actorID, "group.member_added", remote, map[string]any{"group_id": groupID, "user_id": userID}) }
+	return nil
+}
+
+func (s *Store) AddGroupChild(ctx context.Context, actorID, parentID, childID, remote string) error {
+	if parentID == childID || parentID == "" || childID == "" { return fmt.Errorf("a group cannot contain itself") }
+	var exists int
+	err := s.db.QueryRowContext(ctx, s.query(`WITH RECURSIVE descendants(id) AS (
+        SELECT child_group_id FROM group_parents WHERE parent_group_id=$1
+        UNION SELECT p.child_group_id FROM group_parents p JOIN descendants d ON p.parent_group_id=d.id
+    ) SELECT COUNT(*) FROM descendants WHERE id=$2`), childID, parentID).Scan(&exists)
+	if err != nil { return err }
+	if exists > 0 { return fmt.Errorf("group nesting would create a cycle") }
+	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO group_parents(parent_group_id,child_group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), parentID, childID)
+	if err == nil { _ = s.Audit(ctx, actorID, "group.child_added", remote, map[string]any{"parent_group_id": parentID, "child_group_id": childID}) }
+	return err
+}
+
+func (s *Store) ListRoles(ctx context.Context) ([]domain.Role, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.name,r.description,r.created_at,
+        (SELECT COUNT(*) FROM user_roles u WHERE u.role_id=r.id),
+        (SELECT COUNT(*) FROM group_roles g WHERE g.role_id=r.id)
+        FROM roles r ORDER BY lower(r.name)`)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var roles []domain.Role
+	for rows.Next() {
+		var role domain.Role
+		if err = rows.Scan(&role.ID, &role.Name, &role.Description, &role.CreatedAt, &role.UserCount, &role.GroupCount); err != nil { return nil, err }
+		roles = append(roles, role)
+	}
+	if err = rows.Err(); err != nil { rows.Close(); return nil, err }
+	rows.Close()
+	for index := range roles {
+		permissionRows, queryErr := s.db.QueryContext(ctx, s.query(`SELECT permission FROM role_permissions WHERE role_id=$1 ORDER BY permission`), roles[index].ID)
+		if queryErr != nil { return nil, queryErr }
+		for permissionRows.Next() { var permission string; if queryErr = permissionRows.Scan(&permission); queryErr != nil { permissionRows.Close(); return nil, queryErr }; roles[index].Permissions = append(roles[index].Permissions, permission) }
+		queryErr = permissionRows.Err()
+		permissionRows.Close()
+		if queryErr != nil { return nil, queryErr }
+	}
+	return roles, nil
+}
+
+func (s *Store) CreateRole(ctx context.Context, actorID, name, description string, permissions []string, remote string) error {
+	name, description = strings.TrimSpace(name), strings.TrimSpace(description)
+	if name == "" { return fmt.Errorf("role name is required") }
+	permissions = uniquePermissions(permissions)
+	if len(permissions) == 0 { return fmt.Errorf("at least one permission is required") }
+	id, err := randomUUID()
+	if err != nil { return err }
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO roles(id,name,description) VALUES($1,$2,$3)`), id, name, description); err != nil { return err }
+	for _, permission := range permissions {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO role_permissions(role_id,permission) VALUES($1,$2)`), id, permission); err != nil { return err }
+	}
+	if err = tx.Commit(); err != nil { return err }
+	return s.Audit(ctx, actorID, "role.created", remote, map[string]any{"role_id": id, "name": name, "permissions": permissions})
+}
+
+func (s *Store) AssignRole(ctx context.Context, actorID, roleID, subjectType, subjectID, remote string) error {
+	var statement string
+	switch subjectType {
+	case "user": statement = `INSERT INTO user_roles(user_id,role_id) VALUES($1,$2) ON CONFLICT DO NOTHING`
+	case "group": statement = `INSERT INTO group_roles(group_id,role_id) VALUES($1,$2) ON CONFLICT DO NOTHING`
+	case "service_account": statement = `INSERT INTO service_account_roles(service_account_id,role_id) VALUES($1,$2) ON CONFLICT DO NOTHING`
+	default: return fmt.Errorf("invalid role subject")
+	}
+	_, err := s.db.ExecContext(ctx, s.query(statement), subjectID, roleID)
+	if err == nil { _ = s.Audit(ctx, actorID, "role.assigned", remote, map[string]any{"role_id": roleID, "subject_type": subjectType, "subject_id": subjectID}) }
+	return err
+}
+
+func (s *Store) HasPermission(ctx context.Context, userID, permission string) (bool, error) {
+	if !allowedPermissions[permission] { return false, nil }
+	var allowed bool
+	err := s.db.QueryRowContext(ctx, s.query(`WITH RECURSIVE effective_groups(id) AS (
+        SELECT group_id FROM group_memberships WHERE user_id=$1
+        UNION SELECT p.parent_group_id FROM group_parents p JOIN effective_groups g ON p.child_group_id=g.id
+    ) SELECT EXISTS (
+        SELECT 1 FROM users WHERE id=$1 AND is_admin=true
+        UNION SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=$1 AND rp.permission=$2
+        UNION SELECT 1 FROM group_roles gr JOIN role_permissions rp ON rp.role_id=gr.role_id JOIN effective_groups eg ON eg.id=gr.group_id WHERE rp.permission=$2
+    )`), userID, permission).Scan(&allowed)
+	return allowed, err
+}
+
+func (s *Store) ListServiceAccounts(ctx context.Context) ([]domain.ServiceAccount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,active,created_at FROM service_accounts ORDER BY lower(name)`)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var accounts []domain.ServiceAccount
+	for rows.Next() { var account domain.ServiceAccount; if err = rows.Scan(&account.ID, &account.Name, &account.Active, &account.CreatedAt); err != nil { return nil, err }; accounts = append(accounts, account) }
+	return accounts, rows.Err()
+}
+
+func (s *Store) CreateServiceAccount(ctx context.Context, actorID, name, roleID, remote string) (domain.ServiceAccount, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" { return domain.ServiceAccount{}, "", fmt.Errorf("service account name is required") }
+	id, err := randomUUID()
+	if err != nil { return domain.ServiceAccount{}, "", err }
+	token, err := randomToken(48)
+	if err != nil { return domain.ServiceAccount{}, "", err }
+	digest := sha256.Sum256([]byte(token))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return domain.ServiceAccount{}, "", err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO service_accounts(id,name,token_hash) VALUES($1,$2,$3)`), id, name, digest[:]); err != nil { return domain.ServiceAccount{}, "", err }
+	if roleID != "" { if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO service_account_roles(service_account_id,role_id) VALUES($1,$2)`), id, roleID); err != nil { return domain.ServiceAccount{}, "", err } }
+	if err = tx.Commit(); err != nil { return domain.ServiceAccount{}, "", err }
+	account := domain.ServiceAccount{ID: id, Name: name, Active: true}
+	_ = s.Audit(ctx, actorID, "service_account.created", remote, map[string]any{"service_account_id": id, "name": name})
+	return account, token, nil
+}
+
+func (s *Store) ServiceAccountByToken(ctx context.Context, token string) (domain.ServiceAccount, []string, error) {
+	digest := sha256.Sum256([]byte(token))
+	var account domain.ServiceAccount
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,active,created_at FROM service_accounts WHERE token_hash=$1 AND active=true`), digest[:]).
+		Scan(&account.ID, &account.Name, &account.Active, &account.CreatedAt)
+	if err != nil { return domain.ServiceAccount{}, nil, fmt.Errorf("invalid service token") }
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT DISTINCT p.permission FROM service_account_roles a JOIN role_permissions p ON p.role_id=a.role_id WHERE a.service_account_id=$1 ORDER BY p.permission`), account.ID)
+	if err != nil { return domain.ServiceAccount{}, nil, err }
+	defer rows.Close()
+	var permissions []string
+	for rows.Next() { var permission string; if err = rows.Scan(&permission); err != nil { return domain.ServiceAccount{}, nil, err }; permissions = append(permissions, permission) }
+	return account, permissions, rows.Err()
+}
+
+func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]domain.AuditEvent, error) {
+	if limit < 1 || limit > 500 { limit = 100 }
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT a.id,a.occurred_at,COALESCE(u.username,''),a.event_type,COALESCE(CAST(a.remote_address AS text),''),CAST(a.payload AS text) FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT $1`), limit)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var events []domain.AuditEvent
+	for rows.Next() { var event domain.AuditEvent; if err = rows.Scan(&event.ID, &event.OccurredAt, &event.ActorUsername, &event.EventType, &event.RemoteAddress, &event.Payload); err != nil { return nil, err }; events = append(events, event) }
+	return events, rows.Err()
+}
+
+func uniquePermissions(values []string) []string {
+	seen := map[string]bool{}
+	var result []string
+	for _, value := range values { value = strings.TrimSpace(value); if allowedPermissions[value] && !seen[value] { seen[value] = true; result = append(result, value) } }
+	return result
+}

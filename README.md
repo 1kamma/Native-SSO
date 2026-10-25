@@ -10,7 +10,9 @@ Docker, an extracted runtime, Python or a Linux root filesystem bundle.
 This repository contains the platform foundation and the first interactive
 identity-management slice: initial administrator setup, password login,
 PostgreSQL- or SQLite-backed sessions, user creation, audit events and an
-embedded admin interface. Milestone 1 now includes an experimental OIDC
+embedded admin interface. The directory supports cycle-safe nested groups,
+RBAC roles inherited through group ancestry, service accounts and an audit
+event viewer. Milestone 1 also includes an experimental OIDC
 authorization-code provider with mandatory S256 PKCE, consent, rotating refresh
 tokens, UserInfo, discovery, JWKS and RS256 ID tokens. It remains disabled by
 default until conformance and upgrade testing are complete. See
@@ -66,6 +68,21 @@ The discovery document is available at
 `/.well-known/openid-configuration` only when the provider is enabled. The
 implemented grants are `authorization_code` and `refresh_token`; scopes are
 `openid`, `profile`, `email`, and `offline_access`.
+
+## RBAC and service accounts
+
+The initial administrator has every permission. Other users receive permissions
+from roles assigned directly or to any group in their parent-group chain. Manage
+groups at `/admin/groups`, roles at `/admin/roles`, service identities at
+`/admin/service-accounts`, and recent events at `/admin/audit`.
+
+Service tokens are shown once and stored only as SHA-256 digests. Check the
+identity and effective permissions attached to one with:
+
+```bash
+curl -H "Authorization: Bearer $NATIVESSO_SERVICE_TOKEN" \
+  https://sso.example.com/api/v1/whoami
+```
 
 The issuer must use HTTPS except on loopback. Put TLS in a reverse proxy until
 native TLS configuration is implemented.

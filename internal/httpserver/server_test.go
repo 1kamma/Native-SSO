@@ -22,6 +22,18 @@ func (fakeBackend) Session(context.Context, string) (domain.Session, error) { re
 func (fakeBackend) DeleteSession(context.Context, string) error { return nil }
 func (fakeBackend) ListUsers(context.Context) ([]domain.User, error) { return nil, nil }
 func (fakeBackend) CreateUser(context.Context, string, string, string, string, string, string) error { return nil }
+func (fakeBackend) ListGroups(context.Context) ([]domain.Group, error) { return nil, nil }
+func (fakeBackend) CreateGroup(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) AddGroupMember(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) AddGroupChild(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) ListRoles(context.Context) ([]domain.Role, error) { return nil, nil }
+func (fakeBackend) CreateRole(context.Context, string, string, string, []string, string) error { return nil }
+func (fakeBackend) AssignRole(context.Context, string, string, string, string, string) error { return nil }
+func (fakeBackend) HasPermission(context.Context, string, string) (bool, error) { return true, nil }
+func (fakeBackend) ListServiceAccounts(context.Context) ([]domain.ServiceAccount, error) { return nil, nil }
+func (fakeBackend) CreateServiceAccount(context.Context, string, string, string, string) (domain.ServiceAccount, string, error) { return domain.ServiceAccount{}, "", nil }
+func (fakeBackend) ServiceAccountByToken(context.Context, string) (domain.ServiceAccount, []string, error) { return domain.ServiceAccount{}, nil, context.Canceled }
+func (fakeBackend) ListAuditEvents(context.Context, int) ([]domain.AuditEvent, error) { return nil, nil }
 func (fakeBackend) CreateOIDCClient(context.Context, string, string, []string, bool, string) (domain.OIDCClient, string, error) { return domain.OIDCClient{}, "", nil }
 func (fakeBackend) ListOIDCClients(context.Context) ([]domain.OIDCClient, error) { return nil, nil }
 func (fakeBackend) OIDCClient(context.Context, string) (domain.OIDCClient, error) { return domain.OIDCClient{}, context.Canceled }

@@ -15,7 +15,36 @@ type User struct {
 type Group struct {
 	ID        string
 	Name      string
+	Description string
+	MemberCount int
+	ChildCount int
 	CreatedAt time.Time
+}
+
+type Role struct {
+	ID          string
+	Name        string
+	Description string
+	Permissions []string
+	UserCount   int
+	GroupCount  int
+	CreatedAt   time.Time
+}
+
+type ServiceAccount struct {
+	ID        string
+	Name      string
+	Active    bool
+	CreatedAt time.Time
+}
+
+type AuditEvent struct {
+	ID            int64
+	OccurredAt    time.Time
+	ActorUsername string
+	EventType     string
+	RemoteAddress string
+	Payload       string
 }
 
 type Session struct {

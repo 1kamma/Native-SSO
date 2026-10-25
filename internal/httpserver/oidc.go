@@ -140,17 +140,18 @@ func (h *handler) userinfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) applications(w http.ResponseWriter, r *http.Request) {
-	session, ok := currentSession(r)
-	if !ok { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
-	if !session.User.IsAdmin { http.Error(w, "forbidden", http.StatusForbidden); return }
+	session, allowed, err := h.permission(r, "applications.read")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed { h.rejectAdmin(w, r, session); return }
 	clients, err := h.backend.ListOIDCClients(r.Context())
 	if err != nil { h.internalError(w, err); return }
 	h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken})
 }
 
 func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
-	session, ok := currentSession(r)
-	if !ok || !session.User.IsAdmin || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	session, allowed, permissionErr := h.permission(r, "applications.write")
+	if permissionErr != nil { h.internalError(w, permissionErr); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	confidential := r.FormValue("client_type") == "confidential"
 	client, secret, err := h.backend.CreateOIDCClient(r.Context(), session.User.ID, r.FormValue("name"), strings.Fields(r.FormValue("redirect_uris")), confidential, r.RemoteAddr)
 	clients, listErr := h.backend.ListOIDCClients(r.Context())

@@ -55,3 +55,42 @@ CREATE INDEX IF NOT EXISTS oidc_codes_expiry_idx ON oidc_authorization_codes(exp
 CREATE INDEX IF NOT EXISTS oidc_access_expiry_idx ON oidc_access_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS oidc_refresh_expiry_idx ON oidc_refresh_tokens(expires_at);
 INSERT INTO nativesso_schema(version) VALUES (2) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS group_profiles (
+    group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+    description TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS group_parents (
+    parent_group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    child_group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    CHECK (parent_group_id <> child_group_id),
+    PRIMARY KEY (parent_group_id, child_group_id)
+);
+CREATE TABLE IF NOT EXISTS roles (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    description TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS role_permissions (
+    role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    permission TEXT NOT NULL, PRIMARY KEY (role_id, permission)
+);
+CREATE TABLE IF NOT EXISTS user_roles (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, role_id)
+);
+CREATE TABLE IF NOT EXISTS group_roles (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, role_id)
+);
+CREATE TABLE IF NOT EXISTS service_accounts (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    token_hash BLOB NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS service_account_roles (
+    service_account_id TEXT NOT NULL REFERENCES service_accounts(id) ON DELETE CASCADE,
+    role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    PRIMARY KEY (service_account_id, role_id)
+);
+INSERT INTO nativesso_schema(version) VALUES (3) ON CONFLICT (version) DO NOTHING;

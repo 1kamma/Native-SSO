@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"nativesso/internal/domain"
 )
 
 func TestSQLiteIdentityLifecycle(t *testing.T) {
@@ -61,4 +63,44 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	if err != nil || key == nil || kid == "" { t.Fatalf("signing key: %q %v", kid, err) }
 	key2, kid2, err := database.SigningKey(ctx)
 	if err != nil || kid2 != kid || key2.N.Cmp(key.N) != 0 { t.Fatal("signing key was not stable") }
+}
+
+func TestSQLiteNestedGroupsRBACAndServiceAccounts(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "directory.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "admin@example.com", "Administrator", "correct horse battery staple", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	admin, err := database.Authenticate(ctx, "admin", "correct horse battery staple")
+	if err != nil { t.Fatal(err) }
+	if err = database.CreateUser(ctx, admin.ID, "alice", "alice@example.com", "Alice", "another secure password", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	users, err := database.ListUsers(ctx)
+	if err != nil { t.Fatal(err) }
+	var alice domain.User
+	for _, user := range users { if user.Username == "alice" { alice = user } }
+	if alice.ID == "" { t.Fatal("alice not found") }
+	if err = database.CreateGroup(ctx, admin.ID, "Engineering", "Parent group", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	if err = database.CreateGroup(ctx, admin.ID, "Platform", "Child group", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	groups, err := database.ListGroups(ctx)
+	if err != nil { t.Fatal(err) }
+	groupIDs := map[string]string{}
+	for _, group := range groups { groupIDs[group.Name] = group.ID }
+	if err = database.AddGroupMember(ctx, admin.ID, groupIDs["Platform"], alice.ID, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	if err = database.AddGroupChild(ctx, admin.ID, groupIDs["Engineering"], groupIDs["Platform"], "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	if err = database.AddGroupChild(ctx, admin.ID, groupIDs["Platform"], groupIDs["Engineering"], "127.0.0.1:1234"); err == nil { t.Fatal("accepted a group cycle") }
+	if err = database.CreateRole(ctx, admin.ID, "Directory readers", "Read directory", []string{"users.read", "groups.read", "unknown"}, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	roles, err := database.ListRoles(ctx)
+	if err != nil || len(roles) != 1 { t.Fatalf("roles: %#v %v", roles, err) }
+	if err = database.AssignRole(ctx, admin.ID, roles[0].ID, "group", groupIDs["Engineering"], "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	allowed, err := database.HasPermission(ctx, alice.ID, "users.read")
+	if err != nil || !allowed { t.Fatalf("inherited permission: %v %v", allowed, err) }
+	allowed, err = database.HasPermission(ctx, alice.ID, "users.write")
+	if err != nil || allowed { t.Fatalf("unexpected permission: %v %v", allowed, err) }
+	account, token, err := database.CreateServiceAccount(ctx, admin.ID, "backup", roles[0].ID, "127.0.0.1:1234")
+	if err != nil || token == "" { t.Fatalf("service account: %#v %v", account, err) }
+	principal, permissions, err := database.ServiceAccountByToken(ctx, token)
+	if err != nil || principal.ID != account.ID || len(permissions) != 2 { t.Fatalf("service authentication: %#v %#v %v", principal, permissions, err) }
+	events, err := database.ListAuditEvents(ctx, 100)
+	if err != nil || len(events) < 6 { t.Fatalf("audit events: %d %v", len(events), err) }
 }

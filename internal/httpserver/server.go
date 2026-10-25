@@ -30,6 +30,18 @@ type Backend interface {
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)
 	CreateUser(context.Context, string, string, string, string, string, string) error
+	ListGroups(context.Context) ([]domain.Group, error)
+	CreateGroup(context.Context, string, string, string, string) error
+	AddGroupMember(context.Context, string, string, string, string) error
+	AddGroupChild(context.Context, string, string, string, string) error
+	ListRoles(context.Context) ([]domain.Role, error)
+	CreateRole(context.Context, string, string, string, []string, string) error
+	AssignRole(context.Context, string, string, string, string, string) error
+	HasPermission(context.Context, string, string) (bool, error)
+	ListServiceAccounts(context.Context) ([]domain.ServiceAccount, error)
+	CreateServiceAccount(context.Context, string, string, string, string) (domain.ServiceAccount, string, error)
+	ServiceAccountByToken(context.Context, string) (domain.ServiceAccount, []string, error)
+	ListAuditEvents(context.Context, int) ([]domain.AuditEvent, error)
 	CreateOIDCClient(context.Context, string, string, []string, bool, string) (domain.OIDCClient, string, error)
 	ListOIDCClients(context.Context) ([]domain.OIDCClient, error)
 	OIDCClient(context.Context, string) (domain.OIDCClient, error)
@@ -54,8 +66,14 @@ type page struct {
 	User    *domain.User
 	Users   []domain.User
 	Clients []domain.OIDCClient
+	Groups []domain.Group
+	Roles []domain.Role
+	ServiceAccounts []domain.ServiceAccount
+	AuditEvents []domain.AuditEvent
 	Client  *domain.OIDCClient
 	ClientSecret string
+	ServiceAccount *domain.ServiceAccount
+	ServiceToken string
 	CSRF    string
 	Error   string
 	Next    string
@@ -89,6 +107,17 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /logout", h.logout)
 	h.mux.HandleFunc("GET /admin", h.admin)
 	h.mux.HandleFunc("POST /admin/users", h.createUser)
+	h.mux.HandleFunc("GET /admin/groups", h.groups)
+	h.mux.HandleFunc("POST /admin/groups", h.createGroup)
+	h.mux.HandleFunc("POST /admin/groups/members", h.addGroupMember)
+	h.mux.HandleFunc("POST /admin/groups/children", h.addGroupChild)
+	h.mux.HandleFunc("GET /admin/roles", h.roles)
+	h.mux.HandleFunc("POST /admin/roles", h.createRole)
+	h.mux.HandleFunc("POST /admin/roles/assign", h.assignRole)
+	h.mux.HandleFunc("GET /admin/service-accounts", h.serviceAccounts)
+	h.mux.HandleFunc("POST /admin/service-accounts", h.createServiceAccount)
+	h.mux.HandleFunc("GET /admin/audit", h.auditEvents)
+	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
 	return securityHeaders(h.loadSession(h))
@@ -113,8 +142,8 @@ func currentSession(r *http.Request) (domain.Session, bool) {
 }
 
 func (h *handler) home(w http.ResponseWriter, r *http.Request) {
-	if _, ok := currentSession(r); ok {
-		http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	if session, ok := currentSession(r); ok {
+		http.Redirect(w, r, h.adminLanding(r.Context(), session.User.ID), http.StatusSeeOther)
 		return
 	}
 	initialized, err := h.backend.Initialized(r.Context())
@@ -164,7 +193,7 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr)
 	if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
-	if next == "" { next = "/admin" }
+	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
@@ -177,18 +206,19 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) admin(w http.ResponseWriter, r *http.Request) {
-	session, ok := currentSession(r)
-	if !ok { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
-	if !session.User.IsAdmin { http.Error(w, "forbidden", http.StatusForbidden); return }
+	session, allowed, err := h.permission(r, "users.read")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed { h.rejectAdmin(w, r, session); return }
 	users, err := h.backend.ListUsers(r.Context())
 	if err != nil { h.internalError(w, err); return }
 	h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken})
 }
 
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
-	session, ok := currentSession(r)
-	if !ok || !session.User.IsAdmin || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	err := h.backend.CreateUser(r.Context(), session.User.ID, strings.TrimSpace(r.FormValue("username")), strings.TrimSpace(r.FormValue("email")), strings.TrimSpace(r.FormValue("display_name")), r.FormValue("password"), r.RemoteAddr)
+	session, allowed, err := h.permission(r, "users.write")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	err = h.backend.CreateUser(r.Context(), session.User.ID, strings.TrimSpace(r.FormValue("username")), strings.TrimSpace(r.FormValue("email")), strings.TrimSpace(r.FormValue("display_name")), r.FormValue("password"), r.RemoteAddr)
 	if err != nil {
 		users, _ := h.backend.ListUsers(r.Context())
 		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error()})
@@ -208,3 +238,14 @@ func randomToken() (string, error) { b := make([]byte, 32); if _, err := rand.Re
 func securityHeaders(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"); w.Header().Set("Referrer-Policy", "no-referrer"); w.Header().Set("X-Content-Type-Options", "nosniff"); w.Header().Set("X-Frame-Options", "DENY"); next.ServeHTTP(w, r) }) }
 func writeJSON(w http.ResponseWriter, status int, value string) { w.Header().Set("Content-Type", "application/json"); w.WriteHeader(status); _, _ = w.Write([]byte(value)) }
 func safeNext(value string) string { if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") { return value }; return "" }
+
+func (h *handler) adminLanding(ctx context.Context, userID string) string {
+	for _, target := range []struct{ permission, path string }{
+		{"users.read", "/admin"}, {"groups.read", "/admin/groups"},
+		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
+		{"service-accounts.read", "/admin/service-accounts"}, {"audit.read", "/admin/audit"},
+	} {
+		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
+	}
+	return "/admin"
+}

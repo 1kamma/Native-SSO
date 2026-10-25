@@ -157,6 +157,6 @@ func nullableIP(remote string) any { host, _, err := net.SplitHostPort(remote); 
 
 func (s *Store) query(statement string) string {
 	if s.dialect != "sqlite" { return statement }
-	for index := 9; index >= 1; index-- { statement = strings.ReplaceAll(statement, fmt.Sprintf("$%d", index), "?") }
+	for index := 9; index >= 1; index-- { statement = strings.ReplaceAll(statement, fmt.Sprintf("$%d", index), fmt.Sprintf("?%d", index)) }
 	return statement
 }

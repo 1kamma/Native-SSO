@@ -22,6 +22,12 @@ Static administration assets will be embedded with `go:embed`. Uploaded icons,
 reports and custom themes remain external data because administrators change
 them after compilation.
 
+RBAC permissions are attached to reusable roles. A user receives direct roles
+and roles attached to every ancestor of each group membership. Group insertion
+checks the complete descendant graph before accepting an edge, so cycles are
+rejected. Service accounts use high-entropy bearer tokens whose SHA-256 digests
+are stored in the database; the clear token is returned once at creation.
+
 ## Security rules
 
 - Keep protocol discovery disabled by default until conformance testing passes.
