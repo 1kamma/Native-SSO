@@ -26,9 +26,9 @@
 
 ## Milestone 2 — directories and MFA
 
-- LDAP/LDAPS source configuration now verifies system/custom CA trust and
-  performs paged user/group inspection; durable synchronization and external
-  authentication remain
+- LDAP/LDAPS sources now verify system/custom CA trust, perform paged user/group
+  inspection, synchronize users/groups/direct memberships and authenticate by
+  exact-entry bind; nested external groups and scheduled incremental sync remain
 - TOTP, recovery codes and WebAuthn/passkeys
 - Authentication policy evaluation and step-up rules
 - Email, scheduled tasks and event notifications

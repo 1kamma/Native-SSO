@@ -35,30 +35,67 @@ func Validate(source domain.LDAPSource) error {
 }
 
 func Inspect(source domain.LDAPSource) (Inspection, error) {
-	if err := Validate(source); err != nil { return Inspection{}, err }
+	snapshot, err := Fetch(source)
+	if err != nil { return Inspection{}, err }
+	result := Inspection{UserCount: len(snapshot.Users), GroupCount: len(snapshot.Groups)}
+	for _, user := range snapshot.Users { if len(result.UserSamples) == 5 { break }; result.UserSamples = append(result.UserSamples, user.Username) }
+	for _, group := range snapshot.Groups { if len(result.GroupSamples) == 5 { break }; result.GroupSamples = append(result.GroupSamples, group.Name) }
+	return result, nil
+}
+
+func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
+	if err := Validate(source); err != nil { return domain.ExternalLDAPSnapshot{}, err }
+	connection, err := connect(source)
+	if err != nil { return domain.ExternalLDAPSnapshot{}, err }
+	defer connection.Close()
+	users, err := search(connection, source.UserBaseDN, source.UserFilter, []string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr})
+	if err != nil { return domain.ExternalLDAPSnapshot{}, fmt.Errorf("user search failed: %w", err) }
+	groups, err := search(connection, source.GroupBaseDN, source.GroupFilter, []string{source.GroupNameAttr, source.GroupMemberAttr})
+	if err != nil { return domain.ExternalLDAPSnapshot{}, fmt.Errorf("group search failed: %w", err) }
+	result := domain.ExternalLDAPSnapshot{}
+	for _, entry := range users.Entries {
+		username := strings.TrimSpace(entry.GetAttributeValue(source.UsernameAttr)); if username == "" { continue }
+		display := strings.TrimSpace(entry.GetAttributeValue(source.DisplayNameAttr)); if display == "" { display = username }
+		result.Users = append(result.Users, domain.ExternalLDAPUser{DN: entry.DN, Username: username, Email: strings.TrimSpace(entry.GetAttributeValue(source.EmailAttr)), DisplayName: display})
+	}
+	for _, entry := range groups.Entries {
+		name := strings.TrimSpace(entry.GetAttributeValue(source.GroupNameAttr)); if name == "" { continue }
+		result.Groups = append(result.Groups, domain.ExternalLDAPGroup{DN: entry.DN, Name: name, Members: entry.GetAttributeValues(source.GroupMemberAttr)})
+	}
+	return result, nil
+}
+
+func Authenticate(source domain.LDAPSource, username, password string) error {
+	if password == "" { return fmt.Errorf("empty LDAP passwords are not accepted") }
+	if err := Validate(source); err != nil { return err }
+	connection, err := connect(source)
+	if err != nil { return err }
+	defer connection.Close()
+	filter := fmt.Sprintf("(&%s(%s=%s))", source.UserFilter, source.UsernameAttr, ldap.EscapeFilter(username))
+	request := ldap.NewSearchRequest(source.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false, filter, []string{source.UsernameAttr}, nil)
+	result, err := connection.Search(request)
+	if err != nil { return fmt.Errorf("LDAP user lookup failed: %w", err) }
+	if len(result.Entries) != 1 { return fmt.Errorf("LDAP user lookup did not return exactly one entry") }
+	if err = connection.Bind(result.Entries[0].DN, password); err != nil { return fmt.Errorf("LDAP user bind failed: %w", err) }
+	return nil
+}
+
+func connect(source domain.LDAPSource) (*ldap.Conn, error) {
 	parsed, _ := url.Parse(source.URL)
 	roots, err := x509.SystemCertPool()
 	if err != nil || roots == nil { roots = x509.NewCertPool() }
-	if strings.TrimSpace(source.CAPEM) != "" && !roots.AppendCertsFromPEM([]byte(source.CAPEM)) { return Inspection{}, fmt.Errorf("custom CA bundle does not contain a valid PEM certificate") }
+	if strings.TrimSpace(source.CAPEM) != "" && !roots.AppendCertsFromPEM([]byte(source.CAPEM)) { return nil, fmt.Errorf("custom CA bundle does not contain a valid PEM certificate") }
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname(), RootCAs: roots}
 	connection, err := ldap.DialURL(source.URL, ldap.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}), ldap.DialWithTLSConfig(tlsConfig))
-	if err != nil { return Inspection{}, fmt.Errorf("connect or verify LDAP TLS certificate: %w", err) }
-	defer connection.Close()
+	if err != nil { return nil, fmt.Errorf("connect or verify LDAP TLS certificate: %w", err) }
 	connection.SetTimeout(20 * time.Second)
 	if source.StartTLS {
-		if err = connection.StartTLS(tlsConfig); err != nil { return Inspection{}, fmt.Errorf("StartTLS or certificate verification failed: %w", err) }
+		if err = connection.StartTLS(tlsConfig); err != nil { connection.Close(); return nil, fmt.Errorf("StartTLS or certificate verification failed: %w", err) }
 	}
 	if source.BindDN != "" {
-		if err = connection.Bind(source.BindDN, source.BindPassword); err != nil { return Inspection{}, fmt.Errorf("LDAP bind failed: %w", err) }
+		if err = connection.Bind(source.BindDN, source.BindPassword); err != nil { connection.Close(); return nil, fmt.Errorf("LDAP bind failed: %w", err) }
 	}
-	users, err := search(connection, source.UserBaseDN, source.UserFilter, []string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr})
-	if err != nil { return Inspection{}, fmt.Errorf("user search failed: %w", err) }
-	groups, err := search(connection, source.GroupBaseDN, source.GroupFilter, []string{source.GroupNameAttr, source.GroupMemberAttr})
-	if err != nil { return Inspection{}, fmt.Errorf("group search failed: %w", err) }
-	result := Inspection{UserCount: len(users.Entries), GroupCount: len(groups.Entries)}
-	for _, entry := range users.Entries { if len(result.UserSamples) == 5 { break }; value := entry.GetAttributeValue(source.UsernameAttr); if value != "" { result.UserSamples = append(result.UserSamples, value) } }
-	for _, entry := range groups.Entries { if len(result.GroupSamples) == 5 { break }; value := entry.GetAttributeValue(source.GroupNameAttr); if value != "" { result.GroupSamples = append(result.GroupSamples, value) } }
-	return result, nil
+	return connection, nil
 }
 
 func search(connection *ldap.Conn, baseDN, filter string, attributes []string) (*ldap.SearchResult, error) {

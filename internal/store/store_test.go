@@ -80,6 +80,17 @@ func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
 	if err = database.RecordLDAPSourceInspection(ctx, "", created.ID, 12, 3, "ok", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
 	sources, err := database.ListLDAPSources(ctx)
 	if err != nil || len(sources) != 1 || sources[0].LastUserCount != 12 || sources[0].BindPassword != "" { t.Fatalf("sources: %#v %v", sources, err) }
+	snapshot := domain.ExternalLDAPSnapshot{
+		Users: []domain.ExternalLDAPUser{{DN: "uid=alice,ou=users,dc=example,dc=com", Username: "alice", Email: "alice@example.com", DisplayName: "Alice"}, {DN: "uid=bob,ou=users,dc=example,dc=com", Username: "bob", DisplayName: "Bob"}},
+		Groups: []domain.ExternalLDAPGroup{{DN: "cn=staff,ou=groups,dc=example,dc=com", Name: "Staff", Members: []string{"uid=alice,ou=users,dc=example,dc=com", "bob"}}},
+	}
+	if err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	users, err := database.ListUsers(ctx); if err != nil || len(users) != 2 { t.Fatalf("synced users: %#v %v", users, err) }
+	groups, err := database.ListGroups(ctx); if err != nil || len(groups) != 1 || groups[0].MemberCount != 2 { t.Fatalf("synced groups: %#v %v", groups, err) }
+	snapshot.Users = snapshot.Users[:1]
+	if err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
+	users, err = database.ListUsers(ctx); if err != nil { t.Fatal(err) }
+	for _, user := range users { if user.Username == "bob" && user.Active { t.Fatal("stale external user remained active") } }
 }
 
 func TestSQLiteOIDCLifecycle(t *testing.T) {

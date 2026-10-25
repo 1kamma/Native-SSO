@@ -109,6 +109,24 @@ type LDAPSource struct {
 	CreatedAt       time.Time
 }
 
+type ExternalLDAPUser struct {
+	DN          string
+	Username    string
+	Email       string
+	DisplayName string
+}
+
+type ExternalLDAPGroup struct {
+	DN      string
+	Name    string
+	Members []string
+}
+
+type ExternalLDAPSnapshot struct {
+	Users  []ExternalLDAPUser
+	Groups []ExternalLDAPGroup
+}
+
 type Session struct {
 	User      User
 	CSRFToken string

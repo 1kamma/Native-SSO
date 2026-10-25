@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"nativesso/internal/domain"
@@ -24,9 +25,81 @@ func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error
 	return sources, rows.Err()
 }
 
+func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, snapshot domain.ExternalLDAPSnapshot, remote string) error {
+	seenUsers, seenGroups := map[string]bool{}, map[string]bool{}
+	for _, user := range snapshot.Users {
+		key := strings.ToLower(strings.TrimSpace(user.DN)); username := strings.TrimSpace(user.Username)
+		if key == "" || username == "" { return fmt.Errorf("LDAP user DN and username are required") }
+		if seenUsers[key] { return fmt.Errorf("LDAP source returned duplicate user DN %q", user.DN) }; seenUsers[key] = true
+	}
+	for _, group := range snapshot.Groups {
+		key := strings.ToLower(strings.TrimSpace(group.DN)); name := strings.TrimSpace(group.Name)
+		if key == "" || name == "" { return fmt.Errorf("LDAP group DN and name are required") }
+		if seenGroups[key] { return fmt.Errorf("LDAP source returned duplicate group DN %q", group.DN) }; seenGroups[key] = true
+	}
+	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback()
+	userLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_dn,user_id FROM external_ldap_users WHERE source_id=$1`), sourceID); if err != nil { return err }
+	groupLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_dn,group_id FROM external_ldap_groups WHERE source_id=$1`), sourceID); if err != nil { return err }
+	userByMember := map[string]string{}
+	for _, user := range snapshot.Users {
+		dn, username := strings.ToLower(strings.TrimSpace(user.DN)), strings.TrimSpace(user.Username)
+		userID := userLinks[dn]
+		if userID == "" {
+			var count int
+			if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1)`), username).Scan(&count); err != nil { return err }
+			if count != 0 { return fmt.Errorf("cannot import LDAP user %q because a local username already exists", username) }
+			userID, err = randomUUID(); if err != nil { return err }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, username, user.Email, user.DisplayName, s.dummyHash); err != nil { return err }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES($1,$2,$3)`), sourceID, dn, userID); err != nil { return err }
+		} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET username=$1,email=$2,display_name=$3,active=true,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), username, user.Email, user.DisplayName, userID); err != nil { return err }
+		userByMember[dn], userByMember[strings.ToLower(username)] = userID, userID
+	}
+	for dn, userID := range userLinks { if !seenUsers[dn] { if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), userID); err != nil { return err } } }
+	groupIDByDN := map[string]string{}
+	for _, group := range snapshot.Groups {
+		dn, name := strings.ToLower(strings.TrimSpace(group.DN)), strings.TrimSpace(group.Name)
+		groupID := groupLinks[dn]
+		if groupID == "" {
+			var count int
+			if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE lower(name)=lower($1)`), name).Scan(&count); err != nil { return err }
+			if count != 0 { return fmt.Errorf("cannot import LDAP group %q because a local group already exists", name) }
+			groupID, err = randomUUID(); if err != nil { return err }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO groups(id,name) VALUES($1,$2)`), groupID, name); err != nil { return err }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_profiles(group_id,description) VALUES($1,$2)`), groupID, "Synchronized from external LDAP"); err != nil { return err }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_ldap_groups(source_id,external_dn,group_id) VALUES($1,$2,$3)`), sourceID, dn, groupID); err != nil { return err }
+		} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE groups SET name=$1 WHERE id=$2`), name, groupID); err != nil { return err }
+		groupIDByDN[dn] = groupID
+	}
+	for _, groupID := range groupLinks { if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil { return err } }
+	for _, group := range snapshot.Groups {
+		groupID := groupIDByDN[strings.ToLower(strings.TrimSpace(group.DN))]
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil { return err }
+		for _, member := range group.Members {
+			userID := userByMember[strings.ToLower(strings.TrimSpace(member))]; if userID == "" { continue }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_memberships(user_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), userID, groupID); err != nil { return err }
+		}
+	}
+	if err = tx.Commit(); err != nil { return err }
+	return s.Audit(ctx, actorID, "ldap_source.synchronized", remote, map[string]any{"source_id": sourceID, "users": len(snapshot.Users), "groups": len(snapshot.Groups)})
+}
+
+func linkedIDs(ctx context.Context, tx *sql.Tx, statement, sourceID string) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, statement, sourceID); if err != nil { return nil, err }; defer rows.Close()
+	result := map[string]string{}
+	for rows.Next() { var dn, id string; if err = rows.Scan(&dn, &id); err != nil { return nil, err }; result[strings.ToLower(dn)] = id }
+	return result, rows.Err()
+}
+
 func (s *Store) LDAPSource(ctx context.Context, id string) (domain.LDAPSource, error) {
 	var source domain.LDAPSource
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,url,start_tls,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr,bind_dn,bind_password,ca_pem,active,last_status,last_user_count,last_group_count,created_at FROM ldap_sources WHERE id=$1`), id).
+		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt)
+	return source, err
+}
+
+func (s *Store) ExternalLDAPSourceForUser(ctx context.Context, userID string) (domain.LDAPSource, error) {
+	var source domain.LDAPSource
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at FROM ldap_sources s JOIN external_ldap_users e ON e.source_id=s.id WHERE e.user_id=$1`), userID).
 		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt)
 	return source, err
 }

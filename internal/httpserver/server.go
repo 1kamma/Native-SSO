@@ -63,6 +63,7 @@ type Backend interface {
 	LDAPSource(context.Context, string) (domain.LDAPSource, error)
 	CreateLDAPSource(context.Context, string, domain.LDAPSource, string) (domain.LDAPSource, error)
 	RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error
+	SyncLDAPSource(context.Context, string, string, domain.ExternalLDAPSnapshot, string) error
 }
 
 type handler struct {
@@ -147,6 +148,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/sources", h.directorySources)
 	h.mux.HandleFunc("POST /admin/sources/ldap", h.createLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/ldap/inspect", h.inspectLDAPSource)
+	h.mux.HandleFunc("POST /admin/sources/ldap/sync", h.syncLDAPSource)
 	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)

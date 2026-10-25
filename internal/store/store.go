@@ -15,6 +15,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"nativesso/internal/domain"
+	"nativesso/internal/ldapsource"
 	"nativesso/internal/password"
 	_ "modernc.org/sqlite"
 )
@@ -92,8 +93,11 @@ func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) 
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,username,email,display_name,is_admin,active,created_at,password_hash FROM users WHERE lower(username)=lower($1)`), username).
 		Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &hash)
 	if err != nil { password.Verify(s.dummyHash, rawPassword); return domain.User{}, fmt.Errorf("invalid credentials") }
-	if !user.Active || !password.Verify(hash, rawPassword) { return domain.User{}, fmt.Errorf("invalid credentials") }
-	return user, nil
+	if !user.Active { password.Verify(s.dummyHash, rawPassword); return domain.User{}, fmt.Errorf("invalid credentials") }
+	if password.Verify(hash, rawPassword) { return user, nil }
+	source, sourceErr := s.ExternalLDAPSourceForUser(ctx, user.ID)
+	if sourceErr == nil && source.Active && ldapsource.Authenticate(source, user.Username, rawPassword) == nil { return user, nil }
+	return domain.User{}, fmt.Errorf("invalid credentials")
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID string, lifetime time.Duration, remote string) (string, string, error) {

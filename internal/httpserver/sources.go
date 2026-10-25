@@ -52,6 +52,20 @@ func (h *handler) inspectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "sources.html", data)
 }
 
+func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
+	session, allowed, err := h.permission(r, "ldap.manage")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	source, err := h.backend.LDAPSource(r.Context(), r.FormValue("source_id"))
+	if err != nil { h.renderSourcesError(w, r, session, "LDAP source not found"); return }
+	snapshot, err := ldapsource.Fetch(source)
+	if err != nil { _ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, err.Error(), r.RemoteAddr); h.renderSourcesError(w, r, session, err.Error()); return }
+	if err = h.backend.SyncLDAPSource(r.Context(), session.User.ID, source.ID, snapshot, r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	status := "trusted connection; directory synchronization succeeded"
+	if err = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr); err != nil { h.internalError(w, err); return }
+	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
+}
+
 func (h *handler) sourcesPage(r *http.Request, session domain.Session) (page, error) {
 	sources, err := h.backend.ListLDAPSources(r.Context()); if err != nil { return page{}, err }
 	return page{Title: "Directory sources", User: &session.User, CSRF: session.CSRFToken, LDAPSources: sources}, nil

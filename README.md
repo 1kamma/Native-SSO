@@ -152,8 +152,15 @@ be disabled.
 
 The source supports anonymous search or a bind DN, separate user and group base
 DNs, filters and attribute mappings. **Verify and fetch** performs paged user
-and group searches and shows counts and samples so filters can be checked before
-directory synchronization is enabled in the next source step.
+and group searches and shows counts and samples. **Synchronize** imports users,
+groups and direct user memberships using stable source/DN links. Missing users
+are disabled; stale groups are retained with empty memberships so existing role
+assignments are not destroyed.
+
+Synchronized users authenticate against the external directory. NativeSSO first
+finds the exact LDAP entry with an escaped username filter, then binds as that
+entry over the same verified TLS connection. A local account is never silently
+claimed when an LDAP username or group name conflicts.
 
 ## Native RADIUS server
 

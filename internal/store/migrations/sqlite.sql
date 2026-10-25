@@ -127,3 +127,14 @@ CREATE TABLE IF NOT EXISTS ldap_sources (
     last_checked_at TIMESTAMP, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO nativesso_schema(version) VALUES (6) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS external_ldap_users (
+    source_id TEXT NOT NULL REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    external_dn TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_id, external_dn), UNIQUE (source_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS external_ldap_groups (
+    source_id TEXT NOT NULL REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    external_dn TEXT NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_id, external_dn), UNIQUE (source_id, group_id)
+);
+INSERT INTO nativesso_schema(version) VALUES (7) ON CONFLICT (version) DO NOTHING;
