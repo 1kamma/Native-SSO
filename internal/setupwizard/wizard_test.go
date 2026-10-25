@@ -15,6 +15,9 @@ func validForm() form {
 func TestValidateSQLiteAndOptionalServices(t *testing.T) {
 	values := validForm(); cfg, ldap, radius, err := validate(values)
 	if err != nil || cfg.DatabaseDriver != "sqlite" || ldap.BaseDN != "dc=nativesso,dc=local" || radius.ListenAddress != "127.0.0.1:1812" { t.Fatalf("validation: %#v %#v %#v %v", cfg, ldap, radius, err) }
+	values.EnvironmentPath = "etc/nativesso/nativesso.env"
+	if _, _, _, err = validate(values); err == nil { t.Fatal("accepted a relative environment path") }
+	values.EnvironmentPath = "/etc/nativesso/nativesso.env"
 	values.LDAPEnabled, values.LDAPListen, values.LDAPTLSMode = true, "0.0.0.0:389", "plain"
 	if _, _, _, err = validate(values); err == nil { t.Fatal("accepted a public plaintext LDAP listener") }
 }

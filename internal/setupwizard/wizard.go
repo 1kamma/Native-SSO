@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -155,8 +156,8 @@ func validate(values form) (config.Config, domain.LDAPSettings, domain.RADIUSSet
 	if _, _, err = net.SplitHostPort(values.ListenAddress); err != nil { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("server listen address must contain a host and port") }
 	if values.DatabaseDriver != "sqlite" && values.DatabaseDriver != "postgres" { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("database type must be sqlite or postgres") }
 	if values.DatabaseURL == "" { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("database URL is required") }
-	if values.EnvironmentPath == "" || !filepath.IsAbs(values.EnvironmentPath) || containsControl(values.EnvironmentPath) { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("environment path must be an absolute path without control characters") }
-	if values.InstallServices && (!filepath.IsAbs(values.BinaryPath) || containsControl(values.BinaryPath) || strings.ContainsAny(values.BinaryPath, " \t")) { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("installed binary path must be absolute and contain no whitespace") }
+	if values.EnvironmentPath == "" || !path.IsAbs(values.EnvironmentPath) || containsControl(values.EnvironmentPath) { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("environment path must be an absolute POSIX path without control characters") }
+	if values.InstallServices && (!path.IsAbs(values.BinaryPath) || containsControl(values.BinaryPath) || strings.ContainsAny(values.BinaryPath, " \t")) { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("installed binary path must be an absolute POSIX path and contain no whitespace") }
 	if values.InstallServices && !serviceNamePattern.MatchString(values.ServiceUser) { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("service user contains unsupported characters") }
 	var key []byte
 	if values.EncryptionKey != "" { for _, decoder := range []*base64.Encoding{base64.RawURLEncoding,base64.URLEncoding,base64.RawStdEncoding,base64.StdEncoding} { key, err = decoder.DecodeString(values.EncryptionKey); if err == nil { break } }; if err != nil || len(key) != 32 { return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("encryption key must be base64 encoded and decode to 32 bytes") } }
