@@ -69,6 +69,20 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (error) { showPasskeyError(error); }
   });
 
+  const stepUp = document.getElementById("step-up-passkey");
+  if (stepUp) stepUp.addEventListener("click", async () => {
+    try {
+      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+      const csrf = stepUp.dataset.csrf;
+      const next = stepUp.dataset.next;
+      const options = await postForm("/step-up/passkey/begin", {csrf, next});
+      const credential = await navigator.credentials.get(requestOptions(options));
+      if (!credential) throw new Error("Passkey verification was cancelled.");
+      const result = await postForm("/step-up/passkey/finish", {csrf, credential: serializeCredential(credential)});
+      window.location.assign(result.redirect);
+    } catch (error) { showPasskeyError(error); }
+  });
+
   const login = document.getElementById("passkey-login");
   if (login) login.addEventListener("click", async () => {
     try {

@@ -148,6 +148,27 @@ type Session struct {
 	User      User
 	CSRFToken string
 	ExpiresAt time.Time
+	AuthMethod string
+	AuthenticatedAt time.Time
+	MFAAt *time.Time
+}
+
+type AuthenticationPolicy struct {
+	ID string
+	Name string
+	Priority int
+	Active bool
+	Context string
+	SubjectKind string
+	SubjectValue string
+	Requirement string
+	MaxAgeMinutes int
+	CreatedAt time.Time
+}
+
+type AuthenticationDecision struct {
+	RequireMFA bool
+	MaxAgeMinutes int
 }
 
 type MFAStatus struct {

@@ -136,6 +136,21 @@ Each recovery code is consumed atomically. Password authentication completes
 before the short-lived second-factor challenge is created, including for LDAP
 and RADIUS-backed users.
 
+## Authentication policies and step-up
+
+Administrators with `policies.manage` can open `/admin/policies` and create MFA
+rules for interactive password login, OIDC authorization, or the administration
+interface. A rule can apply to everyone, built-in administrators, or users who
+hold a selected RBAC permission. When multiple rules match, NativeSSO enforces
+the shortest configured MFA age.
+
+Sessions record the authentication method, initial authentication time and most
+recent MFA time. TOTP, recovery codes and passkeys can satisfy a step-up prompt.
+Passkey and completed TOTP logins start with strong assurance; password-only
+sessions must step up when a matching policy requires it. Login policies deny
+password login for matching users without an enrolled factor, so enroll factors
+before enabling a broad login rule.
+
 ## Experimental OIDC provider
 
 Set `NATIVESSO_OIDC_ENABLED=true`, sign in as an administrator, and open

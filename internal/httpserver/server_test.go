@@ -19,7 +19,9 @@ func (fakeBackend) Initialized(context.Context) (bool, error) { return true, nil
 func (fakeBackend) CreateInitialAdmin(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) Authenticate(context.Context, string, string) (domain.User, error) { return domain.User{}, nil }
 func (fakeBackend) CreateSession(context.Context, string, time.Duration, string) (string, string, error) { return "", "", nil }
+func (fakeBackend) CreateAssuredSession(context.Context, string, time.Duration, string, string) (string, string, error) { return "", "", nil }
 func (fakeBackend) Session(context.Context, string) (domain.Session, error) { return domain.Session{}, context.Canceled }
+func (fakeBackend) MarkSessionMFA(context.Context, string, string, string) error { return nil }
 func (fakeBackend) DeleteSession(context.Context, string) error { return nil }
 func (fakeBackend) ListUsers(context.Context) ([]domain.User, error) { return nil, nil }
 func (fakeBackend) CreateUser(context.Context, string, string, string, string, string, string) error { return nil }
@@ -80,6 +82,10 @@ func (fakeBackend) PasskeyCredential(context.Context, string) (domain.PasskeyCre
 func (fakeBackend) PasskeyLoginUser(context.Context, string) (domain.User, []domain.PasskeyCredential, error) { return domain.User{}, nil, context.Canceled }
 func (fakeBackend) UpdatePasskeyUse(context.Context, string, string, uint32, string) error { return nil }
 func (fakeBackend) DeletePasskeyCredential(context.Context, string, string, string) error { return nil }
+func (fakeBackend) ListAuthenticationPolicies(context.Context) ([]domain.AuthenticationPolicy,error){return nil,nil}
+func (fakeBackend) CreateAuthenticationPolicy(_ context.Context,_ string,policy domain.AuthenticationPolicy,_ string)(domain.AuthenticationPolicy,error){return policy,nil}
+func (fakeBackend) SetAuthenticationPolicyActive(context.Context,string,string,bool,string)error{return nil}
+func (fakeBackend) EvaluateAuthenticationPolicy(context.Context,string,string)(domain.AuthenticationDecision,error){return domain.AuthenticationDecision{},nil}
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -135,6 +141,17 @@ func TestPasskeyLoginBeginReturnsBoundOptions(t *testing.T) {
 	request:=httptest.NewRequest(http.MethodPost,"/login/passkey/begin",strings.NewReader(form.Encode()));request.Header.Set("Content-Type","application/x-www-form-urlencoded");request.AddCookie(&http.Cookie{Name:"nativesso_login_csrf",Value:"csrf-token"})
 	response:=httptest.NewRecorder();New(config.Config{Issuer:"https://sso.example.com"},passkeyBeginBackend{}).ServeHTTP(response,request)
 	if response.Code!=http.StatusOK||!strings.Contains(response.Body.String(),`"challenge":"challenge-value"`)||!strings.Contains(response.Body.String(),`"rpId":"sso.example.com"`){t.Fatalf("unexpected options %d: %s",response.Code,response.Body.String())}
+}
+
+type stepUpPolicyBackend struct{fakeBackend;fresh bool}
+func(b stepUpPolicyBackend)Session(context.Context,string)(domain.Session,error){session:=domain.Session{User:domain.User{ID:"admin",Username:"admin",DisplayName:"Administrator",IsAdmin:true,Active:true},CSRFToken:"csrf",ExpiresAt:time.Now().Add(time.Hour)};if b.fresh{now:=time.Now();session.MFAAt=&now};return session,nil}
+func(stepUpPolicyBackend)EvaluateAuthenticationPolicy(_ context.Context,_ string,policyContext string)(domain.AuthenticationDecision,error){if policyContext=="admin"{return domain.AuthenticationDecision{RequireMFA:true,MaxAgeMinutes:15},nil};return domain.AuthenticationDecision{},nil}
+
+func TestAdminPolicyRedirectsStaleSessionToStepUp(t *testing.T){
+	request:=httptest.NewRequest(http.MethodGet,"/admin",nil);request.AddCookie(&http.Cookie{Name:"nativesso_session",Value:"session"});response:=httptest.NewRecorder();New(config.Config{Issuer:"https://sso.example.com"},stepUpPolicyBackend{}).ServeHTTP(response,request)
+	if response.Code!=http.StatusSeeOther||!strings.HasPrefix(response.Header().Get("Location"),"/step-up?next="){t.Fatalf("unexpected policy response %d %q",response.Code,response.Header().Get("Location"))}
+	request=httptest.NewRequest(http.MethodGet,"/admin",nil);request.AddCookie(&http.Cookie{Name:"nativesso_session",Value:"session"});response=httptest.NewRecorder();New(config.Config{Issuer:"https://sso.example.com"},stepUpPolicyBackend{fresh:true}).ServeHTTP(response,request)
+	if response.Code!=http.StatusOK{t.Fatalf("fresh MFA session rejected: %d",response.Code)}
 }
 
 type ldapWebBackend struct {

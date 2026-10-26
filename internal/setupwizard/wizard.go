@@ -94,7 +94,7 @@ func Run(args []string) error {
 func (w *wizard) serve(response http.ResponseWriter, request *http.Request) {
 	if request.URL.Path != "/" { http.NotFound(response, request); return }
 	if request.Method != http.MethodGet && request.Method != http.MethodPost { http.Error(response, "method not allowed", http.StatusMethodNotAllowed); return }
-	token := request.URL.Query().Get("token"); if request.Method == http.MethodPost { request.Body = http.MaxBytesReader(response, request.Body, 1<<20); if err := request.ParseMultipartForm(1<<20); err != nil { http.Error(response, "invalid form", http.StatusBadRequest); return }; token = request.FormValue("token") }
+	token := request.URL.Query().Get("token"); if request.Method == http.MethodPost { request.Body = http.MaxBytesReader(response, request.Body, 1<<20); if err := request.ParseForm(); err != nil { http.Error(response, "invalid form", http.StatusBadRequest); return }; token = request.FormValue("token") }
 	if !constantEqual(token, w.token) { http.Error(response, "invalid setup token", http.StatusForbidden); return }
 	w.mu.Lock()
 	if w.completed != nil { result := *w.completed; w.mu.Unlock(); w.render(response, page{Token: token, Success: true, Services: result.services, AdminURL: result.adminURL}); return }

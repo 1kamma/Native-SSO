@@ -37,7 +37,9 @@
 - WebAuthn passkey enrollment and username-first passwordless login are
   implemented with origin/RP-ID binding, ES256, Ed25519 and RS256 credentials,
   durable challenges and signature-counter replay protection
-- Authentication policy evaluation and step-up rules
+- Authentication policy evaluation and step-up rules are implemented for
+  login, OIDC authorization and administration contexts, with all-user,
+  administrator or permission-bearing subjects and configurable MFA age
 - Email, scheduled tasks and event notifications
 
 ## Milestone 3 — protocol breadth (in progress)

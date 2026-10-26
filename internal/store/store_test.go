@@ -76,6 +76,18 @@ func TestSQLitePasskeyCredentialAndChallengeLifecycle(t *testing.T) {
 	status,err=database.MFAStatus(ctx,admin.ID);if err!=nil||status.Passkeys!=0{t.Fatalf("status after delete=%#v err=%v",status,err)}
 }
 
+func TestSQLiteAuthenticationPoliciesAndSessionAssurance(t *testing.T){
+	ctx:=context.Background();database,err:=Open(ctx,"sqlite","file:"+filepath.Join(t.TempDir(),"policies.db"));if err!=nil{t.Fatal(err)};defer database.Close();if err=database.Migrate(ctx);err!=nil{t.Fatal(err)}
+	if err=database.CreateInitialAdmin(ctx,"policy-admin","admin@example.com","Administrator","correct horse battery staple","127.0.0.1:1234");err!=nil{t.Fatal(err)};admin,err:=database.Authenticate(ctx,"policy-admin","correct horse battery staple");if err!=nil{t.Fatal(err)}
+	weakToken,_,err:=database.CreateSession(ctx,admin.ID,time.Hour,"127.0.0.1:1234");if err!=nil{t.Fatal(err)};weak,err:=database.Session(ctx,weakToken);if err!=nil||weak.AuthMethod!="password"||weak.AuthenticatedAt.IsZero()||weak.MFAAt!=nil{t.Fatalf("weak session=%#v err=%v",weak,err)}
+	if err=database.MarkSessionMFA(ctx,weakToken,"totp","127.0.0.1:1234");err!=nil{t.Fatal(err)};stepped,err:=database.Session(ctx,weakToken);if err!=nil||stepped.MFAAt==nil||stepped.AuthMethod!="totp"{t.Fatalf("stepped session=%#v err=%v",stepped,err)}
+	strongToken,_,err:=database.CreateAssuredSession(ctx,admin.ID,time.Hour,"127.0.0.1:1234","passkey");if err!=nil{t.Fatal(err)};strong,err:=database.Session(ctx,strongToken);if err!=nil||strong.AuthenticatedAt.IsZero()||strong.MFAAt==nil||strong.AuthMethod!="passkey"{t.Fatalf("strong session=%#v err=%v",strong,err)}
+	created,err:=database.CreateAuthenticationPolicy(ctx,admin.ID,domain.AuthenticationPolicy{Name:"Protect administrators",Priority:10,Context:"admin",SubjectKind:"administrator",MaxAgeMinutes:5},"127.0.0.1:1234");if err!=nil{t.Fatal(err)}
+	decision,err:=database.EvaluateAuthenticationPolicy(ctx,admin.ID,"admin");if err!=nil||!decision.RequireMFA||decision.MaxAgeMinutes!=5{t.Fatalf("decision=%#v err=%v",decision,err)}
+	if err=database.SetAuthenticationPolicyActive(ctx,admin.ID,created.ID,false,"127.0.0.1:1234");err!=nil{t.Fatal(err)};decision,err=database.EvaluateAuthenticationPolicy(ctx,admin.ID,"admin");if err!=nil||decision.RequireMFA{t.Fatalf("disabled decision=%#v err=%v",decision,err)}
+	if _,err=database.CreateAuthenticationPolicy(ctx,admin.ID,domain.AuthenticationPolicy{Name:"Unknown permission",Priority:10,Context:"admin",SubjectKind:"permission",SubjectValue:"unknown",MaxAgeMinutes:5},"127.0.0.1:1234");err==nil{t.Fatal("accepted unknown permission")}
+}
+
 func TestPostgresTOTPRecoveryAndLoginChallenge(t *testing.T) {
 	databaseURL := os.Getenv("NATIVESSO_TEST_POSTGRES_URL"); if databaseURL == "" { t.Skip("NATIVESSO_TEST_POSTGRES_URL is not set") }
 	ctx := context.Background()

@@ -4,6 +4,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,26 @@ func TestSetupPageRequiresToken(t *testing.T) {
 	if response.Code != http.StatusForbidden { t.Fatalf("unexpected status %d", response.Code) }
 	response = httptest.NewRecorder(); request = httptest.NewRequest(http.MethodGet, "/?token=secret-token", nil); w.serve(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "NativeSSO setup") { t.Fatalf("unexpected setup page %d", response.Code) }
+}
+
+func TestSetupPageAcceptsURLEncodedForm(t *testing.T) {
+	w := &wizard{token: "secret-token", environmentPath: "/tmp/nativesso.env", executable: "/tmp/nativesso", templates: templateForTest(t)}
+	values := url.Values{
+		"token": {"secret-token"},
+		"issuer": {"not-an-absolute-url"},
+		"listen_address": {"127.0.0.1:8080"},
+		"database_driver": {"sqlite"},
+		"database_url": {"file:/tmp/nativesso.db"},
+		"environment_path": {"/tmp/nativesso.env"},
+		"binary_path": {"/tmp/nativesso"},
+		"service_user": {"nativesso"},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(values.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	w.serve(response, request)
+	if response.Code != http.StatusOK { t.Fatalf("URL-encoded form returned status %d: %s", response.Code, response.Body.String()) }
+	if !strings.Contains(response.Body.String(), "issuer must be an absolute URL") { t.Fatalf("form was not parsed: %s", response.Body.String()) }
 }
 
 func templateForTest(t *testing.T) *template.Template {

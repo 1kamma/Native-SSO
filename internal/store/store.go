@@ -131,20 +131,43 @@ func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) 
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID string, lifetime time.Duration, remote string) (string, string, error) {
+	return s.createSession(ctx,userID,lifetime,remote,"password",false)
+}
+
+func (s *Store) CreateAssuredSession(ctx context.Context,userID string,lifetime time.Duration,remote,method string)(string,string,error){
+	return s.createSession(ctx,userID,lifetime,remote,method,true)
+}
+
+func (s *Store) createSession(ctx context.Context,userID string,lifetime time.Duration,remote,method string,assured bool)(string,string,error){
 	token, err := randomToken(32); if err != nil { return "", "", err }
 	csrf, err := randomToken(32); if err != nil { return "", "", err }
 	digest := sha256.Sum256([]byte(token))
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at) VALUES($1,$2,$3,$4)`), digest[:], userID, csrf, time.Now().UTC().Add(lifetime))
-	if err == nil { _ = s.Audit(ctx, userID, "auth.login", remote, map[string]any{}) }
+	tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return "","",err};defer tx.Rollback()
+	_,err=tx.ExecContext(ctx,s.query(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at) VALUES($1,$2,$3,$4)`),digest[:],userID,csrf,time.Now().UTC().Add(lifetime));if err!=nil{return "","",err}
+	var mfaAt any;if assured{mfaAt=time.Now().UTC()}
+	_,err=tx.ExecContext(ctx,s.query(`INSERT INTO session_assurance(session_hash,auth_method,mfa_at) VALUES($1,$2,$3)`),digest[:],method,mfaAt);if err!=nil{return "","",err}
+	if err=tx.Commit();err!=nil{return "","",err}
+	_ = s.Audit(ctx, userID, "auth.login", remote, map[string]any{"method":method,"mfa":assured})
 	return token, csrf, err
 }
 
 func (s *Store) Session(ctx context.Context, token string) (domain.Session, error) {
 	var session domain.Session
+	var authenticatedAt *time.Time
+	var sessionCreatedAt time.Time
 	digest := sha256.Sum256([]byte(token))
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,s.csrf_token,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
-		Scan(&session.User.ID, &session.User.Username, &session.User.Email, &session.User.DisplayName, &session.User.IsAdmin, &session.User.Active, &session.User.CreatedAt, &session.CSRFToken, &session.ExpiresAt)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,s.csrf_token,s.expires_at,COALESCE(a.auth_method,'unknown'),a.authenticated_at,s.created_at,a.mfa_at FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN session_assurance a ON a.session_hash=s.token_hash WHERE s.token_hash=$1 AND s.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
+		Scan(&session.User.ID, &session.User.Username, &session.User.Email, &session.User.DisplayName, &session.User.IsAdmin, &session.User.Active, &session.User.CreatedAt, &session.CSRFToken, &session.ExpiresAt, &session.AuthMethod, &authenticatedAt, &sessionCreatedAt, &session.MFAAt)
+	if err == nil {
+		session.AuthenticatedAt = sessionCreatedAt
+		if authenticatedAt != nil { session.AuthenticatedAt = *authenticatedAt }
+	}
 	return session, err
+}
+
+func(s *Store)MarkSessionMFA(ctx context.Context,token,method,remote string)error{
+	digest:=sha256.Sum256([]byte(token));result,err:=s.db.ExecContext(ctx,s.query(`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT token_hash,$2,created_at,CURRENT_TIMESTAMP FROM sessions WHERE token_hash=$1 AND expires_at>CURRENT_TIMESTAMP ON CONFLICT(session_hash) DO UPDATE SET auth_method=$2,mfa_at=CURRENT_TIMESTAMP`),digest[:],method);if err!=nil{return err};changed,err:=result.RowsAffected();if err!=nil||changed!=1{return fmt.Errorf("session expired")}
+	session,err:=s.Session(ctx,token);if err==nil{_ = s.Audit(ctx,session.User.ID,"auth.step_up",remote,map[string]any{"method":method})};return err
 }
 
 func (s *Store) DeleteSession(ctx context.Context, token string) error {

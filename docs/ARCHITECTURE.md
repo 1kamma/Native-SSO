@@ -20,6 +20,11 @@ administration API. The worker claims durable PostgreSQL jobs for LDAP sync,
 mail, cleanup and notifications. Both roles can run more than once. Outposts
 will authenticate to the core with rotated, scoped credentials.
 
+Authentication policy rules are persisted and evaluated against the current
+user, RBAC permissions and request context. Session assurance is stored beside
+the opaque session hash, including the authentication method and last MFA time,
+so any server node can enforce the same step-up maximum age.
+
 The same executable also has `ldap` and `radius` roles. The LDAP role presents
 a generated, read-only virtual directory over TCP or direct TLS and reads a
 fresh database snapshot for each search. The RADIUS role accepts UDP packets

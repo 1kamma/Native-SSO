@@ -26,7 +26,9 @@ type Backend interface {
 	CreateInitialAdmin(context.Context, string, string, string, string, string) error
 	Authenticate(context.Context, string, string) (domain.User, error)
 	CreateSession(context.Context, string, time.Duration, string) (string, string, error)
+	CreateAssuredSession(context.Context, string, time.Duration, string, string) (string, string, error)
 	Session(context.Context, string) (domain.Session, error)
+	MarkSessionMFA(context.Context, string, string, string) error
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)
 	CreateUser(context.Context, string, string, string, string, string, string) error
@@ -87,6 +89,10 @@ type Backend interface {
 	PasskeyLoginUser(context.Context, string) (domain.User, []domain.PasskeyCredential, error)
 	UpdatePasskeyUse(context.Context, string, string, uint32, string) error
 	DeletePasskeyCredential(context.Context, string, string, string) error
+	ListAuthenticationPolicies(context.Context) ([]domain.AuthenticationPolicy, error)
+	CreateAuthenticationPolicy(context.Context, string, domain.AuthenticationPolicy, string) (domain.AuthenticationPolicy, error)
+	SetAuthenticationPolicyActive(context.Context, string, string, bool, string) error
+	EvaluateAuthenticationPolicy(context.Context, string, string) (domain.AuthenticationDecision, error)
 }
 
 type handler struct {
@@ -135,6 +141,7 @@ type page struct {
 	TOTPURI string
 	RecoveryCodes []string
 	Passkeys []domain.PasskeyCredential
+	Policies []domain.AuthenticationPolicy
 }
 
 type sessionKey struct{}
@@ -165,6 +172,10 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /login/mfa", h.loginMFAPost)
 	h.mux.HandleFunc("POST /login/passkey/begin", h.beginPasskeyLogin)
 	h.mux.HandleFunc("POST /login/passkey/finish", h.finishPasskeyLogin)
+	h.mux.HandleFunc("GET /step-up", h.stepUpGet)
+	h.mux.HandleFunc("POST /step-up/totp", h.stepUpTOTP)
+	h.mux.HandleFunc("POST /step-up/passkey/begin", h.beginStepUpPasskey)
+	h.mux.HandleFunc("POST /step-up/passkey/finish", h.finishStepUpPasskey)
 	h.mux.HandleFunc("POST /logout", h.logout)
 	h.mux.HandleFunc("GET /account/security", h.accountSecurity)
 	h.mux.HandleFunc("POST /account/security/totp/begin", h.beginTOTP)
@@ -202,10 +213,13 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/sources/radius/{id}", h.updateRADIUSSource)
 	h.mux.HandleFunc("POST /admin/sources/radius/test", h.testRADIUSSource)
 	h.mux.HandleFunc("POST /admin/sources/radius/link", h.linkRADIUSUser)
+	h.mux.HandleFunc("GET /admin/policies", h.authenticationPolicies)
+	h.mux.HandleFunc("POST /admin/policies", h.createAuthenticationPolicy)
+	h.mux.HandleFunc("POST /admin/policies/status", h.setAuthenticationPolicyStatus)
 	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
-	return securityHeaders(h.loadSession(h))
+	return securityHeaders(h.loadSession(h.enforceAuthenticationPolicies(h)))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
@@ -284,6 +298,12 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
 		return
 	}
+	decision, err := h.backend.EvaluateAuthenticationPolicy(r.Context(), user.ID, "login")
+	if err != nil { h.internalError(w, err); return }
+	if decision.RequireMFA {
+		if status.Passkeys > 0 { h.render(w, "login.html", page{Title:"Sign in",CSRF:r.FormValue("csrf"),Next:next,Error:"This account requires multifactor authentication. Use Sign in with a passkey."});return }
+		h.render(w,"login.html",page{Title:"Sign in",CSRF:r.FormValue("csrf"),Next:next,Error:"This account requires multifactor authentication, but no usable factor is enrolled. Contact an administrator."});return
+	}
 	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr)
 	if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
@@ -303,7 +323,7 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie("nativesso_mfa_challenge"); if err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
 	user, next, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
 	if err != nil { h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."}); return }
-	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr); if err != nil { h.internalError(w, err); return }
+	token, _, err := h.backend.CreateAssuredSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr,"totp"); if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
 	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
 	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
@@ -358,7 +378,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"users.read", "/admin"}, {"groups.read", "/admin/groups"},
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
-		{"radius.manage", "/admin/radius"},
+		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
 		{"audit.read", "/admin/audit"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }

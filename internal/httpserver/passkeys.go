@@ -56,7 +56,7 @@ func (h *handler) finishPasskeyLogin(w http.ResponseWriter,r *http.Request) {
 	count,err:=passkey.VerifyAssertion(assertion,passkey.Credential{ID:credential.ID,PublicKey:credential.PublicKey,Algorithm:credential.Algorithm,SignCount:credential.SignCount},assertion.Challenge,origin,rpID,user.ID);if err!=nil{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
 	if err=h.backend.UpdatePasskeyUse(r.Context(),user.ID,credential.ID,count,r.RemoteAddr);err!=nil{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
 	if err=h.backend.DeletePasskeyChallenge(r.Context(),assertion.Challenge);err!=nil{http.Error(w,"Passkey challenge expired.",http.StatusBadRequest);return}
-	token,_,err:=h.backend.CreateSession(r.Context(),user.ID,12*time.Hour,r.RemoteAddr);if err!=nil{h.internalError(w,err);return};h.setCookie(w,"nativesso_session",token,12*time.Hour,true)
+	token,_,err:=h.backend.CreateAssuredSession(r.Context(),user.ID,12*time.Hour,r.RemoteAddr,"passkey");if err!=nil{h.internalError(w,err);return};h.setCookie(w,"nativesso_session",token,12*time.Hour,true)
 	if next==""{next=h.adminLanding(r.Context(),user.ID)};writeJSONValue(w,http.StatusOK,map[string]string{"redirect":next})
 }
 

@@ -202,3 +202,22 @@ CREATE TABLE IF NOT EXISTS passkey_challenges (
 );
 CREATE INDEX IF NOT EXISTS passkey_challenge_expiry_idx ON passkey_challenges(expires_at);
 INSERT INTO nativesso_schema(version) VALUES (12) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS session_assurance (
+    session_hash BLOB PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+    auth_method TEXT NOT NULL DEFAULT 'password',
+    authenticated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    mfa_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS authentication_policies (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    priority INTEGER NOT NULL DEFAULT 100 CHECK (priority BETWEEN 1 AND 10000),
+    active INTEGER NOT NULL DEFAULT 1,
+    context TEXT NOT NULL CHECK (context IN ('login','oidc','admin')),
+    subject_kind TEXT NOT NULL CHECK (subject_kind IN ('all','administrator','permission')),
+    subject_value TEXT NOT NULL DEFAULT '',
+    requirement TEXT NOT NULL DEFAULT 'mfa' CHECK (requirement = 'mfa'),
+    max_age_minutes INTEGER NOT NULL DEFAULT 15 CHECK (max_age_minutes BETWEEN 1 AND 1440),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS authentication_policy_eval_idx ON authentication_policies(active,context,priority);
+INSERT INTO nativesso_schema(version) VALUES (13) ON CONFLICT (version) DO NOTHING;
