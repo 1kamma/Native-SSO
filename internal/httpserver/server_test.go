@@ -44,6 +44,9 @@ func (fakeBackend) AuthenticateOIDCClient(context.Context, string, string) (doma
 func (fakeBackend) CreateAuthorizationCode(context.Context, string, string, string, string, string, string, time.Time) (string, error) { return "", nil }
 func (fakeBackend) ConsumeAuthorizationCode(context.Context, string, string, string, string) (domain.AuthorizationGrant, error) { return domain.AuthorizationGrant{}, context.Canceled }
 func (fakeBackend) IssueOIDCTokens(context.Context, string, string, string) (string, string, error) { return "", "", nil }
+func (fakeBackend) UpdateOIDCClient(context.Context, string, string, string, []string, string) error { return nil }
+func (fakeBackend) RotateOIDCClientSecret(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) DeleteOIDCClient(context.Context, string, string, string) error { return nil }
 func (fakeBackend) ResolveClaims(context.Context, domain.User, string, string) (map[string]any, error) { return nil, nil }
 func (fakeBackend) AccessTokenClient(context.Context, string) (string, error) { return "", nil }
 func (fakeBackend) SetClaimMapping(context.Context, string, string, string, string, string, string) error { return nil }

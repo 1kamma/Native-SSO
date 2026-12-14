@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -248,6 +249,35 @@ func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
 	if listErr != nil { h.internalError(w, listErr); return }
 	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
 	if err != nil { data.Error = err.Error() } else { data.Client, data.ClientSecret = &client, secret }
+	h.render(w, "applications.html", data)
+}
+
+// manageApplication edits, rotates the secret of, or deletes one application.
+// The caller needs applications.write on that application.
+func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
+	session, scope, permissionErr := h.scoped(r, "applications.write", "application")
+	if permissionErr != nil { h.internalError(w, permissionErr); return }
+	id := r.FormValue("client_id")
+	if !scope.Allows(id) || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	var err error
+	var newSecret string
+	switch r.FormValue("action") {
+	case "update": err = h.backend.UpdateOIDCClient(r.Context(), session.User.ID, id, r.FormValue("name"), strings.Fields(r.FormValue("redirect_uris")), r.RemoteAddr)
+	case "rotate": newSecret, err = h.backend.RotateOIDCClientSecret(r.Context(), session.User.ID, id, r.RemoteAddr)
+	case "delete": err = h.backend.DeleteOIDCClient(r.Context(), session.User.ID, id, r.RemoteAddr)
+	default: err = fmt.Errorf("unknown action")
+	}
+	if err == nil && newSecret == "" { http.Redirect(w, r, "/admin/applications", http.StatusSeeOther); return }
+	readScope, _ := h.backend.ScopeFor(r.Context(), session.User.ID, "applications.read", "application")
+	clients, listErr := h.visibleClients(r, readScope)
+	if listErr != nil { h.internalError(w, listErr); return }
+	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		data.Error = err.Error()
+	} else {
+		for i := range clients { if clients[i].ID == id { data.Client, data.ClientSecret = &clients[i], newSecret } }
+	}
 	h.render(w, "applications.html", data)
 }
 

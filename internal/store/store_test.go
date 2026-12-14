@@ -7,6 +7,7 @@ import (
 	"encoding/base32"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -389,4 +390,37 @@ func TestSQLiteUserDisableAndPasswordReset(t *testing.T) {
 	second, _ := database.UserByUsername(ctx, "second")
 	if err = database.SetUserActive(ctx, second.ID, admin.ID, false, ""); err != nil { t.Fatal(err) }
 	if err = database.SetUserActive(ctx, admin.ID, second.ID, false, ""); err == nil { t.Fatal("last active administrator was disabled") }
+}
+
+func TestSQLiteManageOIDCClients(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "apps.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "a@example.com", "Admin", "correct horse battery staple", ""); err != nil { t.Fatal(err) }
+	admin, _ := database.Authenticate(ctx, "admin", "correct horse battery staple")
+	client, secret, err := database.CreateOIDCClient(ctx, admin.ID, "App", []string{"https://app.example/cb"}, true, "")
+	if err != nil { t.Fatal(err) }
+	public, _, err := database.CreateOIDCClient(ctx, admin.ID, "Native", []string{"https://native.example/cb"}, false, "")
+	if err != nil { t.Fatal(err) }
+
+	if err = database.UpdateOIDCClient(ctx, admin.ID, client.ID, "Renamed", []string{"https://app.example/new", "javascript:alert(1)"}, ""); err == nil { t.Fatal("accepted an invalid redirect URI") }
+	if err = database.UpdateOIDCClient(ctx, admin.ID, client.ID, "Renamed", []string{"https://app.example/new"}, ""); err != nil { t.Fatal(err) }
+	got, _ := database.OIDCClient(ctx, client.ID)
+	if got.Name != "Renamed" || len(got.RedirectURIs) != 1 || got.RedirectURIs[0] != "https://app.example/new" { t.Fatalf("update: %#v", got) }
+	if err = database.UpdateOIDCClient(ctx, admin.ID, "missing", "X", []string{"https://x.example/cb"}, ""); err == nil { t.Fatal("updated a missing client") }
+
+	next, err := database.RotateOIDCClientSecret(ctx, admin.ID, client.ID, "")
+	if err != nil || next == "" || next == secret { t.Fatalf("rotate: %q %v", next, err) }
+	if _, err = database.AuthenticateOIDCClient(ctx, client.ID, secret); err == nil { t.Fatal("old secret still works") }
+	if _, err = database.AuthenticateOIDCClient(ctx, client.ID, next); err != nil { t.Fatal(err) }
+	if _, err = database.RotateOIDCClientSecret(ctx, admin.ID, public.ID, ""); err == nil { t.Fatal("rotated a public client") }
+
+	if err = database.CreateRole(ctx, admin.ID, "scoped", "", []string{"applications.read@application:" + client.ID}, ""); err != nil { t.Fatal(err) }
+	if err = database.DeleteOIDCClient(ctx, admin.ID, client.ID, ""); err != nil { t.Fatal(err) }
+	if _, err = database.OIDCClient(ctx, client.ID); err == nil { t.Fatal("client survived deletion") }
+	roles, _ := database.ListRoles(ctx)
+	for _, r := range roles { for _, p := range r.Permissions { if strings.Contains(p, client.ID) { t.Fatalf("dangling scoped grant %q", p) } } }
+	if err = database.DeleteOIDCClient(ctx, admin.ID, client.ID, ""); err == nil { t.Fatal("deleted twice") }
 }

@@ -374,3 +374,49 @@ func (s *Store) AccessTokenClient(ctx context.Context, token string) (string, er
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT client_id FROM oidc_access_tokens WHERE token_hash=$1 AND expires_at>CURRENT_TIMESTAMP`), digest[:]).Scan(&clientID)
 	return clientID, err
 }
+
+// UpdateOIDCClient changes an application's name and redirect URIs. Existing
+// tokens stay valid; only future authorization requests use the new URIs.
+func (s *Store) UpdateOIDCClient(ctx context.Context, actorID, id, name string, redirectURIs []string, remote string) error {
+	name = strings.TrimSpace(name)
+	redirectURIs = cleanRedirectURIs(redirectURIs)
+	if name == "" || len(redirectURIs) == 0 { return fmt.Errorf("name and at least one redirect URI are required") }
+	for _, raw := range redirectURIs { if !validRedirectURI(raw) { return fmt.Errorf("invalid redirect URI %q", raw) } }
+	encoded, err := json.Marshal(redirectURIs)
+	if err != nil { return err }
+	statement := `UPDATE oidc_clients SET name=$1, redirect_uris=$2 WHERE id=$3`
+	if s.dialect == "postgres" { statement = `UPDATE oidc_clients SET name=$1, redirect_uris=CAST($2 AS jsonb) WHERE id=$3` }
+	result, err := s.db.ExecContext(ctx, s.query(statement), name, string(encoded), id)
+	if err != nil { return err }
+	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("application not found") }
+	_ = s.Audit(ctx, actorID, "oidc.client_updated", remote, map[string]any{"client_id": id, "name": name})
+	return nil
+}
+
+// RotateOIDCClientSecret issues a new secret for a confidential client; the old
+// secret stops working immediately. The new secret is returned once.
+func (s *Store) RotateOIDCClientSecret(ctx context.Context, actorID, id, remote string) (string, error) {
+	secret, err := randomToken(32)
+	if err != nil { return "", err }
+	digest := sha256.Sum256([]byte(secret))
+	result, err := s.db.ExecContext(ctx, s.query(`UPDATE oidc_clients SET secret_hash=$1 WHERE id=$2 AND secret_hash IS NOT NULL`), digest[:], id)
+	if err != nil { return "", err }
+	if n, _ := result.RowsAffected(); n != 1 { return "", fmt.Errorf("application not found or is a public client") }
+	_ = s.Audit(ctx, actorID, "oidc.client_secret_rotated", remote, map[string]any{"client_id": id})
+	return secret, nil
+}
+
+// DeleteOIDCClient removes an application together with its codes, tokens and
+// claim mappings (by cascade) and any scoped role grants that point at it.
+func (s *Store) DeleteOIDCClient(ctx context.Context, actorID, id, remote string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM role_permission_scopes WHERE resource_kind='application' AND resource_id=$1`), id); err != nil { return err }
+	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM oidc_clients WHERE id=$1`), id)
+	if err != nil { return err }
+	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("application not found") }
+	if err = tx.Commit(); err != nil { return err }
+	_ = s.Audit(ctx, actorID, "oidc.client_deleted", remote, map[string]any{"client_id": id})
+	return nil
+}
