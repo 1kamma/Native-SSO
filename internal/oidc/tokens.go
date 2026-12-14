@@ -28,7 +28,7 @@ func SignIDToken(key *rsa.PrivateKey, kid, issuer, audience, nonce string, user 
 	// Custom claims may replace profile claims but never protocol claims.
 	for k, v := range extra {
 		switch k {
-		case "iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "auth_time", "azp", "jti": continue
+		case "iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "azp", "jti": continue
 		}
 		claims[k] = v
 	}
@@ -40,6 +40,13 @@ func SignIDToken(key *rsa.PrivateKey, kid, issuer, audience, nonce string, user 
 	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
 	if err != nil { return "", err }
 	return unsigned + "." + rawURL.EncodeToString(signature), nil
+}
+
+// AccessTokenHash returns the at_hash claim: the base64url encoding of the left
+// half of the SHA-256 digest of the access token.
+func AccessTokenHash(accessToken string) string {
+	sum := sha256.Sum256([]byte(accessToken))
+	return rawURL.EncodeToString(sum[:len(sum)/2])
 }
 
 func PublicJWK(key *rsa.PublicKey, kid string) map[string]any {

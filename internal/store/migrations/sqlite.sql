@@ -235,3 +235,8 @@ CREATE TABLE IF NOT EXISTS role_permission_scopes (
 );
 CREATE INDEX IF NOT EXISTS role_permission_scopes_lookup_idx ON role_permission_scopes(permission,resource_kind,resource_id);
 INSERT INTO nativesso_schema(version) VALUES (15) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_code_auth_time (
+    code_hash BLOB PRIMARY KEY REFERENCES oidc_authorization_codes(code_hash) ON DELETE CASCADE,
+    auth_time TIMESTAMP NOT NULL
+);
+INSERT INTO nativesso_schema(version) VALUES (16) ON CONFLICT (version) DO NOTHING;

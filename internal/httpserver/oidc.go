@@ -2,9 +2,9 @@ package httpserver
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +23,7 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"userinfo_endpoint": issuer + "/oauth2/userinfo",
 		"jwks_uri": issuer + "/oauth2/jwks",
+		"authorization_response_iss_parameter_supported": true,
 		"response_types_supported": []string{"code"},
 		"grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"subject_types_supported": []string{"public"},
@@ -30,7 +31,7 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 		"scopes_supported": []string{"openid", "profile", "email", "groups", "offline_access"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported": []string{"S256"},
-		"claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "nonce", "preferred_username", "name", "email", "email_verified", "groups"},
+		"claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "at_hash", "nonce", "preferred_username", "name", "email", "email_verified", "groups"},
 	})
 }
 
@@ -41,15 +42,62 @@ func (h *handler) jwks(w http.ResponseWriter, r *http.Request) {
 	writeObject(w, http.StatusOK, map[string]any{"keys": []any{protocol.PublicJWK(&key.PublicKey, kid)}})
 }
 
+// authError is an authorization request failure. Once the client and redirect
+// URI are validated, errors go back to the client as redirect parameters.
+type authError struct {
+	code, description string
+	redirectURI, state string // set only when the error may be sent to the client
+}
+
+func (e *authError) Error() string { return e.description }
+
+func (h *handler) failAuthorization(w http.ResponseWriter, r *http.Request, e *authError) {
+	if e.redirectURI == "" { oauthError(w, http.StatusBadRequest, e.code, e.description); return }
+	h.redirectAuthorization(w, r, e.redirectURI, e.state, "", e.code, e.description)
+}
+
 func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 	if !h.oidcEnabled(w) { return }
-	client, params, err := h.validAuthorizationRequest(r)
-	if err != nil { oauthError(w, http.StatusBadRequest, "invalid_request", err.Error()); return }
+	client, params, authErr := h.validAuthorizationRequest(r)
+	if authErr != nil { h.failAuthorization(w, r, authErr); return }
+	reply := func(code, description string) { h.failAuthorization(w, r, &authError{code: code, description: description, redirectURI: params["redirect_uri"], state: params["state"]}) }
+	prompts := strings.Fields(params["prompt"])
+	promptNone, promptLogin := false, false
+	for _, prompt := range prompts {
+		switch prompt {
+		case "none": promptNone = true
+		case "login": promptLogin = true
+		case "consent", "select_account":
+		default: reply("invalid_request", "unsupported prompt value"); return
+		}
+	}
+	if promptNone && len(prompts) > 1 { reply("invalid_request", "prompt=none cannot be combined with other values"); return }
+	maxAge := -1
+	if raw := params["max_age"]; raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 { reply("invalid_request", "max_age must be a non-negative integer"); return }
+		maxAge = value
+	}
 	session, ok := currentSession(r)
+	if !ok && promptNone { reply("login_required", "user is not authenticated"); return }
+	if ok && (promptLogin || (maxAge >= 0 && time.Since(session.AuthenticatedAt) > time.Duration(maxAge)*time.Second)) {
+		if promptNone { reply("login_required", "re-authentication is required"); return }
+		// Force a fresh login by ending the current session; prompt=login is dropped so it cannot loop.
+		if cookie, err := r.Cookie("nativesso_session"); err == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
+		h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+		next := *r.URL
+		query := next.Query()
+		query.Del("prompt")
+		if maxAge >= 0 { query.Del("max_age") }
+		next.RawQuery = query.Encode()
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(next.RequestURI()), http.StatusSeeOther)
+		return
+	}
 	if !ok {
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 		return
 	}
+	if promptNone { reply("consent_required", "user consent is required"); return }
 	h.render(w, "authorize.html", page{Title: "Authorize application", User: &session.User, Client: &client, CSRF: session.CSRFToken, Authorize: params})
 }
 
@@ -57,39 +105,47 @@ func (h *handler) authorizePost(w http.ResponseWriter, r *http.Request) {
 	if !h.oidcEnabled(w) { return }
 	session, ok := currentSession(r)
 	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	client, params, err := h.validAuthorizationRequest(r)
-	if err != nil { oauthError(w, http.StatusBadRequest, "invalid_request", err.Error()); return }
+	client, params, authErr := h.validAuthorizationRequest(r)
+	if authErr != nil { h.failAuthorization(w, r, authErr); return }
 	if r.FormValue("decision") != "allow" {
-		h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], "", "access_denied")
+		h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], "", "access_denied", "the user denied the request")
 		return
 	}
-	code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"])
+	code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"], session.AuthenticatedAt)
 	if err != nil { h.internalError(w, err); return }
-	h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], code, "")
+	h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], code, "", "")
 }
 
-func (h *handler) validAuthorizationRequest(r *http.Request) (domain.OIDCClient, map[string]string, error) {
-	if err := r.ParseForm(); err != nil { return domain.OIDCClient{}, nil, err }
+func (h *handler) validAuthorizationRequest(r *http.Request) (domain.OIDCClient, map[string]string, *authError) {
+	if err := r.ParseForm(); err != nil { return domain.OIDCClient{}, nil, &authError{code: "invalid_request", description: "invalid form"} }
 	params := map[string]string{}
-	for _, name := range []string{"client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method"} { params[name] = r.FormValue(name) }
-	if r.FormValue("response_type") != "code" { return domain.OIDCClient{}, nil, fmt.Errorf("response_type must be code") }
-	if params["state"] == "" { return domain.OIDCClient{}, nil, fmt.Errorf("state is required") }
-	if params["code_challenge_method"] != "S256" || len(params["code_challenge"]) != 43 { return domain.OIDCClient{}, nil, fmt.Errorf("S256 PKCE is required") }
-	scope, err := protocol.NormalizeScopes(params["scope"])
-	if err != nil { return domain.OIDCClient{}, nil, err }
-	params["scope"] = scope
+	for _, name := range []string{"client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method", "prompt", "max_age"} { params[name] = r.FormValue(name) }
+	// Until the client and redirect URI are verified, errors must never be redirected.
 	client, err := h.backend.OIDCClient(r.Context(), params["client_id"])
-	if err != nil { return domain.OIDCClient{}, nil, fmt.Errorf("unknown client") }
-	if !hasRedirect(client.RedirectURIs, params["redirect_uri"]) { return domain.OIDCClient{}, nil, fmt.Errorf("redirect_uri is not registered") }
+	if err != nil { return domain.OIDCClient{}, nil, &authError{code: "invalid_request", description: "unknown client"} }
+	if !hasRedirect(client.RedirectURIs, params["redirect_uri"]) { return domain.OIDCClient{}, nil, &authError{code: "invalid_request", description: "redirect_uri is not registered"} }
+	fail := func(code, description string) (domain.OIDCClient, map[string]string, *authError) {
+		return domain.OIDCClient{}, nil, &authError{code: code, description: description, redirectURI: params["redirect_uri"], state: params["state"]}
+	}
+	if r.FormValue("response_type") != "code" { return fail("unsupported_response_type", "response_type must be code") }
+	if params["state"] == "" { return fail("invalid_request", "state is required") }
+	if params["code_challenge_method"] != "S256" || len(params["code_challenge"]) != 43 { return fail("invalid_request", "S256 PKCE is required") }
+	scope, err := protocol.NormalizeScopes(params["scope"])
+	if err != nil { return fail("invalid_scope", err.Error()) }
+	params["scope"] = scope
 	return client, params, nil
 }
 
-func (h *handler) redirectAuthorization(w http.ResponseWriter, r *http.Request, redirectURI, state, code, failure string) {
+func (h *handler) redirectAuthorization(w http.ResponseWriter, r *http.Request, redirectURI, state, code, failure, description string) {
 	target, err := url.Parse(redirectURI)
 	if err != nil { http.Error(w, "invalid redirect", http.StatusBadRequest); return }
 	query := target.Query()
-	if code != "" { query.Set("code", code) } else { query.Set("error", failure) }
-	query.Set("state", state)
+	if code != "" { query.Set("code", code) } else {
+		query.Set("error", failure)
+		if description != "" { query.Set("error_description", description) }
+	}
+	if state != "" { query.Set("state", state) }
+	query.Set("iss", h.config.Issuer)
 	target.RawQuery = query.Encode()
 	http.Redirect(w, r, target.String(), http.StatusSeeOther)
 }
@@ -109,11 +165,11 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "authorization code or verifier is invalid"); return }
 		access, refresh, err := h.backend.IssueOIDCTokens(r.Context(), grant.User.ID, client.ID, grant.Scope)
 		if err != nil { h.internalError(w, err); return }
-		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, grant.Nonce, access, refresh)
+		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, grant.Nonce, access, refresh, grant.AuthTime)
 	case "refresh_token":
 		grant, access, refresh, err := h.backend.RotateRefreshToken(r.Context(), r.FormValue("refresh_token"), client.ID)
 		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid"); return }
-		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, "", access, refresh)
+		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, "", access, refresh, time.Time{})
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant type is not supported")
 	}
@@ -134,11 +190,14 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *handler) writeTokenSet(w http.ResponseWriter, r *http.Request, clientID string, user domain.User, scope, nonce, access, refresh string) {
+func (h *handler) writeTokenSet(w http.ResponseWriter, r *http.Request, clientID string, user domain.User, scope, nonce, access, refresh string, authTime time.Time) {
 	key, kid, err := h.backend.SigningKey(r.Context())
 	if err != nil { h.internalError(w, err); return }
 	extra, err := h.backend.ResolveClaims(r.Context(), user, clientID, scope)
 	if err != nil { h.internalError(w, err); return }
+	if extra == nil { extra = map[string]any{} }
+	extra["at_hash"] = protocol.AccessTokenHash(access)
+	if !authTime.IsZero() { extra["auth_time"] = authTime.Unix() }
 	idToken, err := protocol.SignIDToken(key, kid, h.config.Issuer, clientID, nonce, user, time.Now().UTC(), extra)
 	if err != nil { h.internalError(w, err); return }
 	response := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "scope": scope, "id_token": idToken}

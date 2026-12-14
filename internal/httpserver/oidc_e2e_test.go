@@ -16,8 +16,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"nativesso/internal/config"
+	protocol "nativesso/internal/oidc"
 	"nativesso/internal/store"
 )
 
@@ -176,6 +178,8 @@ func TestOIDCAuthorizationCodeFlowEndToEnd(t *testing.T) {
 	claims := f.verifyIDToken(tokens["id_token"].(string), f.jwksKey())
 	if claims["iss"] != f.issuer || claims["aud"] != f.clientID || claims["nonce"] != "n-1" || claims["sub"] == "" { t.Fatalf("ID token claims %v", claims)}
 	if claims["exp"].(float64) <= claims["iat"].(float64) { t.Error("exp must be after iat") }
+	if claims["at_hash"] != protocolAtHash(tokens["access_token"].(string)) { t.Errorf("at_hash %v", claims["at_hash"]) }
+	if auth, _ := claims["auth_time"].(float64); auth == 0 || time.Since(time.Unix(int64(auth), 0)) > time.Minute { t.Errorf("auth_time %v", claims["auth_time"]) }
 
 	req, _ := http.NewRequest("GET", f.issuer+"/oauth2/userinfo", nil)
 	req.Header.Set("Authorization", "Bearer "+tokens["access_token"].(string))
@@ -240,4 +244,64 @@ func TestOIDCRevocationEndpoint(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+access)
 	if resp, _ := f.do(req); resp.StatusCode != http.StatusUnauthorized { t.Errorf("revoked token accepted: %d", resp.StatusCode) }
 	if resp, _ := f.postForm("/oauth2/revoke", url.Values{"token": {access}}, false); resp.StatusCode != http.StatusUnauthorized { t.Errorf("unauthenticated revoke: %d", resp.StatusCode) }
+}
+
+func protocolAtHash(token string) string { return protocol.AccessTokenHash(token) }
+
+// authorizeRedirect issues an authorization request and returns the redirect target.
+func (f *oidcFixture) authorizeRedirect(params url.Values) (*http.Response, *url.URL) {
+	f.t.Helper()
+	req, _ := http.NewRequest("GET", f.issuer+"/oauth2/authorize?"+params.Encode(), nil)
+	resp, _ := f.do(req)
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	return resp, loc
+}
+
+func TestOIDCErrorsAfterRedirectValidationReturnToClient(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	cases := map[string]struct {
+		mutate func(url.Values)
+		code   string
+	}{
+		"missing PKCE":      {func(v url.Values) { v.Del("code_challenge") }, "invalid_request"},
+		"plain PKCE":        {func(v url.Values) { v.Set("code_challenge_method", "plain") }, "invalid_request"},
+		"implicit response": {func(v url.Values) { v.Set("response_type", "token") }, "unsupported_response_type"},
+		"no openid scope":   {func(v url.Values) { v.Set("scope", "profile") }, "invalid_scope"},
+		"unknown scope":     {func(v url.Values) { v.Set("scope", "openid admin") }, "invalid_scope"},
+		"bad prompt":        {func(v url.Values) { v.Set("prompt", "bogus") }, "invalid_request"},
+		"bad max_age":       {func(v url.Values) { v.Set("max_age", "-1") }, "invalid_request"},
+		"none with login":   {func(v url.Values) { v.Set("prompt", "none login") }, "invalid_request"},
+	}
+	for name, c := range cases {
+		params := f.authorizeParams("openid")
+		c.mutate(params)
+		resp, loc := f.authorizeRedirect(params)
+		if resp.StatusCode != http.StatusSeeOther || loc == nil || !strings.HasPrefix(loc.String(), f.redirect) { t.Errorf("%s: want redirect to client, got %d %v", name, resp.StatusCode, loc); continue }
+		if loc.Query().Get("error") != c.code || loc.Query().Get("state") != "st-1" || loc.Query().Get("iss") != f.issuer { t.Errorf("%s: redirect %v", name, loc) }
+	}
+}
+
+func TestOIDCPromptNoneAndMaxAge(t *testing.T) {
+	f := newOIDCFixture(t)
+	params := f.authorizeParams("openid")
+	params.Set("prompt", "none")
+	if _, loc := f.authorizeRedirect(params); loc.Query().Get("error") != "login_required" || !strings.HasPrefix(loc.String(), f.redirect) { t.Fatalf("anonymous prompt=none: %v", loc) }
+	f.login()
+	if _, loc := f.authorizeRedirect(params); loc.Query().Get("error") != "consent_required" { t.Fatalf("signed-in prompt=none: %v", loc) }
+
+	// prompt=login ends the session and sends the user to sign in again, without the prompt in next
+	params = f.authorizeParams("openid")
+	params.Set("prompt", "login")
+	resp, loc := f.authorizeRedirect(params)
+	if resp.StatusCode != http.StatusSeeOther || loc.Path != "/login" || strings.Contains(loc.Query().Get("next"), "prompt") { t.Fatalf("prompt=login: %d %v", resp.StatusCode, loc) }
+	// the old session is gone
+	if _, loc = f.authorizeRedirect(f.authorizeParams("openid")); loc.Path != "/login" { t.Fatalf("session survived prompt=login: %v", loc) }
+
+	// max_age=0 with a session older than a second forces re-authentication
+	f.login()
+	time.Sleep(1100 * time.Millisecond)
+	params = f.authorizeParams("openid")
+	params.Set("max_age", "0")
+	if _, loc = f.authorizeRedirect(params); loc.Path != "/login" || strings.Contains(loc.Query().Get("next"), "max_age") { t.Fatalf("max_age: %v", loc) }
 }

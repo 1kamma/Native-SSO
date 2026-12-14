@@ -99,12 +99,21 @@ func (s *Store) AuthenticateOIDCClient(ctx context.Context, id, secret string) (
 	return client, nil
 }
 
-func (s *Store) CreateAuthorizationCode(ctx context.Context, userID, clientID, redirectURI, scope, nonce, challenge string) (string, error) {
+// CreateAuthorizationCode stores a single-use code. authTime is when the user
+// authenticated and is returned as the auth_time claim.
+func (s *Store) CreateAuthorizationCode(ctx context.Context, userID, clientID, redirectURI, scope, nonce, challenge string, authTime time.Time) (string, error) {
 	code, err := randomToken(32)
 	if err != nil { return "", err }
 	digest := sha256.Sum256([]byte(code))
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_authorization_codes(code_hash,user_id,client_id,redirect_uri,scope,nonce,code_challenge,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`), digest[:], userID, clientID, redirectURI, scope, nonce, challenge, time.Now().UTC().Add(5*time.Minute))
-	return code, err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return "", err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_authorization_codes(code_hash,user_id,client_id,redirect_uri,scope,nonce,code_challenge,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`), digest[:], userID, clientID, redirectURI, scope, nonce, challenge, time.Now().UTC().Add(5*time.Minute)); err != nil { return "", err }
+	if !authTime.IsZero() {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_code_auth_time(code_hash,auth_time) VALUES($1,$2)`), digest[:], authTime.UTC()); err != nil { return "", err }
+	}
+	if err = tx.Commit(); err != nil { return "", err }
+	return code, nil
 }
 
 func (s *Store) ConsumeAuthorizationCode(ctx context.Context, code, clientID, redirectURI, verifier string) (domain.AuthorizationGrant, error) {
@@ -118,6 +127,8 @@ func (s *Store) ConsumeAuthorizationCode(ctx context.Context, code, clientID, re
 	if err != nil || grant.ClientID != clientID || grant.RedirectURI != redirectURI || !grant.ExpiresAt.After(time.Now().UTC()) || !grant.User.Active || !verifyPKCE(verifier, grant.CodeChallenge) {
 		return domain.AuthorizationGrant{}, fmt.Errorf("invalid authorization code")
 	}
+	var authTime time.Time
+	if err = tx.QueryRowContext(ctx, s.query(`SELECT auth_time FROM oidc_code_auth_time WHERE code_hash=$1`), digest[:]).Scan(&authTime); err == nil { grant.AuthTime = authTime } else if err != sql.ErrNoRows { return domain.AuthorizationGrant{}, err }
 	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM oidc_authorization_codes WHERE code_hash=$1`), digest[:])
 	if err != nil { return domain.AuthorizationGrant{}, err }
 	changed, err := result.RowsAffected()

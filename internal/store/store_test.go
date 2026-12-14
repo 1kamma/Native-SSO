@@ -238,11 +238,12 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
 	digest := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
-	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid profile offline_access", "nonce", challenge)
+	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid profile offline_access", "nonce", challenge, time.Unix(1_700_000_000, 0))
 	if err != nil { t.Fatal(err) }
 	if _, err = database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], "wrong-verifier-that-is-at-least-forty-three-characters"); err == nil { t.Fatal("accepted invalid verifier") }
 	grant, err := database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier)
 	if err != nil || grant.User.ID != admin.ID { t.Fatalf("consume code: %#v %v", grant, err) }
+	if grant.AuthTime.Unix() != 1_700_000_000 { t.Fatalf("auth_time not preserved: %v", grant.AuthTime) }
 	if _, err = database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier); err == nil { t.Fatal("authorization code was reusable") }
 	access, refresh, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope)
 	if err != nil { t.Fatal(err) }

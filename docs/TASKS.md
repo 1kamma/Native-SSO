@@ -21,9 +21,9 @@ Status is taken from the roadmap text only; verify against code before starting 
   - [ ] Applications: edit redirect URIs, rotate secret, delete
   - [ ] Groups: remove member / child; roles: delete, unassign; service accounts: disable / revoke token
 - [ ] OpenID conformance test suite. In-repo end-to-end flow tests done (`internal/httpserver/oidc_e2e_test.go`); the official OpenID Foundation suite is not yet run. Known gaps to close first:
-  - [ ] Validation errors after a valid redirect_uri should redirect with `error=` instead of returning JSON
-  - [ ] ID token lacks `auth_time`, `at_hash`; `prompt` and `max_age` are not handled
-  - [ ] `email_verified` is always false; `claims`/`request` parameters unsupported
+  - [x] Validation errors after a valid redirect_uri redirect with `error`, `state` and `iss`
+  - [x] ID token has `auth_time` (code flow) and `at_hash`; `prompt` (none/login) and `max_age` handled
+  - [ ] Still open: `email_verified` is always false; `claims`/`request` parameters unsupported; refreshed ID tokens omit `auth_time`; consent is never remembered, so `prompt=none` always ends in `consent_required`
 - [x] Upgrade/rollback tests (SQLite upgrade from every schema version, additive-only guard, dialect parity; PostgreSQL not exercised)
 - [ ] Remove the "experimental" gate on OIDC once conformance passes
 

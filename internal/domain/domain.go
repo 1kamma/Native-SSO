@@ -216,6 +216,7 @@ type AuthorizationGrant struct {
 	Scope        string
 	Nonce        string
 	CodeChallenge string
+	AuthTime     time.Time
 	ExpiresAt    time.Time
 }
 
