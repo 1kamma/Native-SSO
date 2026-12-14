@@ -325,3 +325,22 @@ func newRecorder() *httptest.ResponseRecorder       { return httptest.NewRecorde
 func newGet(path string) *http.Request              { return httptest.NewRequest("GET", path, nil) }
 
 func mustURL(raw string) *url.URL { u, _ := url.Parse(raw); return u }
+
+// Reloading the sign-in page (a second tab, the back button, a forward-auth
+// bounce) must not invalidate a form that is already open.
+func TestLoginPageReusesExistingCSRFToken(t *testing.T) {
+	handler := New(config.Config{Issuer: "https://sso.example.com"}, fakeBackend{})
+	get := func(cookie *http.Cookie) *http.Cookie {
+		request := httptest.NewRequest(http.MethodGet, "/login", nil)
+		if cookie != nil { request.AddCookie(cookie) }
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK { t.Fatalf("unexpected status %d", response.Code) }
+		if response.Header().Get("Cache-Control") != "no-store" { t.Error("sign-in page must not be cached") }
+		for _, c := range response.Result().Cookies() { if c.Name == "nativesso_login_csrf" { return c } }
+		t.Fatal("no CSRF cookie set"); return nil
+	}
+	first := get(nil)
+	if second := get(first); second.Value != first.Value { t.Fatalf("token rotated on reload: %q -> %q", first.Value, second.Value) }
+	if forged := get(&http.Cookie{Name: "nativesso_login_csrf", Value: "short"}); forged.Value == "short" { t.Fatal("malformed cookie value was reused") }
+}

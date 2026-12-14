@@ -15,9 +15,8 @@ func (h *handler) recoveryEnabled(w http.ResponseWriter, r *http.Request) bool {
 
 func (h *handler) forgotGet(w http.ResponseWriter, r *http.Request) {
 	if !h.recoveryEnabled(w, r) { return }
-	token, err := randomToken()
+	token, err := h.formCSRF(w, r, "nativesso_recovery_csrf", 20*time.Minute)
 	if err != nil { h.internalError(w, err); return }
-	h.setCookie(w, "nativesso_recovery_csrf", token, 20*time.Minute, true)
 	h.render(w, "forgot.html", page{Title: "Reset password", CSRF: token})
 }
 
@@ -37,9 +36,8 @@ func (h *handler) resetGet(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "reset.html", page{Title: "Choose a new password", Error: "This reset link is invalid or has expired."})
 		return
 	}
-	csrf, err := randomToken()
+	csrf, err := h.formCSRF(w, r, "nativesso_recovery_csrf", 20*time.Minute)
 	if err != nil { h.internalError(w, err); return }
-	h.setCookie(w, "nativesso_recovery_csrf", csrf, 20*time.Minute, true)
 	h.render(w, "reset.html", page{Title: "Choose a new password", CSRF: csrf, Token: token})
 }
 

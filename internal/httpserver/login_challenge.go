@@ -29,16 +29,16 @@ func (h *handler) loginChallengePost(w http.ResponseWriter, r *http.Request) {
 	user, again, username, err := h.backend.ContinueRADIUSChallenge(r.Context(), cookie.Value, r.FormValue("answer"))
 	if err != nil {
 		if username != "" { _ = h.backend.RecordLoginFailure(r.Context(), username, r.RemoteAddr) }
-		csrf, _ := randomToken()
-		h.setCookie(w, "nativesso_login_csrf", csrf, 20*time.Minute, true)
+		csrf, err := h.formCSRF(w, r, "nativesso_login_csrf", 20*time.Minute)
+		if err != nil { h.internalError(w, err); return }
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: csrf, Next: next, Error: "Verification failed. Sign in again."}))
 		return
 	}
 	if again != nil { h.showRADIUSChallenge(w, r, again, next); return }
 	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.config.SMTPHost != "")
 	h.finishLogin(w, r, user, next, func(message string) {
-		csrf, _ := randomToken()
-		h.setCookie(w, "nativesso_login_csrf", csrf, 20*time.Minute, true)
+		csrf, err := h.formCSRF(w, r, "nativesso_login_csrf", 20*time.Minute)
+		if err != nil { h.internalError(w, err); return }
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: csrf, Next: next, Error: message}))
 	})
 }
