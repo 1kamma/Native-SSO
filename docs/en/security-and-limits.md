@@ -23,6 +23,9 @@
 * Connector secrets (LDAP bind password, RADIUS shared secrets, webhook secrets, SCIM/social client
   secrets, OIDC/SAML private signing keys) are stored in the database **in clear text**. Protect the
   database and every backup.
+* **LDAP write-back** acts with the source's bind account. Its directory permissions set the real limit
+  of what NativeSSO can change there: delegate only password reset and the profile attributes, only on
+  the users NativeSSO manages, never on privileged directory accounts.
 * A group designated as administrators grants full control to whoever can add members to it: directory or SCIM sources that feed such a group are part of your trusted base.
 * **Behind a reverse proxy**, source-address based controls (throttling, new-location) see the proxy's address.
 * **Social/SAML account creation without a domain restriction** trusts the provider to name only people you
@@ -38,7 +41,7 @@
 | SAML provider | Encrypted assertions; IdP-initiated variants beyond the basic flow; fan-out logout to other providers |
 | SAML source | IdP-initiated login; signed requests; encrypted assertions; logout |
 | SCIM | Bulk, sort, ETags, compound filters, push (source is pull-only) |
-| LDAP | Write operations; Kerberos/GSSAPI; incremental change tracking for the LDAP *source* |
+| LDAP | Write operations on the LDAP *server*; Kerberos/GSSAPI; incremental change tracking for the LDAP *source*; writing usernames, group membership or new accounts to the source (write-back covers profile and password only) |
 | RADIUS | CHAP, MS-CHAPv2 and EAP (impossible without reversible passwords); proxy routing |
 | Outpost | Per-path policies; several hostnames per app; credential injection; single logout |
 | PKI | Native PKCS#11; ACME/SCEP/EST enrollment; name constraints; certificate templates beyond profiles |

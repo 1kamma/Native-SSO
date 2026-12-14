@@ -3,10 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/mail"
 	"strings"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/ldapsource"
 	"nativesso/internal/password"
 )
 
@@ -54,7 +57,13 @@ func (s *Store) SetUserActive(ctx context.Context, actorID, userID string, activ
 }
 
 // SetUserPassword replaces a user's password and ends their sessions and tokens.
+// A user synchronized from an LDAP source signs in against that directory, so
+// a local hash would never be checked: the password is written to the
+// directory when the source enables password write-back, and refused otherwise.
 func (s *Store) SetUserPassword(ctx context.Context, actorID, userID, newPassword, remote string) error {
+	source, err := s.ExternalLDAPSourceForUser(ctx, userID)
+	if err == nil { return s.setLDAPUserPassword(ctx, actorID, userID, source, newPassword, remote) }
+	if !errors.Is(err, sql.ErrNoRows) { return err }
 	hash, err := password.Hash(newPassword)
 	if err != nil { return err }
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -66,6 +75,58 @@ func (s *Store) SetUserPassword(ctx context.Context, actorID, userID, newPasswor
 	if err = s.revokeUserCredentials(ctx, tx, userID); err != nil { return err }
 	if err = tx.Commit(); err != nil { return err }
 	_ = s.Audit(ctx, actorID, "user.password_reset", remote, map[string]any{"user_id": userID})
+	return nil
+}
+
+func (s *Store) setLDAPUserPassword(ctx context.Context, actorID, userID string, source domain.LDAPSource, newPassword, remote string) error {
+	if source.PasswordWrite == "" { return fmt.Errorf("this user's password is managed by LDAP source %q: change it in the directory, or enable password write-back on the source", source.Name) }
+	if !source.Active { return fmt.Errorf("LDAP source %q is disabled", source.Name) }
+	if len(newPassword) < 12 { return fmt.Errorf("password must be at least 12 characters") }
+	var username string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT username FROM users WHERE id=$1`), userID).Scan(&username); err != nil { return fmt.Errorf("user not found") }
+	if err := ldapsource.SetPassword(source, username, newPassword); err != nil { return fmt.Errorf("LDAP source %q did not accept the password: %w", source.Name, err) }
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	if err = s.revokeUserCredentials(ctx, tx, userID); err != nil { return err }
+	if err = tx.Commit(); err != nil { return err }
+	_ = s.Audit(ctx, actorID, "user.password_reset", remote, map[string]any{"user_id": userID, "ldap_source_id": source.ID})
+	return nil
+}
+
+// UpdateUserProfile changes a user's email and display name. For a user
+// synchronized from an LDAP source the change is first written to the
+// directory, which requires profile write-back on the source; without it the
+// next synchronization would silently undo the edit, so it is refused. Users
+// provisioned by a SCIM source are refused for the same reason.
+func (s *Store) UpdateUserProfile(ctx context.Context, actorID, userID, email, displayName, remote string) error {
+	email, displayName = strings.TrimSpace(email), strings.TrimSpace(displayName)
+	if displayName == "" { return fmt.Errorf("display name is required") }
+	if email != "" { if address, err := mail.ParseAddress(email); err != nil || address.Address != email { return fmt.Errorf("email address is not valid") } }
+	var username, oldEmail, oldDisplay string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT username,email,display_name FROM users WHERE id=$1`), userID).Scan(&username, &oldEmail, &oldDisplay); err != nil { return fmt.Errorf("user not found") }
+	if email == oldEmail && displayName == oldDisplay { return nil }
+	var scimLinks int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM external_scim_users WHERE user_id=$1`), userID).Scan(&scimLinks); err != nil { return err }
+	if scimLinks > 0 { return fmt.Errorf("this user is provisioned by a SCIM source: change the profile there") }
+	payload := map[string]any{"user_id": userID}
+	source, err := s.ExternalLDAPSourceForUser(ctx, userID)
+	switch {
+	case err == nil:
+		if !source.WriteProfile { return fmt.Errorf("this user is managed by LDAP source %q: change the profile in the directory, or enable profile write-back on the source", source.Name) }
+		if !source.Active { return fmt.Errorf("LDAP source %q is disabled", source.Name) }
+		var change ldapsource.ProfileChange
+		if email != oldEmail { change.Email = &email }
+		if displayName != oldDisplay { change.DisplayName = &displayName }
+		if err = ldapsource.UpdateProfile(source, username, change); err != nil { return fmt.Errorf("LDAP source %q did not accept the change: %w", source.Name, err) }
+		payload["ldap_source_id"] = source.ID
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, s.query(`UPDATE users SET email=$1,display_name=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$3`), email, displayName, userID); err != nil { return err }
+	if email != oldEmail { payload["email"] = email }
+	if displayName != oldDisplay { payload["display_name"] = displayName }
+	_ = s.Audit(ctx, actorID, "user.profile_updated", remote, payload)
 	return nil
 }
 

@@ -12,14 +12,14 @@ import (
 )
 
 func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.active,s.last_status,s.last_user_count,s.last_group_count,s.last_checked_at,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id ORDER BY lower(s.name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.active,s.last_status,s.last_user_count,s.last_group_count,s.last_checked_at,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at,COALESCE(wb.profile,false),COALESCE(wb.password_mode,'') FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id LEFT JOIN ldap_source_writeback wb ON wb.source_id=s.id ORDER BY lower(s.name)`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var sources []domain.LDAPSource
 	for rows.Next() {
 		var source domain.LDAPSource
 		var checked, nextSync, lastSync sql.NullTime
-		if err = rows.Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &checked, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync); err != nil { return nil, err }
+		if err = rows.Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &checked, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync, &source.WriteProfile, &source.PasswordWrite); err != nil { return nil, err }
 		if checked.Valid { value := checked.Time; source.LastCheckedAt = &value }
 		if nextSync.Valid { value := nextSync.Time; source.NextSyncAt = &value }
 		if lastSync.Valid { value := lastSync.Time; source.LastSyncAt = &value }
@@ -146,8 +146,8 @@ func linkedIDs(ctx context.Context, tx *sql.Tx, statement, sourceID string) (map
 func (s *Store) LDAPSource(ctx context.Context, id string) (domain.LDAPSource, error) {
 	var source domain.LDAPSource
 	var nextSync, lastSync sql.NullTime
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id WHERE s.id=$1`), id).
-		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at,COALESCE(wb.profile,false),COALESCE(wb.password_mode,'') FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id LEFT JOIN ldap_source_writeback wb ON wb.source_id=s.id WHERE s.id=$1`), id).
+		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync, &source.WriteProfile, &source.PasswordWrite)
 	if nextSync.Valid { value := nextSync.Time; source.NextSyncAt = &value }
 	if lastSync.Valid { value := lastSync.Time; source.LastSyncAt = &value }
 	return source, err
@@ -155,8 +155,8 @@ func (s *Store) LDAPSource(ctx context.Context, id string) (domain.LDAPSource, e
 
 func (s *Store) ExternalLDAPSourceForUser(ctx context.Context, userID string) (domain.LDAPSource, error) {
 	var source domain.LDAPSource
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at FROM ldap_sources s JOIN external_ldap_users e ON e.source_id=s.id WHERE e.user_id=$1`), userID).
-		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at,COALESCE(wb.profile,false),COALESCE(wb.password_mode,'') FROM ldap_sources s JOIN external_ldap_users e ON e.source_id=s.id LEFT JOIN ldap_source_writeback wb ON wb.source_id=s.id WHERE e.user_id=$1`), userID).
+		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt, &source.WriteProfile, &source.PasswordWrite)
 	return source, err
 }
 
@@ -169,8 +169,9 @@ func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source dom
 	var next any
 	if source.SyncIntervalMinutes > 0 { value := time.Now().UTC(); next = value; source.NextSyncAt = &value }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_schedules(source_id,interval_minutes,next_sync_at) VALUES($1,$2,$3)`), id, source.SyncIntervalMinutes, next); err != nil { return domain.LDAPSource{}, err }
+	if err = s.saveLDAPWriteback(ctx, tx, source); err != nil { return domain.LDAPSource{}, err }
 	if err = tx.Commit(); err != nil { return domain.LDAPSource{}, err }
-	_ = s.Audit(ctx, actorID, "ldap_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "url": source.URL})
+	_ = s.Audit(ctx, actorID, "ldap_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite})
 	return source, nil
 }
 
@@ -183,8 +184,15 @@ func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source dom
 	var next any
 	if source.SyncIntervalMinutes > 0 { next = time.Now().UTC() }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_schedules(source_id,interval_minutes,next_sync_at,lease_owner,lease_until,updated_at) VALUES($1,$2,$3,'',NULL,CURRENT_TIMESTAMP) ON CONFLICT(source_id) DO UPDATE SET interval_minutes=$2,next_sync_at=$3,lease_owner='',lease_until=NULL,updated_at=CURRENT_TIMESTAMP`), source.ID, source.SyncIntervalMinutes, next); err != nil { return err }
+	if err = s.saveLDAPWriteback(ctx, tx, source); err != nil { return err }
 	if err = tx.Commit(); err != nil { return err }
-	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL})
+	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite})
+}
+
+// saveLDAPWriteback stores which changes are written back to the source's directory.
+func (s *Store) saveLDAPWriteback(ctx context.Context, tx *sql.Tx, source domain.LDAPSource) error {
+	_, err := tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_writeback(source_id,profile,password_mode) VALUES($1,$2,$3) ON CONFLICT(source_id) DO UPDATE SET profile=$2,password_mode=$3`), source.ID, source.WriteProfile, source.PasswordWrite)
+	return err
 }
 
 func (s *Store) RecordLDAPSourceInspection(ctx context.Context, actorID, sourceID string, users, groups int, status, remote string) error {

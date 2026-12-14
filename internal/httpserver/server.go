@@ -160,6 +160,7 @@ type Backend interface {
 	ResetPasswordWithToken(context.Context, string, string, string) error
 	SetUserActive(context.Context, string, string, bool, string) error
 	SetUserPassword(context.Context, string, string, string, string) error
+	UpdateUserProfile(context.Context, string, string, string, string, string) error
 	CreateUser(context.Context, string, string, string, string, string, string) error
 	ListGroups(context.Context) ([]domain.Group, error)
 	CreateGroup(context.Context, string, string, string, string) error
@@ -418,6 +419,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/users/admin", h.setUserAdmin)
 	h.mux.HandleFunc("POST /admin/groups/admin", h.setGroupAdmin)
 	h.mux.HandleFunc("POST /admin/users/password", h.resetUserPassword)
+	h.mux.HandleFunc("POST /admin/users/profile", h.updateUserProfile)
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
 	h.mux.HandleFunc("POST /admin/groups", h.createGroup)
 	h.mux.HandleFunc("POST /admin/groups/members", h.addGroupMember)
@@ -667,8 +669,30 @@ func (h *handler) setUserStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 	h.userAction(w, r, func(session domain.Session) error {
+		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil { return err }
 		return h.backend.SetUserPassword(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("password"), r.RemoteAddr)
 	})
+}
+
+func (h *handler) updateUserProfile(w http.ResponseWriter, r *http.Request) {
+	h.userAction(w, r, func(session domain.Session) error {
+		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil { return err }
+		return h.backend.UpdateUserProfile(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("email"), r.FormValue("display_name"), r.RemoteAddr)
+	})
+}
+
+// guardAdminTarget refuses a change to an administrator's password or profile
+// by someone who is not an administrator. Holding users.write alone must never
+// be a path to taking over an administrator account (a new password, or a new
+// email followed by password recovery), and with LDAP write-back such a change
+// also reaches the directory.
+func (h *handler) guardAdminTarget(r *http.Request, session domain.Session, userID string) error {
+	target, err := h.backend.IsEffectiveAdmin(r.Context(), userID)
+	if err != nil || !target { return err }
+	actor, err := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
+	if err != nil { return err }
+	if !actor { return fmt.Errorf("only administrators can change an administrator's password or profile") }
+	return nil
 }
 
 // ready reports whether this instance can serve traffic: the database must

@@ -180,6 +180,7 @@ func (fakeBackend) PasswordResetTokenValid(context.Context, string) bool { retur
 func (fakeBackend) ResetPasswordWithToken(context.Context, string, string, string) error { return nil }
 func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) SetUserPassword(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) UpdateUserProfile(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) RevokeOIDCToken(context.Context, string, string, string) error { return nil }
 func (fakeBackend) RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error) { return domain.RefreshGrant{}, "", "", context.Canceled }
 func (fakeBackend) UserByAccessToken(context.Context, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }

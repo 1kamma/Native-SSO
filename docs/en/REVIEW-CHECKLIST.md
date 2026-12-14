@@ -113,6 +113,10 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | **[INTEROP]** SAML source with your real IdP | Works; tampered/replayed/other-key responses refused | |
 | ☐ | **[INTEROP]** SCIM source from your real SCIM server | Users/groups appear; clashes skipped; removed users disabled | |
 | ☐ | LDAP source | Sync preview correct; sync; bind with directory password; disabled when removed | |
+| ☐ | LDAP write-back off (default) | Reset the password / edit the profile of a synchronized user | Refused with "managed by LDAP source"; directory unchanged | |
+| ☐ | **[INTEROP]** LDAP write-back on, with your real directory | Reset a synchronized user's password; edit email and display name; synchronize | User signs in with the new password, old one refused; directory shows the edit; sync keeps it | |
+| ☐ | LDAP write-back bind account rights | Try to reset the password of a privileged directory account through NativeSSO | The directory refuses (the bind account has no rights there) | |
+| ☐ | Administrator target | As a `users.write` holder who is not an administrator, reset an administrator's password or change their email | Refused ("only administrators") | |
 | ☐ | **[INTEROP]** External RADIUS source with a token server | Challenge page appears; correct answer signs in; wrong answer fails | |
 | ☐ | Linking/unlinking in Account security | A created account cannot unlink its only provider | |
 

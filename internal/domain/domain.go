@@ -131,7 +131,22 @@ type LDAPSource struct {
 	NextSyncAt      *time.Time
 	LastSyncAt      *time.Time
 	CreatedAt       time.Time
+	// WriteProfile pushes administrator edits of a synchronized user's email and
+	// display name to the directory, using the bind account.
+	WriteProfile bool
+	// PasswordWrite selects how password resets are written to the directory:
+	// "" (disabled), LDAPPasswordModify or LDAPPasswordAD.
+	PasswordWrite string
 }
+
+const (
+	// LDAPPasswordModify uses the RFC 3062 Password Modify extended operation
+	// (OpenLDAP, 389 Directory Server, FreeIPA and most other directories).
+	LDAPPasswordModify = "passwordmodify"
+	// LDAPPasswordAD replaces the Active Directory unicodePwd attribute. Active
+	// Directory only accepts it over an encrypted connection.
+	LDAPPasswordAD = "ad"
+)
 
 type ExternalLDAPUser struct {
 	DN          string

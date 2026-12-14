@@ -7,9 +7,15 @@ Settings that need a restart (LDAP/RADIUS listeners) say so on the page.
 ## 1. Identity
 
 ### Users (`/admin`) — `users.read`, `users.write`
-Create users, **disable/enable** them and **reset passwords**. Disabling or resetting a password
-ends all of the user's sessions and OIDC tokens immediately. You cannot disable yourself or the
-last active administrator.
+Create users, **disable/enable** them, **edit their profile** (display name, email) and **reset passwords**.
+Disabling or resetting a password ends all of the user's sessions and OIDC tokens immediately. You cannot
+disable yourself or the last active administrator. Only an administrator can reset the password or edit the
+profile of another administrator: with `users.write` alone that would be a path to taking over the account.
+
+Users synchronized from an **LDAP source** sign in against the directory. Their password reset and profile
+edit are written to the directory when the source enables [write-back](#ldap-write-back), and refused
+otherwise, because a local change would be ignored at sign-in or undone by the next synchronization.
+Users provisioned by a SCIM source are edited at the source.
 
 **Administrators.** *Make administrator* / *Remove administrator* (on the users page, visible only to
 administrators) grants or removes the administrator flag, which carries every permission. Holding
@@ -110,10 +116,27 @@ and EAP are not supported. Run with `nativesso radius`.
 
 | Source | Page | Notes |
 | --- | --- | --- |
-| LDAP / RADIUS | `/admin/sources` | LDAP: TLS verification, preview, scheduled sync, bind authentication. RADIUS: PAP, JIT users, **Access-Challenge** answered on the sign-in page |
+| LDAP / RADIUS | `/admin/sources` | LDAP: TLS verification, preview, scheduled sync, bind authentication, optional profile and password [write-back](#ldap-write-back). RADIUS: PAP, JIT users, **Access-Challenge** answered on the sign-in page |
 | Social OIDC | `/admin/social` (`social.manage`) | Any OIDC provider with discovery; PKCE; RS256/ES256 ID tokens; optional account creation (domain restriction needs a verified email) |
 | SAML | `/admin/saml/sources` (`social.manage`) | SP-initiated; strict response validation; optional account creation |
 | SCIM | `/admin/scim` (`scim.manage`) | Pulls users/groups; collisions are skipped, never taken over; removed users are disabled |
+
+### LDAP write-back
+Off by default, and set per LDAP source on its edit page:
+
+* **Profile write-back.** An administrator's edit of a synchronized user's email or display name is
+  written to the source's email and display-name attributes (an empty email removes the attribute),
+  and only then saved locally. If the directory refuses, nothing changes.
+* **Password write-back.** A password reset (from the users page or `nativesso admin reset-password`)
+  is written to the directory with either the **Password Modify** extended operation (RFC 3062: OpenLDAP,
+  389 Directory Server, FreeIPA) or the **Active Directory** `unicodePwd` attribute, which needs LDAPS or
+  StartTLS. The directory's own password policy still applies, and its refusal is shown. The user's
+  NativeSSO sessions and tokens end.
+
+Write-back uses the source's bind account, so that account needs write access. **Give it the narrowest rights
+the directory allows:** reset-password and the two profile attributes, on the users NativeSSO manages only,
+never on privileged accounts such as Domain Admins. Usernames, group memberships and new accounts are not written.
+Every change is audited with the source's ID.
 
 **Linking rule (social and SAML):** an external identity is never attached to an existing local
 account by name or email. Users link explicitly from *Account security*; accounts created by a

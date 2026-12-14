@@ -459,3 +459,8 @@ CREATE TABLE IF NOT EXISTS admin_groups (
     group_id TEXT PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE, granted_by TEXT NOT NULL DEFAULT '', granted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO nativesso_schema(version) VALUES (38) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_writeback (
+    source_id TEXT PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    profile INTEGER NOT NULL DEFAULT 0, password_mode TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO nativesso_schema(version) VALUES (39) ON CONFLICT (version) DO NOTHING;

@@ -161,6 +161,7 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 		UsernameAttr: valueOr(r.FormValue("username_attr"), "uid"), EmailAttr: valueOr(r.FormValue("email_attr"), "mail"), DisplayNameAttr: valueOr(r.FormValue("display_name_attr"), "cn"),
 		GroupNameAttr: valueOr(r.FormValue("group_name_attr"), "cn"), GroupMemberAttr: valueOr(r.FormValue("group_member_attr"), "member"),
 		BindDN: strings.TrimSpace(r.FormValue("bind_dn")), BindPassword: r.FormValue("bind_password"), CAPEM: strings.TrimSpace(r.FormValue("ca_pem")), SyncIntervalMinutes: interval,
+		WriteProfile: r.FormValue("write_profile") == "true", PasswordWrite: strings.TrimSpace(r.FormValue("password_write")),
 	}, nil
 }
 

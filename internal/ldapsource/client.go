@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	ldap "github.com/go-ldap/ldap/v3"
 	"nativesso/internal/domain"
@@ -32,6 +33,14 @@ func Validate(source domain.LDAPSource) error {
 		if strings.TrimSpace(value) == "" { return fmt.Errorf("%s is required", label) }
 	}
 	if (source.BindDN == "") != (source.BindPassword == "") { return fmt.Errorf("bind DN and password must be configured together, or both left empty for anonymous search") }
+	switch source.PasswordWrite {
+	case "", domain.LDAPPasswordModify:
+	case domain.LDAPPasswordAD:
+		if parsed.Scheme != "ldaps" && !source.StartTLS { return fmt.Errorf("Active Directory password write-back requires LDAPS or StartTLS") }
+	default:
+		return fmt.Errorf("unknown password write-back mode %q", source.PasswordWrite)
+	}
+	if (source.WriteProfile || source.PasswordWrite != "") && source.BindDN == "" { return fmt.Errorf("write-back requires a bind DN with write access to the directory") }
 	return nil
 }
 
@@ -72,12 +81,84 @@ func Authenticate(source domain.LDAPSource, username, password string) error {
 	connection, err := connect(source)
 	if err != nil { return err }
 	defer connection.Close()
+	dn, err := userDN(connection, source, username)
+	if err != nil { return err }
+	if err = connection.Bind(dn, password); err != nil { return fmt.Errorf("LDAP user bind failed: %w", err) }
+	return nil
+}
+
+// userDN finds the one entry for username under the source's user base and filter.
+func userDN(connection *ldap.Conn, source domain.LDAPSource, username string) (string, error) {
 	filter := fmt.Sprintf("(&%s(%s=%s))", source.UserFilter, source.UsernameAttr, ldap.EscapeFilter(username))
 	request := ldap.NewSearchRequest(source.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false, filter, []string{source.UsernameAttr}, nil)
 	result, err := connection.Search(request)
-	if err != nil { return fmt.Errorf("LDAP user lookup failed: %w", err) }
-	if len(result.Entries) != 1 { return fmt.Errorf("LDAP user lookup did not return exactly one entry") }
-	if err = connection.Bind(result.Entries[0].DN, password); err != nil { return fmt.Errorf("LDAP user bind failed: %w", err) }
+	if err != nil { return "", fmt.Errorf("LDAP user lookup failed: %w", err) }
+	if len(result.Entries) != 1 { return "", fmt.Errorf("LDAP user lookup did not return exactly one entry") }
+	return result.Entries[0].DN, nil
+}
+
+// SetPassword writes a new password for username to the directory with the
+// source's bind account, using the source's password write-back mode. The
+// directory applies its own password policy and may refuse the value.
+func SetPassword(source domain.LDAPSource, username, newPassword string) error {
+	if source.PasswordWrite == "" { return fmt.Errorf("password write-back is disabled for this source") }
+	if newPassword == "" { return fmt.Errorf("empty LDAP passwords are not accepted") }
+	if err := Validate(source); err != nil { return err }
+	connection, err := connect(source)
+	if err != nil { return err }
+	defer connection.Close()
+	dn, err := userDN(connection, source, username)
+	if err != nil { return err }
+	switch source.PasswordWrite {
+	case domain.LDAPPasswordModify:
+		if _, err = connection.PasswordModify(ldap.NewPasswordModifyRequest(dn, "", newPassword)); err != nil { return fmt.Errorf("LDAP password modify failed: %w", err) }
+	case domain.LDAPPasswordAD:
+		request := ldap.NewModifyRequest(dn, nil)
+		request.Replace("unicodePwd", []string{adPassword(newPassword)})
+		if err = connection.Modify(request); err != nil { return fmt.Errorf("Active Directory password change failed: %w", err) }
+	}
+	return nil
+}
+
+// adPassword encodes a password the way Active Directory expects unicodePwd:
+// the value in double quotes, as UTF-16 little-endian.
+func adPassword(value string) string {
+	units := utf16.Encode([]rune(`"` + value + `"`))
+	encoded := make([]byte, 2*len(units))
+	for i, unit := range units { encoded[2*i], encoded[2*i+1] = byte(unit), byte(unit>>8) }
+	return string(encoded)
+}
+
+// ProfileChange lists the profile fields to write; nil fields are left alone.
+type ProfileChange struct {
+	Email       *string
+	DisplayName *string
+}
+
+// UpdateProfile writes a user's changed email and display name to the
+// directory with the source's bind account. An empty email removes the
+// attribute. Fields whose attribute the source does not map are refused.
+func UpdateProfile(source domain.LDAPSource, username string, change ProfileChange) error {
+	if !source.WriteProfile { return fmt.Errorf("profile write-back is disabled for this source") }
+	if err := Validate(source); err != nil { return err }
+	request := ldap.NewModifyRequest("", nil)
+	if change.Email != nil {
+		attribute := strings.TrimSpace(source.EmailAttr)
+		if attribute == "" { return fmt.Errorf("this source has no email attribute to write") }
+		if *change.Email == "" { request.Replace(attribute, []string{}) } else { request.Replace(attribute, []string{*change.Email}) }
+	}
+	if change.DisplayName != nil {
+		attribute := strings.TrimSpace(source.DisplayNameAttr)
+		if attribute == "" { return fmt.Errorf("this source has no display-name attribute to write") }
+		if *change.DisplayName == "" { return fmt.Errorf("display name is required") }
+		request.Replace(attribute, []string{*change.DisplayName})
+	}
+	if len(request.Changes) == 0 { return nil }
+	connection, err := connect(source)
+	if err != nil { return err }
+	defer connection.Close()
+	if request.DN, err = userDN(connection, source, username); err != nil { return err }
+	if err = connection.Modify(request); err != nil { return fmt.Errorf("LDAP modify failed: %w", err) }
 	return nil
 }
 
