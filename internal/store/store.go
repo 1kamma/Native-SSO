@@ -30,7 +30,12 @@ type Store struct {
 	dialect   string
 	dummyHash string
 	encryptionKey []byte
+	publicBaseURL string
 }
+
+// SetPublicBaseURL sets the externally reachable URL of this server; it is
+// embedded in issued certificates (CRL, OCSP and issuer locations).
+func (s *Store) SetPublicBaseURL(u string) { s.publicBaseURL = strings.TrimRight(u, "/") }
 
 func (s *Store) SetEncryptionKey(key []byte) { s.encryptionKey = append([]byte(nil), key...) }
 

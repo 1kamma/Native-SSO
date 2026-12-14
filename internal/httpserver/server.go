@@ -45,6 +45,27 @@ type Backend interface {
 	LoginBlocked(context.Context, string, string) (time.Duration, error)
 	RecordLoginFailure(context.Context, string, string) error
 	RecordLoginSuccess(context.Context, string, string, string, string, bool) error
+	CreateCA(context.Context, string, store.CAParams, string) (string, error)
+	ListCAs(context.Context) ([]domain.PKICA, error)
+	SetCAStatus(context.Context, string, string, string, string) error
+	CACertPEM(context.Context, string) (string, error)
+	CAChainPEM(context.Context, string) (string, error)
+	TrustBundlePEM(context.Context) (string, error)
+	CreateOIDDef(context.Context, string, domain.PKIOIDDef, string) error
+	ListOIDDefs(context.Context) ([]domain.PKIOIDDef, error)
+	DeleteOIDDef(context.Context, string, string, string) error
+	CreateProfile(context.Context, string, domain.PKIProfile, string) error
+	ListProfiles(context.Context) ([]domain.PKIProfile, error)
+	SubmitCertRequest(context.Context, string, string, string, string, int, string, string) (string, error)
+	ApproveCertRequest(context.Context, string, string, string) (string, error)
+	RejectCertRequest(context.Context, string, string, string, string) error
+	ListCertRequests(context.Context, string) ([]domain.PKIRequest, error)
+	ListCertificates(context.Context, string) ([]domain.PKICertificate, error)
+	Certificate(context.Context, string) (domain.PKICertificate, error)
+	CertificateOwner(context.Context, string) (string, error)
+	RevokeCertificate(context.Context, string, string, string, string) error
+	GenerateCRL(context.Context, string) ([]byte, error)
+	OCSP(context.Context, string, []byte) ([]byte, error)
 	BrandForHost(context.Context, string) (domain.Brand, error)
 	ListBrands(context.Context) ([]domain.Brand, error)
 	SaveBrand(context.Context, string, domain.Brand, string) error
@@ -245,6 +266,15 @@ type page struct {
 	Redirect string
 	Brand domain.Brand
 	Brands []domain.Brand
+	PKICAs []domain.PKICA
+	PKIProfiles []domain.PKIProfile
+	PKIOIDs []domain.PKIOIDDef
+	PKIRequests []domain.PKIRequest
+	PKICerts []domain.PKICertificate
+	PKIInspect []pkiCertInfo
+	PKIKeyUsages, PKIExtKeyUsages, PKIValueTypes, PKIReasons []string
+	CanManagePKI, CanApprovePKI, CanRequestPKI bool
+	PKINote string
 	SCIMBase string
 	SCIMEnabled bool
 	Tasks []domain.ScheduledTask
@@ -392,6 +422,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/applications/claims", h.setClaimMapping)
 	h.mux.HandleFunc("POST /admin/applications/manage", h.manageApplication)
 	h.registerOutpost()
+	h.registerPKI()
 	h.mux.HandleFunc("GET /static/brand.css", h.brandCSS)
 	h.mux.HandleFunc("GET /admin/branding", h.brandingAdmin)
 	h.mux.HandleFunc("POST /admin/branding", h.brandingSave)
@@ -616,7 +647,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
 		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
-		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"proxy.manage", "/admin/proxy"}, {"branding.manage", "/admin/branding"}, {"notifications.manage", "/admin/notifications"},
+		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"proxy.manage", "/admin/proxy"}, {"branding.manage", "/admin/branding"}, {"pki.read", "/admin/pki"}, {"pki.request", "/admin/pki/requests"}, {"pki.approve", "/admin/pki/requests"}, {"notifications.manage", "/admin/notifications"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
 	}

@@ -85,7 +85,7 @@
 - Upgrade, rollback and behavioral parity tests against every database
 - Import/export tooling to move an installation between database engines
 
-## Milestone 6 — PKI and trust management
+## Milestone 6 — PKI and trust management (core implemented; PKCS#11, external signers, ACME/SCEP/EST remain)
 
 - Root, intermediate and issuing CA hierarchy with explicit chains of trust
 - Certificate profiles for server, client, S/MIME, code-signing and custom uses

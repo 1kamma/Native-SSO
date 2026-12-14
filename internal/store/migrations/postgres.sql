@@ -386,3 +386,36 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 CREATE INDEX IF NOT EXISTS login_attempts_user_idx ON login_attempts(username,occurred_at);
 CREATE INDEX IF NOT EXISTS login_attempts_ip_idx ON login_attempts(ip,occurred_at);
 INSERT INTO nativesso_schema(version) VALUES (29) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS pki_cas (
+    id text PRIMARY KEY, name text NOT NULL UNIQUE, parent_id text NOT NULL DEFAULT '', subject text NOT NULL,
+    cert_pem text NOT NULL, key_backend text NOT NULL CHECK (key_backend IN ('software','file')), key_data text NOT NULL,
+    crl_number integer NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','retired')),
+    not_after timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS pki_oid_defs (
+    id text PRIMARY KEY, oid text NOT NULL UNIQUE, name text NOT NULL UNIQUE, description text NOT NULL DEFAULT '',
+    value_type text NOT NULL, default_value text NOT NULL DEFAULT '', critical boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS pki_profiles (
+    id text PRIMARY KEY, name text NOT NULL UNIQUE, definition text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS pki_profile_extensions (
+    profile_id text NOT NULL REFERENCES pki_profiles(id) ON DELETE CASCADE, oid_def_id text NOT NULL REFERENCES pki_oid_defs(id) ON DELETE RESTRICT,
+    value text NOT NULL DEFAULT '', critical boolean NOT NULL DEFAULT false, PRIMARY KEY (profile_id, oid_def_id)
+);
+CREATE TABLE IF NOT EXISTS pki_requests (
+    id text PRIMARY KEY, ca_id text NOT NULL REFERENCES pki_cas(id), profile_id text NOT NULL REFERENCES pki_profiles(id),
+    requester_id text NOT NULL REFERENCES users(id), csr_pem text NOT NULL, subject text NOT NULL,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','issued','rejected')), requested_days integer NOT NULL DEFAULT 0,
+    decided_by text NOT NULL DEFAULT '', decided_at timestamptz, reason text NOT NULL DEFAULT '', certificate_id text NOT NULL DEFAULT '',
+    renews_id text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS pki_certificates (
+    id text PRIMARY KEY, ca_id text NOT NULL REFERENCES pki_cas(id), serial text NOT NULL, subject text NOT NULL, sans text NOT NULL DEFAULT '',
+    profile_name text NOT NULL, not_before timestamptz NOT NULL, not_after timestamptz NOT NULL, cert_pem text NOT NULL,
+    status text NOT NULL DEFAULT 'valid' CHECK (status IN ('valid','revoked')), revoked_at timestamptz, revocation_reason integer NOT NULL DEFAULT 0,
+    requester_id text NOT NULL DEFAULT '', approver_id text NOT NULL DEFAULT '', request_id text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (ca_id, serial)
+);
+CREATE INDEX IF NOT EXISTS pki_certificates_status_idx ON pki_certificates(ca_id,status);
+INSERT INTO nativesso_schema(version) VALUES (30) ON CONFLICT (version) DO NOTHING;

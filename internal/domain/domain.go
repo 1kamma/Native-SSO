@@ -399,3 +399,48 @@ func (b Brand) Initial() string {
 	for _, r := range b.Name { return strings.ToUpper(string(r)) }
 	return "N"
 }
+
+// PKICA is a certificate authority in the hierarchy.
+type PKICA struct {
+	ID, Name, ParentID, ParentName, Subject, Backend, Status, CertPEM string
+	NotAfter                                                        time.Time
+}
+
+// PKIProfile constrains what a CA issues. Extensions reference registry entries.
+type PKIProfile struct {
+	ID, Name        string
+	KeyUsage        []string
+	ExtKeyUsage     []string
+	MaxValidityDays int
+	DefaultDays     int
+	AllowedSANTypes []string
+	RequireSAN      bool
+	RequireCN       bool
+	AllowedKeyAlgos []string
+	MinRSABits      int
+	Extensions      []PKIProfileExtension
+}
+
+type PKIProfileExtension struct {
+	OIDDefID, Name, OID, Value string
+	Critical                   bool
+}
+
+// PKIOIDDef is a named OID in the registry, usable as a custom certificate extension.
+type PKIOIDDef struct {
+	ID, OID, Name, Description, ValueType, DefaultValue string
+	Critical                                            bool
+}
+
+type PKIRequest struct {
+	ID, CAID, CAName, ProfileID, ProfileName, RequesterID, RequesterName, Subject, Status, Reason, DecidedBy, CertificateID, CSRPEM string
+	RequestedDays                                                                                                                  int
+	CreatedAt                                                                                                                      time.Time
+}
+
+type PKICertificate struct {
+	ID, CAID, CAName, Serial, Subject, SANs, ProfileName, Status, CertPEM string
+	NotBefore, NotAfter, CreatedAt                                        time.Time
+	RevokedAt                                                             *time.Time
+	RevocationReason                                                      int
+}

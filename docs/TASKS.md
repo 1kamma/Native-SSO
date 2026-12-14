@@ -70,13 +70,13 @@ Status is taken from the roadmap text only; verify against code before starting 
 
 ## Milestone 6 — PKI and trust management (not started)
 
-- [ ] CA hierarchy (root/intermediate/issuing)
-- [ ] Certificate profiles and subject/SAN/EKU/validity policy
-- [ ] OID registry and extension templates, plus UI
-- [ ] Request approval, issuance, renewal, revocation, CRL, OCSP
-- [ ] Trust-bundle publication and chain inspection
-- [ ] Key backends: file, encrypted software, PKCS#11, external signer
-- [ ] Audit history and PKI role separation
+- [x] CA hierarchy (root/intermediate/issuing)
+- [x] Certificate profiles and subject/SAN/EKU/validity policy
+- [x] OID registry and extension templates, plus UI
+- [x] Request approval, issuance, renewal (as a new request), revocation, CRL, OCSP
+- [x] Trust-bundle publication and chain inspection
+- [x] Key backends: file, encrypted software. Open: PKCS#11, external signer
+- [x] Audit history and PKI role separation
 
 ## Suggested order
 

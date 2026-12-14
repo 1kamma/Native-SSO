@@ -596,3 +596,39 @@ rejects a wrong key, an altered manifest or binary, and a foreign platform.
 `apply` refuses downgrades without `--allow-downgrade`, installs by atomic rename
 and keeps the old binary as `<target>.previous`. It does not restart services.
 Obtain the public key through a channel independent of the bundle.
+
+## Private PKI
+
+A built-in certificate authority at `/admin/pki`, with the work split across four
+permissions so no single role can both request and approve:
+
+| Permission | Allows |
+| --- | --- |
+| `pki.admin` | create CAs, profiles and OIDs; retire CAs; revoke certificates |
+| `pki.request` | submit CSRs and see/download one's own certificates |
+| `pki.approve` | see all requests, approve (issues) or reject. Never one's own request |
+| `pki.read` | read-only view of everything |
+
+* **Hierarchy.** Create a self-signed root, then subordinate CAs below it (path
+  length enforced, a child never outlives its parent, retired CAs stop issuing).
+  Key storage is *software* (AES-GCM under `NATIVESSO_ENCRYPTION_KEY`, bound to the
+  CA's ID) or *file* (a 0600 key file you can keep on removable media for an
+  offline root). PKCS#11 modules and external signers are not supported yet.
+* **Profiles** fix key usage, extended key usage (named or any dotted OID), maximum
+  and default validity, allowed SAN types, required SAN/CN, allowed key algorithms
+  and minimum RSA size. Only the SANs, subject and public key of a CSR are used;
+  anything else in it (such as a request to be a CA) is ignored, and every
+  constraint is checked again at approval.
+* **OID registry and extensions.** Define names for OIDs in your private enterprise
+  arc, pick an ASN.1 value type (UTF8String, PrintableString, IA5String, INTEGER,
+  BOOLEAN, OCTET STRING, OID), set a default and critical flag, and attach them to
+  profiles; issued certificates carry them.
+* **Revocation.** Certificates embed CRL, OCSP and CA-issuer URLs. `/pki/crl/<id>.crl`
+  is generated on demand with an increasing CRL number; `/pki/ocsp/<id>` answers
+  POST and GET requests (unknown serials get "unknown", never "good").
+  `/pki/bundle.pem` is the trust bundle of active roots and `/pki/chain/<id>.pem`
+  a CA's chain.
+* **Inspect** any pasted chain and see whether it leads to your trust bundle.
+* Every step is audited (`pki.*` events). Renewal is a new request (pre-fill the old
+  certificate's ID); expiry monitoring and automated enrollment protocols
+  (ACME, SCEP, EST) are not implemented.

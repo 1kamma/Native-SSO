@@ -65,6 +65,27 @@ func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, st
 func (fakeBackend) LoginBlocked(context.Context, string, string) (time.Duration, error) { return 0, nil }
 func (fakeBackend) RecordLoginFailure(context.Context, string, string) error { return nil }
 func (fakeBackend) RecordLoginSuccess(context.Context, string, string, string, string, bool) error { return nil }
+func (fakeBackend) CreateCA(context.Context, string, store.CAParams, string) (string, error) { return "", nil }
+func (fakeBackend) ListCAs(context.Context) ([]domain.PKICA, error) { return nil, nil }
+func (fakeBackend) SetCAStatus(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) CACertPEM(context.Context, string) (string, error) { return "", context.Canceled }
+func (fakeBackend) CAChainPEM(context.Context, string) (string, error) { return "", context.Canceled }
+func (fakeBackend) TrustBundlePEM(context.Context) (string, error) { return "", nil }
+func (fakeBackend) CreateOIDDef(context.Context, string, domain.PKIOIDDef, string) error { return nil }
+func (fakeBackend) ListOIDDefs(context.Context) ([]domain.PKIOIDDef, error) { return nil, nil }
+func (fakeBackend) DeleteOIDDef(context.Context, string, string, string) error { return nil }
+func (fakeBackend) CreateProfile(context.Context, string, domain.PKIProfile, string) error { return nil }
+func (fakeBackend) ListProfiles(context.Context) ([]domain.PKIProfile, error) { return nil, nil }
+func (fakeBackend) SubmitCertRequest(context.Context, string, string, string, string, int, string, string) (string, error) { return "", nil }
+func (fakeBackend) ApproveCertRequest(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) RejectCertRequest(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) ListCertRequests(context.Context, string) ([]domain.PKIRequest, error) { return nil, nil }
+func (fakeBackend) ListCertificates(context.Context, string) ([]domain.PKICertificate, error) { return nil, nil }
+func (fakeBackend) Certificate(context.Context, string) (domain.PKICertificate, error) { return domain.PKICertificate{}, context.Canceled }
+func (fakeBackend) CertificateOwner(context.Context, string) (string, error) { return "", context.Canceled }
+func (fakeBackend) RevokeCertificate(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) GenerateCRL(context.Context, string) ([]byte, error) { return nil, context.Canceled }
+func (fakeBackend) OCSP(context.Context, string, []byte) ([]byte, error) { return nil, context.Canceled }
 func (fakeBackend) BrandForHost(context.Context, string) (domain.Brand, error) { return domain.Brand{Name: "NativeSSO", Accent: "#776cff"}, nil }
 func (fakeBackend) ListBrands(context.Context) ([]domain.Brand, error) { return nil, nil }
 func (fakeBackend) SaveBrand(context.Context, string, domain.Brand, string) error { return nil }

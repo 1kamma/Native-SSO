@@ -81,6 +81,7 @@ func runServer() error {
 	database, err := openDatabase(ctx, cfg)
 	if err != nil { return err }
 	defer database.Close()
+	database.SetPublicBaseURL(cfg.Issuer)
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
 		Handler:           httpserver.New(cfg, database),
