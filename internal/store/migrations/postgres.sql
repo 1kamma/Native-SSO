@@ -419,3 +419,8 @@ CREATE TABLE IF NOT EXISTS pki_certificates (
 );
 CREATE INDEX IF NOT EXISTS pki_certificates_status_idx ON pki_certificates(ca_id,status);
 INSERT INTO nativesso_schema(version) VALUES (30) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS pki_expiry_notices (certificate_id text PRIMARY KEY, notified_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('pki-expiry','Record an audit event (which notification rules can mail) for certificates and CAs expiring within the given number of days',1440,true,30) ON CONFLICT (name) DO NOTHING;
+INSERT INTO nativesso_schema(version) VALUES (31) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS pki_ca_external (ca_id text PRIMARY KEY REFERENCES pki_cas(id) ON DELETE CASCADE, url text NOT NULL, token_sealed text NOT NULL);
+INSERT INTO nativesso_schema(version) VALUES (32) ON CONFLICT (version) DO NOTHING;

@@ -34,7 +34,9 @@ type CAParams struct {
 	Algo            string
 	ValidityDays    int
 	PathLen         int
-	Backend         string // "software" (encrypted in the database) or "file"
+	Backend         string // "software" (encrypted in the database), "file" or "external"
+	ExternalURL     string // external backend: base URL of the signing service
+	ExternalToken   string // external backend: bearer token for it
 	KeyPath         string // for the file backend: where the new key is written (must not exist)
 }
 
@@ -67,14 +69,17 @@ func (s *Store) openCAKey(id, sealed string) ([]byte, error) {
 type caRow struct {
 	domain.PKICA
 	keyData  string
+	extToken string
 	crlNum   int64
 }
 
 func (s *Store) loadCARow(ctx context.Context, id string) (caRow, error) {
 	var r caRow
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.parent_id,COALESCE(p.name,''),c.subject,c.key_backend,c.status,c.cert_pem,c.not_after,c.key_data,c.crl_number FROM pki_cas c LEFT JOIN pki_cas p ON p.id=c.parent_id WHERE c.id=$1`), id).
-		Scan(&r.ID, &r.Name, &r.ParentID, &r.ParentName, &r.Subject, &r.Backend, &r.Status, &r.CertPEM, &r.NotAfter, &r.keyData, &r.crlNum)
+	var extURL, extToken string
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.parent_id,COALESCE(p.name,''),c.subject,c.key_backend,c.status,c.cert_pem,c.not_after,c.key_data,c.crl_number,COALESCE(e.url,''),COALESCE(e.token_sealed,'') FROM pki_cas c LEFT JOIN pki_cas p ON p.id=c.parent_id LEFT JOIN pki_ca_external e ON e.ca_id=c.id WHERE c.id=$1`), id).
+		Scan(&r.ID, &r.Name, &r.ParentID, &r.ParentName, &r.Subject, &r.Backend, &r.Status, &r.CertPEM, &r.NotAfter, &r.keyData, &r.crlNum, &extURL, &extToken)
 	if err == sql.ErrNoRows { return r, fmt.Errorf("certificate authority not found") }
+	if extURL != "" { r.Backend, r.keyData, r.extToken = "external", extURL, extToken }
 	return r, err
 }
 
@@ -88,6 +93,15 @@ func (s *Store) signerCA(ctx context.Context, id string) (*pki.CA, caRow, error)
 	switch row.Backend {
 	case "software": keyPEM, err = s.openCAKey(id, row.keyData)
 	case "file": keyPEM, err = os.ReadFile(row.keyData)
+	case "external":
+		var token []byte
+		if token, err = s.openCAKey(id, row.extToken); err != nil { return nil, row, fmt.Errorf("CA %q signing token: %w", row.Name, err) }
+		signer, serr := pki.NewExternalSigner(ctx, row.keyData, string(token))
+		if serr != nil { return nil, row, fmt.Errorf("CA %q: %w", row.Name, serr) }
+		cert, cerr := pki.ParseCertPEM(row.CertPEM)
+		if cerr != nil { return nil, row, cerr }
+		if !samePublicKey(signer, cert) { return nil, row, fmt.Errorf("CA %q: the signing service's key does not match the certificate", row.Name) }
+		return &pki.CA{Cert: cert, Signer: signer, URLs: s.caURLs(id)}, row, nil
 	default: err = fmt.Errorf("unsupported key backend %q", row.Backend)
 	}
 	if err != nil { return nil, row, fmt.Errorf("CA %q key: %w", row.Name, err) }
@@ -111,7 +125,7 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 	p.Name = strings.TrimSpace(p.Name)
 	if p.Name == "" || len(p.Name) > 100 { return "", fmt.Errorf("name must contain 1 to 100 characters") }
 	if p.Backend == "" { p.Backend = "software" }
-	if p.Backend != "software" && p.Backend != "file" { return "", fmt.Errorf("key backend %q is not supported (software or file)", p.Backend) }
+	if p.Backend != "software" && p.Backend != "file" && p.Backend != "external" { return "", fmt.Errorf("key backend %q is not supported (software, file or external)", p.Backend) }
 	if p.Algo == "" { p.Algo = pki.AlgoP384 }
 	id, err := randomUUID()
 	if err != nil { return "", err }
@@ -121,15 +135,21 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 		if parent, prow, err = s.signerCA(ctx, p.ParentID); err != nil { return "", err }
 		if prow.Status != "active" { return "", fmt.Errorf("the parent CA is retired") }
 	}
-	key, err := pki.GenerateKey(p.Algo)
-	if err != nil { return "", err }
+	var key crypto.Signer
+	if p.Backend == "external" {
+		if len(s.encryptionKey) != 32 { return "", fmt.Errorf("the signing-service token is stored encrypted, which needs NATIVESSO_ENCRYPTION_KEY") }
+		if key, err = pki.NewExternalSigner(ctx, p.ExternalURL, p.ExternalToken); err != nil { return "", err }
+	} else if key, err = pki.GenerateKey(p.Algo); err != nil { return "", err }
 	der, err := pki.CreateCA(pki.CASpec{Subject: p.Subject, ValidityDays: p.ValidityDays, PathLen: p.PathLen}, key, parent, time.Now())
 	if err != nil { return "", err }
 	cert, _ := x509.ParseCertificate(der)
-	keyPEM, err := pki.MarshalKeyPEM(key)
-	if err != nil { return "", err }
+	var keyPEM []byte
+	if p.Backend != "external" { if keyPEM, err = pki.MarshalKeyPEM(key); err != nil { return "", err } }
 	keyData := ""
-	if p.Backend == "software" {
+	if p.Backend == "external" {
+		// the table constraint allows only software/file, so external CAs are marked through pki_ca_external
+		p.Backend = "software"
+	} else if p.Backend == "software" {
 		if keyData, err = s.sealCAKey(id, keyPEM); err != nil { return "", err }
 	} else {
 		if strings.TrimSpace(p.KeyPath) == "" { return "", fmt.Errorf("the file backend needs a key path") }
@@ -143,12 +163,17 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 		if p.Backend == "file" { os.Remove(p.KeyPath) }
 		return "", err
 	}
+	if p.ExternalURL != "" && p.Backend == "software" && keyData == "" {
+		sealed, serr := s.sealCAKey(id, []byte(p.ExternalToken))
+		if serr == nil { _, serr = s.db.ExecContext(ctx, s.query(`INSERT INTO pki_ca_external(ca_id,url,token_sealed) VALUES($1,$2,$3)`), id, strings.TrimRight(strings.TrimSpace(p.ExternalURL), "/"), sealed) }
+		if serr != nil { s.db.ExecContext(ctx, s.query(`DELETE FROM pki_cas WHERE id=$1`), id); return "", serr }
+	}
 	_ = s.Audit(ctx, actorID, "pki.ca_created", remote, map[string]any{"ca_id": id, "name": p.Name, "parent_id": p.ParentID, "backend": p.Backend, "subject": cert.Subject.String()})
 	return id, nil
 }
 
 func (s *Store) ListCAs(ctx context.Context) ([]domain.PKICA, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.parent_id,COALESCE(p.name,''),c.subject,c.key_backend,c.status,c.not_after FROM pki_cas c LEFT JOIN pki_cas p ON p.id=c.parent_id ORDER BY c.parent_id<>'',lower(c.name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.parent_id,COALESCE(p.name,''),c.subject,CASE WHEN e.ca_id IS NULL THEN c.key_backend ELSE 'external' END,c.status,c.not_after FROM pki_cas c LEFT JOIN pki_cas p ON p.id=c.parent_id LEFT JOIN pki_ca_external e ON e.ca_id=c.id ORDER BY c.parent_id<>'',lower(c.name)`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var out []domain.PKICA
@@ -493,4 +518,32 @@ func pemDecode(s string) ([]byte, bool) {
 	b, _ := pem.Decode([]byte(s))
 	if b == nil { return nil, false }
 	return b.Bytes, true
+}
+
+// runPKIExpiry raises one pki.certificate_expiring audit event per certificate
+// (and per CA) that expires within the window. Notification rules turn those
+// events into email or webhooks. Each certificate is announced once.
+func (s *Store) runPKIExpiry(ctx context.Context, days int) (string, error) {
+	horizon := time.Now().UTC().AddDate(0, 0, days)
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT x.id,x.subject,x.not_after,x.requester_id FROM pki_certificates x WHERE x.status='valid' AND x.not_after>$1 AND x.not_after<=$2 AND NOT EXISTS (SELECT 1 FROM pki_expiry_notices n WHERE n.certificate_id=x.id)`), time.Now().UTC(), horizon)
+	if err != nil { return "", err }
+	type item struct{ id, subject, owner string; at time.Time }
+	var items []item
+	for rows.Next() { var it item; if err = rows.Scan(&it.id, &it.subject, &it.at, &it.owner); err != nil { rows.Close(); return "", err }; items = append(items, it) }
+	rows.Close()
+	for _, it := range items {
+		if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO pki_expiry_notices(certificate_id) VALUES($1)`), it.id); err != nil { return "", err }
+		_ = s.Audit(ctx, it.owner, "pki.certificate_expiring", "", map[string]any{"certificate_id": it.id, "subject": it.subject, "expires": it.at.Format(time.RFC3339)})
+	}
+	// CAs: warn once per CA via the same table, keyed by CA id
+	caRows, err := s.db.QueryContext(ctx, s.query(`SELECT c.id,c.name,c.not_after FROM pki_cas c WHERE c.status='active' AND c.not_after>$1 AND c.not_after<=$2 AND NOT EXISTS (SELECT 1 FROM pki_expiry_notices n WHERE n.certificate_id=c.id)`), time.Now().UTC(), horizon)
+	if err != nil { return "", err }
+	var cas []item
+	for caRows.Next() { var it item; if err = caRows.Scan(&it.id, &it.subject, &it.at); err != nil { caRows.Close(); return "", err }; cas = append(cas, it) }
+	caRows.Close()
+	for _, it := range cas {
+		if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO pki_expiry_notices(certificate_id) VALUES($1)`), it.id); err != nil { return "", err }
+		_ = s.Audit(ctx, "", "pki.ca_expiring", "", map[string]any{"ca_id": it.id, "name": it.subject, "expires": it.at.Format(time.RFC3339)})
+	}
+	return fmt.Sprintf("announced %d certificates and %d CAs expiring within %d days", len(items), len(cas), days), nil
 }

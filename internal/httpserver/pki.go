@@ -165,7 +165,7 @@ func (h *handler) pkiCreateCA(w http.ResponseWriter, r *http.Request) {
 		if v := strings.TrimSpace(r.FormValue("path_len")); v != "" { pathLen = atoi(v) }
 		_, err := h.backend.CreateCA(r.Context(), s.User.ID, store.CAParams{
 			Name: r.FormValue("name"), ParentID: r.FormValue("parent_id"), Algo: r.FormValue("algo"), ValidityDays: atoi(r.FormValue("validity_days")), PathLen: pathLen,
-			Subject: pki.Subject{CN: r.FormValue("cn"), O: r.FormValue("o"), OU: r.FormValue("ou"), C: r.FormValue("c")}, Backend: r.FormValue("backend"), KeyPath: r.FormValue("key_path"),
+			Subject: pki.Subject{CN: r.FormValue("cn"), O: r.FormValue("o"), OU: r.FormValue("ou"), C: r.FormValue("c")}, Backend: r.FormValue("backend"), KeyPath: r.FormValue("key_path"), ExternalURL: r.FormValue("external_url"), ExternalToken: r.FormValue("external_token"),
 		}, r.RemoteAddr)
 		return err
 	})

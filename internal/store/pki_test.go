@@ -2,10 +2,16 @@ package store
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,4 +141,98 @@ func TestPKIWorkflowEndToEnd(t *testing.T) {
 	// a swapped CA certificate is detected (key mismatch)
 	database.db.ExecContext(ctx, database.tq(`UPDATE pki_cas SET cert_pem=(SELECT cert_pem FROM pki_cas WHERE id=?) WHERE id=?`), rootID, issuerID)
 	if _, err = database.GenerateCRL(ctx, issuerID); err == nil || !strings.Contains(err.Error(), "does not match") { t.Errorf("mismatched key/cert not detected: %v", err) }
+}
+
+// fakeHSM is a signing service that holds the key; NativeSSO only ever sees signatures.
+func fakeHSM(t *testing.T, token string, key *ecdsa.PrivateKey, signs *int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token { http.Error(w, "no", http.StatusUnauthorized); return }
+		switch r.URL.Path {
+		case "/public-key":
+			der, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+			pem.Encode(w, &pem.Block{Type: "PUBLIC KEY", Bytes: der})
+		case "/sign":
+			var in struct{ Hash, Digest string }
+			json.NewDecoder(r.Body).Decode(&in)
+			digest, _ := base64.StdEncoding.DecodeString(in.Digest)
+			sig, err := ecdsa.SignASN1(rand.Reader, key, digest)
+			if err != nil { http.Error(w, err.Error(), 500); return }
+			*signs++
+			json.NewEncoder(w).Encode(map[string]string{"signature": base64.StdEncoding.EncodeToString(sig)})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestExternalSignerCA(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "ext.db")
+	encKey := make([]byte, 32)
+	rand.Read(encKey)
+	database.SetEncryptionKey(encKey)
+	admin, _ := database.UserByUsername(ctx, "admin")
+	hsmKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signs := 0
+	hsm := fakeHSM(t, "s3cret-token", hsmKey, &signs)
+
+	if _, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "Bad", Subject: pki.Subject{CN: "x"}, ValidityDays: 10, PathLen: -1, Backend: "external", ExternalURL: hsm.URL, ExternalToken: "wrong"}, ""); err == nil { t.Fatal("a wrong token created a CA") }
+	if _, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "Plain", Subject: pki.Subject{CN: "x"}, ValidityDays: 10, PathLen: -1, Backend: "external", ExternalURL: "http://hsm.example.com", ExternalToken: "t"}, ""); err == nil { t.Error("plain HTTP to a remote signer accepted") }
+	rootID, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "HSM Root", Subject: pki.Subject{CN: "HSM Root"}, ValidityDays: 3650, PathLen: 1, Backend: "external", ExternalURL: hsm.URL, ExternalToken: "s3cret-token"}, "")
+	if err != nil { t.Fatal(err) }
+	if signs == 0 { t.Fatal("the root certificate was not signed by the external service") }
+	cas, _ := database.ListCAs(ctx)
+	if len(cas) != 1 || cas[0].Backend != "external" { t.Fatalf("backend label: %#v", cas) }
+
+	// the token is stored sealed, never in the clear
+	var sealed string
+	database.db.QueryRowContext(ctx, database.tq(`SELECT token_sealed FROM pki_ca_external WHERE ca_id=?`), rootID).Scan(&sealed)
+	if sealed == "" || strings.Contains(sealed, "s3cret-token") { t.Errorf("token storage: %q", sealed) }
+
+	// everything below the root works, with the external service doing the signing
+	before := signs
+	issuerID, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "Issuing", ParentID: rootID, Subject: pki.Subject{CN: "Issuing"}, ValidityDays: 365, PathLen: 0}, "")
+	if err != nil { t.Fatal(err) }
+	if signs != before+1 { t.Errorf("the intermediate must be signed by the HSM exactly once, signs %d->%d", before, signs) }
+	rootPEM, _ := database.CACertPEM(ctx, rootID)
+	rootCert, _ := pki.ParseCertPEM(rootPEM)
+	issuerPEM, _ := database.CACertPEM(ctx, issuerID)
+	issuerCert, _ := pki.ParseCertPEM(issuerPEM)
+	if err = issuerCert.CheckSignatureFrom(rootCert); err != nil { t.Fatalf("the HSM-signed intermediate does not verify: %v", err) }
+	if _, err = database.GenerateCRL(ctx, rootID); err != nil { t.Errorf("CRL from an external CA: %v", err) }
+
+	// a service that starts answering with a different key is refused
+	hsmKey2, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	*hsmKey = *hsmKey2
+	if _, err = database.GenerateCRL(ctx, rootID); err == nil || !strings.Contains(err.Error(), "does not match") { t.Errorf("a swapped HSM key was accepted: %v", err) }
+}
+
+func TestCertificateExpiryAnnouncedOnce(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "expiry.db")
+	key := make([]byte, 32)
+	rand.Read(key)
+	database.SetEncryptionKey(key)
+	admin, _ := database.UserByUsername(ctx, "admin")
+	database.CreateUser(ctx, admin.ID, "ann", "a@example.com", "Ann", "ann original password", "")
+	ann, _ := database.UserByUsername(ctx, "ann")
+	caID, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "Short CA", Subject: pki.Subject{CN: "Short CA"}, ValidityDays: 20, PathLen: 0}, "")
+	if err != nil { t.Fatal(err) }
+	if err = database.CreateProfile(ctx, admin.ID, domain.PKIProfile{Name: "p", MaxValidityDays: 90, DefaultDays: 10, AllowedSANTypes: []string{"dns"}, AllowedKeyAlgos: []string{"ecdsa"}}, ""); err != nil { t.Fatal(err) }
+	profiles, _ := database.ListProfiles(ctx)
+	reqID, err := database.SubmitCertRequest(ctx, ann.ID, caID, profiles[0].ID, newCSR(t, "soon.example.com", "soon.example.com"), 10, "", "")
+	if err != nil { t.Fatal(err) }
+	if _, err = database.ApproveCertRequest(ctx, admin.ID, reqID, ""); err != nil { t.Fatal(err) }
+	if err = database.CreateNotificationRule(ctx, admin.ID, "expiry mail", "pki.*", "email", "pki-team@example.com", "", ""); err != nil { t.Fatal(err) }
+
+	msg, err := database.runPKIExpiry(ctx, 5)
+	if err != nil || !strings.Contains(msg, "0 certificates and 0 CAs") { t.Fatalf("nothing is within 5 days: %q %v", msg, err) }
+	msg, err = database.runPKIExpiry(ctx, 30)
+	if err != nil || !strings.Contains(msg, "1 certificates and 1 CAs") { t.Fatalf("within 30 days: %q %v", msg, err) }
+	pending, _, _ := database.EmailQueueStats(ctx)
+	if pending < 2 { t.Errorf("notification rules should have queued mail for the expiring certificate and CA (%d)", pending) }
+	if msg, _ = database.runPKIExpiry(ctx, 30); !strings.Contains(msg, "0 certificates and 0 CAs") { t.Errorf("announced twice: %q", msg) }
 }

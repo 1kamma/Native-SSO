@@ -613,7 +613,13 @@ permissions so no single role can both request and approve:
   length enforced, a child never outlives its parent, retired CAs stop issuing).
   Key storage is *software* (AES-GCM under `NATIVESSO_ENCRYPTION_KEY`, bound to the
   CA's ID) or *file* (a 0600 key file you can keep on removable media for an
-  offline root). PKCS#11 modules and external signers are not supported yet.
+  offline root) or *external*: the private key stays in a signing service you run
+  (an HSM gateway or KMS proxy; PKCS#11 needs cgo, so front the module with such a
+  service). The service must answer `GET {url}/public-key` with a PEM public key or
+  certificate and `POST {url}/sign` with `{"hash":"SHA-256","digest":"<base64>"}` →
+  `{"signature":"<base64>"}` (ASN.1 DER for ECDSA, PKCS#1 v1.5 for RSA), both with
+  `Authorization: Bearer <token>`; the token is stored encrypted. RSA-PSS and Ed25519
+  CA keys are not supported externally.
 * **Profiles** fix key usage, extended key usage (named or any dotted OID), maximum
   and default validity, allowed SAN types, required SAN/CN, allowed key algorithms
   and minimum RSA size. Only the SANs, subject and public key of a CSR are used;
@@ -631,4 +637,6 @@ permissions so no single role can both request and approve:
 * **Inspect** any pasted chain and see whether it leads to your trust bundle.
 * Every step is audited (`pki.*` events). Renewal is a new request (pre-fill the old
   certificate's ID); expiry monitoring and automated enrollment protocols
-  (ACME, SCEP, EST) are not implemented.
+  (ACME, SCEP, EST) are not implemented. The `pki-expiry` scheduled task (on by
+  default, 30 days) raises `pki.certificate_expiring` and `pki.ca_expiring` audit
+  events once per certificate, which notification rules can mail.

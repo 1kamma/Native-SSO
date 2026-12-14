@@ -75,7 +75,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [x] OID registry and extension templates, plus UI
 - [x] Request approval, issuance, renewal (as a new request), revocation, CRL, OCSP
 - [x] Trust-bundle publication and chain inspection
-- [x] Key backends: file, encrypted software. Open: PKCS#11, external signer
+- [x] Key backends: file, encrypted software, external signing service. Open: native PKCS#11 (cgo)
 - [x] Audit history and PKI role separation
 
 ## Suggested order
