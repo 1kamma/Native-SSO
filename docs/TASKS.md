@@ -15,8 +15,15 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [x] Finer resource constraints in RBAC (per-application and per-group scoped grants; users, service accounts and LDAP/RADIUS still global-only)
 - [x] Configurable OIDC claims mappings (per-application, plus `groups` scope)
 - [ ] Account recovery (password reset flow)
-- [ ] Bootstrap CLI and embedded administrator UI (confirm completeness)
-- [ ] OpenID conformance test suite
+- [ ] Bootstrap CLI and embedded administrator UI. Audited: NOT complete. Missing:
+  - [ ] Headless CLI to create an admin or reset a password (only `setup` wizard and web `/setup` exist)
+  - [ ] Users: disable/enable, edit, admin password reset
+  - [ ] Applications: edit redirect URIs, rotate secret, delete
+  - [ ] Groups: remove member / child; roles: delete, unassign; service accounts: disable / revoke token
+- [ ] OpenID conformance test suite. In-repo end-to-end flow tests done (`internal/httpserver/oidc_e2e_test.go`); the official OpenID Foundation suite is not yet run. Known gaps to close first:
+  - [ ] Validation errors after a valid redirect_uri should redirect with `error=` instead of returning JSON
+  - [ ] ID token lacks `auth_time`, `at_hash`; `prompt` and `max_age` are not handled
+  - [ ] `email_verified` is always false; `claims`/`request` parameters unsupported
 - [x] Upgrade/rollback tests (SQLite upgrade from every schema version, additive-only guard, dialect parity; PostgreSQL not exercised)
 - [ ] Remove the "experimental" gate on OIDC once conformance passes
 

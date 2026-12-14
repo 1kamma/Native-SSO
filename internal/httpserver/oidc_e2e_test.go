@@ -1,0 +1,243 @@
+package httpserver
+
+import (
+	"context"
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"nativesso/internal/config"
+	"nativesso/internal/store"
+)
+
+type oidcFixture struct {
+	t        *testing.T
+	server   *httptest.Server
+	http     *http.Client
+	clientID string
+	secret   string
+	redirect string
+	verifier string
+	issuer   string
+}
+
+// newOIDCFixture runs the real handler against a real SQLite store.
+func newOIDCFixture(t *testing.T) *oidcFixture {
+	t.Helper()
+	ctx := context.Background()
+	database, err := store.Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "e2e.db"))
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(database.Close)
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "admin@example.com", "Administrator", "correct horse battery staple", "127.0.0.1:1"); err != nil { t.Fatal(err) }
+	admin, err := database.Authenticate(ctx, "admin", "correct horse battery staple")
+	if err != nil { t.Fatal(err) }
+	f := &oidcFixture{t: t, redirect: "https://client.example/callback", verifier: strings.Repeat("v", 64)}
+	client, secret, err := database.CreateOIDCClient(ctx, admin.ID, "Example", []string{f.redirect}, true, "")
+	if err != nil { t.Fatal(err) }
+	f.clientID, f.secret = client.ID, secret
+	var handler http.Handler
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
+	t.Cleanup(f.server.Close)
+	f.issuer = f.server.URL
+	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, DatabaseDriver: "sqlite"}, database)
+	jar, _ := cookiejar.New(nil)
+	f.http = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return f
+}
+
+func (f *oidcFixture) challenge() string {
+	sum := sha256.Sum256([]byte(f.verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (f *oidcFixture) do(req *http.Request) (*http.Response, string) {
+	f.t.Helper()
+	resp, err := f.http.Do(req)
+	if err != nil { f.t.Fatal(err) }
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp, string(body)
+}
+
+func (f *oidcFixture) postForm(path string, values url.Values, basic bool) (*http.Response, string) {
+	f.t.Helper()
+	req, _ := http.NewRequest("POST", f.issuer+path, strings.NewReader(values.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if basic { req.SetBasicAuth(f.clientID, f.secret) }
+	return f.do(req)
+}
+
+func (f *oidcFixture) hidden(body, name string) string {
+	marker := `name="` + name + `" value="`
+	i := strings.Index(body, marker)
+	if i < 0 { f.t.Fatalf("no %s field in page", name) }
+	rest := body[i+len(marker):]
+	return rest[:strings.Index(rest, `"`)]
+}
+
+func (f *oidcFixture) login() {
+	f.t.Helper()
+	req, _ := http.NewRequest("GET", f.issuer+"/login", nil)
+	_, page := f.do(req)
+	resp, _ := f.postForm("/login", url.Values{"csrf": {f.hidden(page, "csrf")}, "username": {"admin"}, "password": {"correct horse battery staple"}}, false)
+	if resp.StatusCode != http.StatusSeeOther { f.t.Fatalf("login status %d", resp.StatusCode) }
+}
+
+func (f *oidcFixture) authorizeParams(scope string) url.Values {
+	return url.Values{"response_type": {"code"}, "client_id": {f.clientID}, "redirect_uri": {f.redirect}, "scope": {scope}, "state": {"st-1"}, "nonce": {"n-1"}, "code_challenge": {f.challenge()}, "code_challenge_method": {"S256"}}
+}
+
+// authorize drives consent and returns the authorization code.
+func (f *oidcFixture) authorize(scope string) string {
+	f.t.Helper()
+	params := f.authorizeParams(scope)
+	req, _ := http.NewRequest("GET", f.issuer+"/oauth2/authorize?"+params.Encode(), nil)
+	resp, page := f.do(req)
+	if resp.StatusCode != http.StatusOK { f.t.Fatalf("authorize page status %d: %s", resp.StatusCode, page) }
+	params.Set("csrf", f.hidden(page, "csrf"))
+	params.Set("decision", "allow")
+	resp, _ = f.postForm("/oauth2/authorize", params, false)
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusSeeOther || err != nil { f.t.Fatalf("consent status %d location %q", resp.StatusCode, resp.Header.Get("Location")) }
+	if loc.Query().Get("state") != "st-1" { f.t.Fatalf("state not echoed: %s", loc) }
+	if !strings.HasPrefix(loc.String(), f.redirect) { f.t.Fatalf("redirected away from registered URI: %s", loc) }
+	return loc.Query().Get("code")
+}
+
+func (f *oidcFixture) exchange(code string) (*http.Response, map[string]any) {
+	f.t.Helper()
+	resp, body := f.postForm("/oauth2/token", url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {f.redirect}, "code_verifier": {f.verifier}}, true)
+	var out map[string]any
+	_ = json.Unmarshal([]byte(body), &out)
+	return resp, out
+}
+
+func (f *oidcFixture) verifyIDToken(token string, key *rsa.PublicKey) map[string]any {
+	f.t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 { f.t.Fatalf("malformed ID token %q", token) }
+	sig, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, sum[:], sig); err != nil { f.t.Fatalf("ID token signature: %v", err) }
+	payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil { f.t.Fatal(err) }
+	return claims
+}
+
+func (f *oidcFixture) jwksKey() *rsa.PublicKey {
+	f.t.Helper()
+	resp, err := http.Get(f.issuer + "/oauth2/jwks")
+	if err != nil { f.t.Fatal(err) }
+	defer resp.Body.Close()
+	var set struct{ Keys []struct{ Kty, Alg, Use, N, E string } }
+	if err = json.NewDecoder(resp.Body).Decode(&set); err != nil || len(set.Keys) == 0 { f.t.Fatalf("jwks: %v", err) }
+	n, _ := base64.RawURLEncoding.DecodeString(set.Keys[0].N)
+	e, _ := base64.RawURLEncoding.DecodeString(set.Keys[0].E)
+	return &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
+}
+
+func TestOIDCDiscoveryDocument(t *testing.T) {
+	f := newOIDCFixture(t)
+	resp, err := http.Get(f.issuer + "/.well-known/openid-configuration")
+	if err != nil { t.Fatal(err) }
+	defer resp.Body.Close()
+	var doc map[string]any
+	if err = json.NewDecoder(resp.Body).Decode(&doc); err != nil { t.Fatal(err) }
+	if doc["issuer"] != f.issuer { t.Fatalf("issuer %v", doc["issuer"]) }
+	for _, field := range []string{"authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint", "revocation_endpoint", "response_types_supported", "subject_types_supported", "id_token_signing_alg_values_supported"} {
+		if doc[field] == nil { t.Errorf("discovery missing %s", field) }
+	}
+	for _, endpoint := range []string{"authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint"} {
+		if s, _ := doc[endpoint].(string); !strings.HasPrefix(s, f.issuer+"/") { t.Errorf("%s %q not under issuer", endpoint, s) }
+	}
+}
+
+func TestOIDCAuthorizationCodeFlowEndToEnd(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	code := f.authorize("openid profile email offline_access")
+	resp, tokens := f.exchange(code)
+	if resp.StatusCode != http.StatusOK { t.Fatalf("token status %d: %v", resp.StatusCode, tokens) }
+	if resp.Header.Get("Cache-Control") != "no-store" { t.Error("token response must send Cache-Control: no-store") }
+	if tokens["token_type"] != "Bearer" || tokens["access_token"] == "" || tokens["refresh_token"] == nil { t.Fatalf("token set %v", tokens) }
+	claims := f.verifyIDToken(tokens["id_token"].(string), f.jwksKey())
+	if claims["iss"] != f.issuer || claims["aud"] != f.clientID || claims["nonce"] != "n-1" || claims["sub"] == "" { t.Fatalf("ID token claims %v", claims)}
+	if claims["exp"].(float64) <= claims["iat"].(float64) { t.Error("exp must be after iat") }
+
+	req, _ := http.NewRequest("GET", f.issuer+"/oauth2/userinfo", nil)
+	req.Header.Set("Authorization", "Bearer "+tokens["access_token"].(string))
+	uresp, body := f.do(req)
+	var info map[string]any
+	_ = json.Unmarshal([]byte(body), &info)
+	if uresp.StatusCode != http.StatusOK || info["sub"] != claims["sub"] { t.Fatalf("userinfo %d %v", uresp.StatusCode, info) }
+
+	// authorization codes are single use
+	if resp, _ = f.exchange(code); resp.StatusCode != http.StatusBadRequest { t.Errorf("code reuse status %d", resp.StatusCode) }
+
+	// refresh rotation: old token must stop working
+	refresh := tokens["refresh_token"].(string)
+	resp, body = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, true)
+	if resp.StatusCode != http.StatusOK { t.Fatalf("refresh status %d: %s", resp.StatusCode, body) }
+	resp, _ = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, true)
+	if resp.StatusCode != http.StatusBadRequest { t.Errorf("rotated refresh token reusable: %d", resp.StatusCode) }
+}
+
+func TestOIDCTokenEndpointRejections(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	code := f.authorize("openid")
+	wrongVerifier := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {f.redirect}, "code_verifier": {strings.Repeat("x", 64)}}
+	if resp, _ := f.postForm("/oauth2/token", wrongVerifier, true); resp.StatusCode != http.StatusBadRequest { t.Errorf("wrong verifier status %d", resp.StatusCode) }
+	code = f.authorize("openid")
+	badRedirect := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {"https://evil.example/cb"}, "code_verifier": {f.verifier}}
+	if resp, _ := f.postForm("/oauth2/token", badRedirect, true); resp.StatusCode != http.StatusBadRequest { t.Errorf("redirect mismatch status %d", resp.StatusCode) }
+	noAuth := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {f.redirect}, "code_verifier": {f.verifier}}
+	resp, body := f.postForm("/oauth2/token", noAuth, false)
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(body, "invalid_client") { t.Errorf("unauthenticated client: %d %s", resp.StatusCode, body) }
+	if resp, _ := f.postForm("/oauth2/token", url.Values{"grant_type": {"password"}}, true); resp.StatusCode != http.StatusBadRequest { t.Errorf("unsupported grant status %d", resp.StatusCode) }
+}
+
+func TestOIDCAuthorizationRequestValidation(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	cases := map[string]func(url.Values){
+		"missing PKCE":         func(v url.Values) { v.Del("code_challenge") },
+		"plain PKCE":           func(v url.Values) { v.Set("code_challenge_method", "plain") },
+		"unregistered redirect": func(v url.Values) { v.Set("redirect_uri", "https://evil.example/cb") },
+		"implicit response":    func(v url.Values) { v.Set("response_type", "token") },
+		"no openid scope":      func(v url.Values) { v.Set("scope", "profile") },
+		"unknown client":       func(v url.Values) { v.Set("client_id", "nope") },
+	}
+	for name, mutate := range cases {
+		params := f.authorizeParams("openid")
+		mutate(params)
+		req, _ := http.NewRequest("GET", f.issuer+"/oauth2/authorize?"+params.Encode(), nil)
+		resp, _ := f.do(req)
+		if resp.StatusCode == http.StatusOK || strings.HasPrefix(resp.Header.Get("Location"), "https://evil.example") { t.Errorf("%s: accepted (status %d, location %q)", name, resp.StatusCode, resp.Header.Get("Location")) }
+	}
+}
+
+func TestOIDCRevocationEndpoint(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	_, tokens := f.exchange(f.authorize("openid"))
+	access := tokens["access_token"].(string)
+	if resp, _ := f.postForm("/oauth2/revoke", url.Values{"token": {access}}, true); resp.StatusCode != http.StatusOK { t.Fatalf("revoke status %d", resp.StatusCode) }
+	req, _ := http.NewRequest("GET", f.issuer+"/oauth2/userinfo", nil)
+	req.Header.Set("Authorization", "Bearer "+access)
+	if resp, _ := f.do(req); resp.StatusCode != http.StatusUnauthorized { t.Errorf("revoked token accepted: %d", resp.StatusCode) }
+	if resp, _ := f.postForm("/oauth2/revoke", url.Values{"token": {access}}, false); resp.StatusCode != http.StatusUnauthorized { t.Errorf("unauthenticated revoke: %d", resp.StatusCode) }
+}
