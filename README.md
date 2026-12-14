@@ -532,3 +532,30 @@ the MFA secrets in a restored backup cannot be decrypted.
   `NATIVESSO_NEW_ENCRYPTION_KEY` in one transaction (a wrong current key changes
   nothing). Then switch `NATIVESSO_ENCRYPTION_KEY` everywhere and restart.
 * The SAML signing certificate does not rotate yet.
+
+## Branding, high availability and login risk controls
+
+**Branding.** `/admin/branding` (permission `branding.manage`) sets the product name,
+accent colour, sign-in tagline and footer, per custom domain or as the default.
+Point additional domains at NativeSSO and add a profile whose host matches (include
+the port if non-standard). This changes appearance only: all domains share one
+issuer, directory and session store, so it is not data-isolated multi-tenancy.
+Logos are not supported (the content security policy allows only same-origin assets).
+
+**High availability.** The server and worker roles keep no state in memory that
+matters: sessions, login states, challenges, tasks, queues and signing keys live in
+the database, and scheduled work and outboxes use leases, so any number of server
+and worker processes can share one PostgreSQL database behind a load balancer.
+Use `/health/ready` (database reachable) for load-balancer checks and
+`/health/live` for restart decisions. SQLite is single-node. The LDAP and RADIUS
+roles are stateless too (RADIUS challenges are stored in the database).
+
+**Login risk controls.** Password sign-in on the web interface is throttled: 5
+failures for one username from one address, 20 for one username from anywhere, or
+40 from one address across usernames within 15 minutes block further attempts
+(HTTP 429, audited as `auth.login_blocked`); a successful sign-in clears the
+per-address counter. A sign-in from a network (IPv4 /24, IPv6 /48) the account has
+not used in 90 days is audited as `auth.new_location` and, when email is
+configured, the user is notified. Addresses come from the connection, so behind a
+reverse proxy all users share the proxy's address: terminate TLS at NativeSSO or
+treat these limits accordingly. LDAP, RADIUS and API logins are not yet throttled.

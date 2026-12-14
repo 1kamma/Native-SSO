@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,9 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	LoginBlocked(context.Context, string, string) (time.Duration, error)
+	RecordLoginFailure(context.Context, string, string) error
+	RecordLoginSuccess(context.Context, string, string, string, string, bool) error
 	BrandForHost(context.Context, string) (domain.Brand, error)
 	ListBrands(context.Context) ([]domain.Brand, error)
 	SaveBrand(context.Context, string, domain.Brand, string) error
@@ -462,9 +466,21 @@ func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	if !validDoubleSubmit(r, "nativesso_login_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
-	user, err := h.backend.Authenticate(r.Context(), r.FormValue("username"), r.FormValue("password"))
 	next := safeNext(r.FormValue("next"))
-	if err != nil { h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."})); return }
+	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr == nil && wait > 0 {
+		_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		w.WriteHeader(http.StatusTooManyRequests)
+		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Too many failed attempts. Try again in " + wait.Round(time.Minute+time.Second).String() + "."}))
+		return
+	}
+	user, err := h.backend.Authenticate(r.Context(), r.FormValue("username"), r.FormValue("password"))
+	if err != nil {
+		_ = h.backend.RecordLoginFailure(r.Context(), r.FormValue("username"), r.RemoteAddr)
+		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
+		return
+	}
+	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.config.SMTPHost != "")
 	h.finishLogin(w, r, user, next, func(message string) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: message}))
 	})

@@ -62,6 +62,9 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) LoginBlocked(context.Context, string, string) (time.Duration, error) { return 0, nil }
+func (fakeBackend) RecordLoginFailure(context.Context, string, string) error { return nil }
+func (fakeBackend) RecordLoginSuccess(context.Context, string, string, string, string, bool) error { return nil }
 func (fakeBackend) BrandForHost(context.Context, string) (domain.Brand, error) { return domain.Brand{Name: "NativeSSO", Accent: "#776cff"}, nil }
 func (fakeBackend) ListBrands(context.Context) ([]domain.Brand, error) { return nil, nil }
 func (fakeBackend) SaveBrand(context.Context, string, domain.Brand, string) error { return nil }

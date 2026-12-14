@@ -379,3 +379,10 @@ CREATE TABLE IF NOT EXISTS brand_profiles (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO nativesso_schema(version) VALUES (28) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id bigserial PRIMARY KEY, username text NOT NULL, user_id text NOT NULL DEFAULT '', ip text NOT NULL,
+    success boolean NOT NULL, occurred_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_attempts_user_idx ON login_attempts(username,occurred_at);
+CREATE INDEX IF NOT EXISTS login_attempts_ip_idx ON login_attempts(ip,occurred_at);
+INSERT INTO nativesso_schema(version) VALUES (29) ON CONFLICT (version) DO NOTHING;
