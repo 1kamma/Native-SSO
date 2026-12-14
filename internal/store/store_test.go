@@ -359,3 +359,34 @@ func TestSQLiteScopedPermissions(t *testing.T) {
 	if err != nil || scope.All || len(scope.IDs) != 2 { t.Fatalf("scope: %#v %v", scope, err) }
 	if ok, _ := database.HasPermissionOn(ctx, admin.ID, "applications.write", "application", appB.ID); !ok { t.Fatal("administrator lost global access") }
 }
+
+func TestSQLiteUserDisableAndPasswordReset(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "users.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "a@example.com", "Admin", "correct horse battery staple", "127.0.0.1:1"); err != nil { t.Fatal(err) }
+	admin, _ := database.Authenticate(ctx, "admin", "correct horse battery staple")
+	if err = database.CreateUser(ctx, admin.ID, "carol", "c@example.com", "Carol", "carol original password", ""); err != nil { t.Fatal(err) }
+	carol, err := database.UserByUsername(ctx, "CAROL")
+	if err != nil { t.Fatal(err) }
+	token, _, err := database.CreateSession(ctx, carol.ID, time.Hour, "")
+	if err != nil { t.Fatal(err) }
+	if _, err = database.Session(ctx, token); err != nil { t.Fatal(err) }
+
+	if err = database.SetUserPassword(ctx, admin.ID, carol.ID, "short", ""); err == nil { t.Fatal("accepted a weak password") }
+	if err = database.SetUserPassword(ctx, admin.ID, carol.ID, "a brand new password", ""); err != nil { t.Fatal(err) }
+	if _, err = database.Session(ctx, token); err == nil { t.Fatal("session survived password reset") }
+	if _, err = database.Authenticate(ctx, "carol", "carol original password"); err == nil { t.Fatal("old password still works") }
+	if _, err = database.Authenticate(ctx, "carol", "a brand new password"); err != nil { t.Fatal(err) }
+
+	if err = database.SetUserActive(ctx, admin.ID, carol.ID, false, ""); err != nil { t.Fatal(err) }
+	if u, err := database.Authenticate(ctx, "carol", "a brand new password"); err == nil && u.Active { t.Fatal("disabled user authenticated") }
+	if err = database.SetUserActive(ctx, admin.ID, carol.ID, true, ""); err != nil { t.Fatal(err) }
+	if err = database.SetUserActive(ctx, admin.ID, admin.ID, false, ""); err == nil { t.Fatal("administrator disabled themselves") }
+	if err = database.CreateAdminUser(ctx, "second", "", "", "second admin password"); err != nil { t.Fatal(err) }
+	second, _ := database.UserByUsername(ctx, "second")
+	if err = database.SetUserActive(ctx, second.ID, admin.ID, false, ""); err != nil { t.Fatal(err) }
+	if err = database.SetUserActive(ctx, admin.ID, second.ID, false, ""); err == nil { t.Fatal("last active administrator was disabled") }
+}

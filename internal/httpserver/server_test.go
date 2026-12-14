@@ -49,6 +49,8 @@ func (fakeBackend) AccessTokenClient(context.Context, string) (string, error) { 
 func (fakeBackend) SetClaimMapping(context.Context, string, string, string, string, string, string) error { return nil }
 func (fakeBackend) DeleteClaimMapping(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) ScopeFor(context.Context, string, string, string) (domain.Scope, error) { return domain.Scope{}, nil }
+func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) SetUserPassword(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) RevokeOIDCToken(context.Context, string, string, string) error { return nil }
 func (fakeBackend) RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error) { return domain.RefreshGrant{}, "", "", context.Canceled }
 func (fakeBackend) UserByAccessToken(context.Context, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }

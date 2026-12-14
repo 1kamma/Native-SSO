@@ -16,8 +16,8 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [x] Configurable OIDC claims mappings (per-application, plus `groups` scope)
 - [ ] Account recovery (password reset flow)
 - [ ] Bootstrap CLI and embedded administrator UI. Audited: NOT complete. Missing:
-  - [ ] Headless CLI to create an admin or reset a password (only `setup` wizard and web `/setup` exist)
-  - [ ] Users: disable/enable, edit, admin password reset
+  - [x] Headless `nativesso admin create|reset-password|enable|disable`
+  - [x] Users: disable/enable and admin password reset (editing profile still open)
   - [ ] Applications: edit redirect URIs, rotate secret, delete
   - [ ] Groups: remove member / child; roles: delete, unassign; service accounts: disable / revoke token
 - [ ] OpenID conformance test suite. In-repo end-to-end flow tests done (`internal/httpserver/oidc_e2e_test.go`); the official OpenID Foundation suite is not yet run. Known gaps to close first:

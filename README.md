@@ -323,3 +323,19 @@ Administrators can instead link an existing NativeSSO user explicitly. Linking
 changes the authoritative password provider to RADIUS, so the previous local
 password is no longer accepted. LDAP-synchronized users cannot also be linked
 to RADIUS.
+
+## Account recovery from the command line
+
+An operator with database access can recover accounts without the web interface,
+using the same environment as the server:
+
+```sh
+NATIVESSO_ADMIN_PASSWORD='a long new password' nativesso admin create --username root
+echo 'a long new password' | nativesso admin reset-password --username root
+nativesso admin disable --username alice
+nativesso admin enable --username alice
+```
+
+Password resets and disabling a user revoke their sessions and OIDC tokens. The
+last active administrator cannot be disabled. Administrators with `users.write`
+can also disable, enable and reset passwords from `/admin`.

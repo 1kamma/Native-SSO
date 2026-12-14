@@ -31,6 +31,8 @@ type Backend interface {
 	MarkSessionMFA(context.Context, string, string, string) error
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)
+	SetUserActive(context.Context, string, string, bool, string) error
+	SetUserPassword(context.Context, string, string, string, string) error
 	CreateUser(context.Context, string, string, string, string, string, string) error
 	ListGroups(context.Context) ([]domain.Group, error)
 	CreateGroup(context.Context, string, string, string, string) error
@@ -193,6 +195,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /account/security/passkeys/delete", h.deletePasskey)
 	h.mux.HandleFunc("GET /admin", h.admin)
 	h.mux.HandleFunc("POST /admin/users", h.createUser)
+	h.mux.HandleFunc("POST /admin/users/status", h.setUserStatus)
+	h.mux.HandleFunc("POST /admin/users/password", h.resetUserPassword)
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
 	h.mux.HandleFunc("POST /admin/groups", h.createGroup)
 	h.mux.HandleFunc("POST /admin/groups/members", h.addGroupMember)
@@ -366,6 +370,31 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+func (h *handler) userAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
+	session, allowed, err := h.permission(r, "users.write")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err = run(session); err != nil {
+		users, _ := h.backend.ListUsers(r.Context())
+		w.WriteHeader(http.StatusBadRequest)
+		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+func (h *handler) setUserStatus(w http.ResponseWriter, r *http.Request) {
+	h.userAction(w, r, func(session domain.Session) error {
+		return h.backend.SetUserActive(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("active") == "true", r.RemoteAddr)
+	})
+}
+
+func (h *handler) resetUserPassword(w http.ResponseWriter, r *http.Request) {
+	h.userAction(w, r, func(session domain.Session) error {
+		return h.backend.SetUserPassword(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("password"), r.RemoteAddr)
+	})
 }
 
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
