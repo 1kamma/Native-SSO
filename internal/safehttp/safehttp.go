@@ -37,3 +37,7 @@ func CheckURL(raw string) error {
 	if u.Scheme != "https" && !(u.Scheme == "http" && loopback) { return fmt.Errorf("%q must use HTTPS (HTTP only for loopback)", raw) }
 	return nil
 }
+
+// Transport returns the guarded transport for callers that need a RoundTripper,
+// such as a reverse proxy.
+func Transport() http.RoundTripper { return New(0).Transport }

@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"database/sql"
 	"context"
 	"crypto/rsa"
 	"net/http"
@@ -60,6 +61,18 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) CreateProxyApp(context.Context, string, domain.ProxyApp, string, string) error { return nil }
+func (fakeBackend) ListProxyApps(context.Context) ([]domain.ProxyApp, error) { return nil, nil }
+func (fakeBackend) SetProxyAppActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) DeleteProxyApp(context.Context, string, string, string) error { return nil }
+func (fakeBackend) ProxyAppByHost(context.Context, string) (domain.ProxyApp, error) { return domain.ProxyApp{}, sql.ErrNoRows }
+func (fakeBackend) ProxyAppByID(context.Context, string) (domain.ProxyApp, error) { return domain.ProxyApp{}, sql.ErrNoRows }
+func (fakeBackend) ProxyUserAllowed(context.Context, domain.ProxyApp, string) (bool, error) { return false, nil }
+func (fakeBackend) CreateProxyLogin(context.Context, string, string) (string, error) { return "", context.Canceled }
+func (fakeBackend) AuthorizeProxyLogin(context.Context, string, string, string) (string, error) { return "", context.Canceled }
+func (fakeBackend) ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error) { return "", "", context.Canceled }
+func (fakeBackend) ProxySessionUser(context.Context, string, string) (domain.User, error) { return domain.User{}, context.Canceled }
+func (fakeBackend) DeleteProxySession(context.Context, string) error { return nil }
 func (fakeBackend) ListSocialSources(context.Context, bool) ([]domain.SocialSource, error) { return nil, nil }
 func (fakeBackend) SocialSource(context.Context, string) (domain.SocialSource, error) { return domain.SocialSource{}, context.Canceled }
 func (fakeBackend) CreateSocialSource(context.Context, string, domain.SocialSource, string) error { return nil }

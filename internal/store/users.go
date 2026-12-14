@@ -13,7 +13,7 @@ import (
 // revokeUserCredentials ends browser sessions and OIDC tokens so a disabled
 // user or a changed password takes effect immediately.
 func (s *Store) revokeUserCredentials(ctx context.Context, tx *sql.Tx, userID string) error {
-	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens"} {
+	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens", "proxy_sessions"} {
 		if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE user_id=$1`), userID); err != nil { return err }
 	}
 	return nil

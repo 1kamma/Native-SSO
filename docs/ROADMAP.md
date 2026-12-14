@@ -55,7 +55,8 @@
 - LDAP server administration now configures the listener, base DN, anonymous
   search policy, TLS file paths and search limit with RBAC and audit logging;
   schema/attribute mappings and richer access policies remain
-- Forward-auth and reverse-proxy outpost
+- Forward-auth and reverse-proxy outpost are implemented (group-gated, per-app
+  sessions); per-path policies and credential injection remain
 - Native RADIUS server role now provides PAP authentication, authenticated
   responses, per-client CIDR/secret selection and basic accounting
   acknowledgement; CHAP/MS-CHAPv2/EAP, policies and role/group mappings remain

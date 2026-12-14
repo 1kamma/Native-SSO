@@ -41,7 +41,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [ ] SAML 2.0 source
 - [x] SCIM 2.0 provider (`/scim/v2` Users/Groups, filters, PATCH dialects, service-account tokens)
 - [x] SCIM 2.0 source (pull sync via the `scim-sync` task; no push, no incremental sync)
-- [ ] Forward-auth and reverse-proxy outpost
+- [x] Forward-auth and reverse-proxy outpost (`/admin/proxy`; nginx/Traefik/Caddy; group check per request). Open: per-path policies, multi-host apps, credential injection
 - [x] Social OIDC sources and account linking (generic OIDC with discovery; RS256/ES256; explicit linking, optional JIT creation with domain rules)
 - [ ] LDAP server: SASL, paging, configurable schema/attribute mappings, richer access policies
 - [ ] RADIUS server: CHAP, MS-CHAPv2, EAP, policies, role/group mappings

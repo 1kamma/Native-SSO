@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"nativesso/internal/config"
@@ -39,6 +40,18 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	CreateProxyApp(context.Context, string, domain.ProxyApp, string, string) error
+	ListProxyApps(context.Context) ([]domain.ProxyApp, error)
+	SetProxyAppActive(context.Context, string, string, bool, string) error
+	DeleteProxyApp(context.Context, string, string, string) error
+	ProxyAppByHost(context.Context, string) (domain.ProxyApp, error)
+	ProxyAppByID(context.Context, string) (domain.ProxyApp, error)
+	ProxyUserAllowed(context.Context, domain.ProxyApp, string) (bool, error)
+	CreateProxyLogin(context.Context, string, string) (string, error)
+	AuthorizeProxyLogin(context.Context, string, string, string) (string, error)
+	ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error)
+	ProxySessionUser(context.Context, string, string) (domain.User, error)
+	DeleteProxySession(context.Context, string) error
 	ListSocialSources(context.Context, bool) ([]domain.SocialSource, error)
 	SocialSource(context.Context, string) (domain.SocialSource, error)
 	CreateSocialSource(context.Context, string, domain.SocialSource, string) error
@@ -161,6 +174,8 @@ type Backend interface {
 }
 
 type handler struct {
+	proxyMu    sync.Mutex
+	proxyHosts map[string]proxyHostEntry
 	config    config.Config
 	backend   Backend
 	templates *template.Template
@@ -204,6 +219,7 @@ type page struct {
 	SAMLProviders []domain.SAMLServiceProvider
 	SCIMSources []domain.SCIMSource
 	SocialSources []domain.SocialSource
+	ProxyApps []domain.ProxyApp
 	SocialIdentities []domain.SocialIdentity
 	Redirect string
 	SCIMBase string
@@ -229,7 +245,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
 		templates: template.Must(template.ParseFS(assets, "templates/*.html")),
-		mux: http.NewServeMux(),
+		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{},
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)
@@ -344,7 +360,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
 	h.mux.HandleFunc("POST /admin/applications/claims", h.setClaimMapping)
 	h.mux.HandleFunc("POST /admin/applications/manage", h.manageApplication)
-	return securityHeaders(h.loadSession(h.enforceAuthenticationPolicies(h)))
+	h.registerOutpost()
+	return h.proxyIntercept(securityHeaders(h.loadSession(h.enforceAuthenticationPolicies(h))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
@@ -542,7 +559,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
 		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
-		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"notifications.manage", "/admin/notifications"},
+		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"proxy.manage", "/admin/proxy"}, {"notifications.manage", "/admin/notifications"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
 	}

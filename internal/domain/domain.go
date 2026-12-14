@@ -349,3 +349,13 @@ type SocialIdentity struct {
 type SocialLoginState struct {
 	SourceID, Nonce, CodeVerifier, LinkUserID, Next string
 }
+
+// ProxyApp is a web application protected by the outpost, either by answering a
+// reverse proxy's forward-auth requests ("forward") or by proxying to the
+// application itself ("proxy").
+type ProxyApp struct {
+	ID, Name, ExternalURL, Host, Mode, UpstreamURL string
+	RequiredGroupID, RequiredGroupName             string
+	SessionHours                                   int
+	Active                                         bool
+}

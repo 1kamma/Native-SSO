@@ -327,3 +327,20 @@ CREATE TABLE IF NOT EXISTS social_login_states (
     expires_at TIMESTAMP NOT NULL
 );
 INSERT INTO nativesso_schema(version) VALUES (22) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS proxy_apps (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, external_url TEXT NOT NULL, host TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    mode TEXT NOT NULL CHECK (mode IN ('forward','proxy')), upstream_url TEXT NOT NULL DEFAULT '',
+    required_group_id TEXT NOT NULL DEFAULT '', session_hours INTEGER NOT NULL DEFAULT 8 CHECK (session_hours BETWEEN 1 AND 720),
+    active INTEGER NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS proxy_sessions (
+    token_hash BLOB PRIMARY KEY, app_id TEXT NOT NULL REFERENCES proxy_apps(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS proxy_sessions_user_idx ON proxy_sessions(user_id);
+CREATE TABLE IF NOT EXISTS proxy_logins (
+    state_hash BLOB PRIMARY KEY, app_id TEXT NOT NULL REFERENCES proxy_apps(id) ON DELETE CASCADE,
+    return_path TEXT NOT NULL, code_hash BLOB, user_id TEXT, expires_at TIMESTAMP NOT NULL
+);
+INSERT INTO nativesso_schema(version) VALUES (23) ON CONFLICT (version) DO NOTHING;

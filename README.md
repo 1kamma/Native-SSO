@@ -434,3 +434,49 @@ suffix). Restricting creation to email domains requires the provider to report t
 email as verified. Local MFA and authentication policies still apply after a social
 sign-in. A created account cannot unlink its only provider, since it has no other
 way in.
+
+## Forward-auth and reverse-proxy outpost
+
+Protect web applications that have no sign-in of their own. Register each at
+`/admin/proxy` (permission `proxy.manage`) with its external URL, an optional
+required group (checked on **every** request, so removing a user from the group
+cuts access immediately) and a session length. Two modes:
+
+* **Forward** — your reverse proxy asks NativeSSO whether to let a request through.
+* **Proxy** — NativeSSO is the reverse proxy: point the application's hostname at
+  NativeSSO and it forwards authenticated requests to the upstream URL, stripping
+  any client-supplied identity headers and the session cookie.
+
+Either way, route `/outpost.nativesso/` on the application's host to NativeSSO; it
+runs the sign-in handshake there so the application gets its own host-only
+session cookie. NativeSSO adds `X-NativeSSO-User`, `-Email`, `-Name`, `-Uid`,
+`-Groups` and the `Remote-User/Email/Name/Groups` equivalents to authenticated
+requests. Unknown hosts are denied. Pausing an application ends its sessions;
+configuration changes reach other server processes within five seconds.
+
+nginx (`auth_request` needs a 401, so use the `/auth/nginx` variant):
+
+```nginx
+location = /_auth { internal; proxy_pass http://nativesso:8080/outpost.nativesso/auth/nginx;
+  proxy_pass_request_body off; proxy_set_header Content-Length "";
+  proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Forwarded-Uri $request_uri; }
+location /outpost.nativesso/ { proxy_pass http://nativesso:8080; proxy_set_header Host $host; }
+location / {
+  auth_request /_auth;
+  auth_request_set $user $upstream_http_x_nativesso_user;
+  proxy_set_header X-NativeSSO-User $user;   # overwrite anything the client sent
+  error_page 401 = @signin;
+  proxy_pass http://app:3000;
+}
+location @signin { return 302 /outpost.nativesso/start?rd=$request_uri; }
+```
+
+Traefik: a `forwardAuth` middleware with
+`address: http://nativesso:8080/outpost.nativesso/auth` and
+`authResponseHeaders: [X-NativeSSO-User, X-NativeSSO-Email, X-NativeSSO-Groups]`,
+plus a router for `PathPrefix(`/outpost.nativesso/`)` to NativeSSO. Caddy:
+`forward_auth nativesso:8080 { uri /outpost.nativesso/auth copy_headers X-NativeSSO-User X-NativeSSO-Email X-NativeSSO-Groups }`
+and `handle /outpost.nativesso/* { reverse_proxy nativesso:8080 }`.
+
+Not yet supported: per-path policies, multiple hostnames per application, header
+or basic-auth injection for legacy apps, and single logout from the application.
