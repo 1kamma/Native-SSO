@@ -108,6 +108,7 @@ func (fakeBackend) SCIMCreateGroup(context.Context, string, domain.SCIMGroupChan
 func (fakeBackend) SCIMUpdateGroup(context.Context, string, string, domain.SCIMGroupChange) (domain.SCIMGroup, error) { return domain.SCIMGroup{}, nil }
 func (fakeBackend) SCIMDeleteGroup(context.Context, string, string) error { return nil }
 func (fakeBackend) Audit(context.Context, string, string, string, map[string]any) error { return nil }
+func (fakeBackend) SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SAMLIdentity(context.Context) (saml.Identity, error) { return saml.Identity{}, context.Canceled }
 func (fakeBackend) SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error) { return domain.SAMLServiceProvider{}, context.Canceled }
 func (fakeBackend) ListSAMLServiceProviders(context.Context) ([]domain.SAMLServiceProvider, error) { return nil, nil }

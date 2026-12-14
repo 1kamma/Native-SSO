@@ -366,3 +366,8 @@ CREATE TABLE IF NOT EXISTS radius_sessions (
 );
 CREATE INDEX IF NOT EXISTS radius_sessions_status_idx ON radius_sessions(status,last_update);
 INSERT INTO nativesso_schema(version) VALUES (25) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS saml_sp_security (
+    sp_id text PRIMARY KEY REFERENCES saml_service_providers(id) ON DELETE CASCADE,
+    slo_url text NOT NULL DEFAULT '', signing_cert_pem text NOT NULL DEFAULT ''
+);
+INSERT INTO nativesso_schema(version) VALUES (26) ON CONFLICT (version) DO NOTHING;

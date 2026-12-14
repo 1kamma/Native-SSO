@@ -87,6 +87,7 @@ type Backend interface {
 	SCIMUpdateGroup(context.Context, string, string, domain.SCIMGroupChange) (domain.SCIMGroup, error)
 	SCIMDeleteGroup(context.Context, string, string) error
 	Audit(context.Context, string, string, string, map[string]any) error
+	SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error
 	SAMLIdentity(context.Context) (saml.Identity, error)
 	SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error)
 	ListSAMLServiceProviders(context.Context) ([]domain.SAMLServiceProvider, error)
@@ -263,6 +264,9 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /saml/metadata", h.samlMetadata)
 	h.mux.HandleFunc("GET /saml/sso", h.samlSSO)
 	h.mux.HandleFunc("POST /saml/sso", h.samlSSO)
+	h.mux.HandleFunc("GET /saml/slo", h.samlSLO)
+	h.mux.HandleFunc("POST /saml/slo", h.samlSLO)
+	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
 	h.registerSCIM()
 	h.mux.HandleFunc("GET /login/social/callback", h.socialCallback)
 	h.mux.HandleFunc("GET /login/social/{id}", h.socialStart)

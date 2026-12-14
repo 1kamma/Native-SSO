@@ -6,11 +6,55 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"nativesso/internal/domain"
 	"nativesso/internal/saml"
 )
+
+// verifySAMLRequest enforces request signatures for providers that registered a
+// certificate: a redirect-binding signature in the query, or an enveloped XML
+// signature (HTTP-POST binding). Providers without a certificate are not checked.
+func (h *handler) verifySAMLRequest(r *http.Request, sp domain.SAMLServiceProvider, requestXML []byte) error {
+	if sp.SigningCertPEM == "" { return nil }
+	cert, err := saml.ParseCertificate(sp.SigningCertPEM)
+	if err != nil { return err }
+	if r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "Signature=") { return saml.VerifyRedirectSignature(r.URL.RawQuery, cert) }
+	return saml.VerifyEnvelopedSignature(requestXML, cert)
+}
+
+// samlSLO handles a service provider's LogoutRequest: it ends the user's
+// NativeSSO session and answers with a signed LogoutResponse. It does not yet
+// notify the user's other service providers.
+func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
+	if !h.samlEnabled(w, r) { return }
+	if err := r.ParseForm(); err != nil { http.Error(w, "invalid request", http.StatusBadRequest); return }
+	req, requestXML, err := saml.DecodeLogoutRequest(r.FormValue("SAMLRequest"))
+	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), req.Issuer)
+	if err != nil || sp.SLOURL == "" { http.Error(w, "unknown service provider or no single logout URL registered", http.StatusBadRequest); return }
+	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
+	success := true
+	if session, ok := currentSession(r); ok {
+		if req.NameID == session.User.Email || req.NameID == session.User.ID {
+			if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
+			h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+			_ = h.backend.Audit(r.Context(), session.User.ID, "saml.logout", r.RemoteAddr, map[string]any{"sp": sp.EntityID})
+		} else { success = false } // a different user's session: refuse rather than log the wrong person out
+	}
+	identity, err := h.backend.SAMLIdentity(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	target, err := identity.LogoutResponseURL(h.config.Issuer+"/saml/metadata", sp.SLOURL, req.ID, r.FormValue("RelayState"), success, time.Now())
+	if err != nil { h.internalError(w, err); return }
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func (h *handler) samlSecurity(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, func(s domain.Session) error {
+		return h.backend.SetSAMLServiceProviderSecurity(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("slo_url"), r.FormValue("signing_cert"), r.RemoteAddr)
+	})
+}
 
 type samlPost struct{ ACS, Response, RelayState string }
 
@@ -31,7 +75,7 @@ func (h *handler) samlMetadata(w http.ResponseWriter, r *http.Request) {
 	if !h.samlEnabled(w, r) { return }
 	identity, err := h.backend.SAMLIdentity(r.Context())
 	if err != nil { h.internalError(w, err); return }
-	data, err := identity.Metadata(h.config.Issuer+"/saml/metadata", h.config.Issuer+"/saml/sso")
+	data, err := identity.Metadata(h.config.Issuer+"/saml/metadata", h.config.Issuer+"/saml/sso", h.config.Issuer+"/saml/slo")
 	if err != nil { h.internalError(w, err); return }
 	w.Header().Set("Content-Type", "application/samlmetadata+xml")
 	_, _ = w.Write(data)
@@ -43,11 +87,12 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil { http.Error(w, "invalid request", http.StatusBadRequest); return }
 	encoded, relay := r.FormValue("SAMLRequest"), r.FormValue("RelayState")
 	if encoded == "" || len(relay) > 512 { http.Error(w, "SAMLRequest is required", http.StatusBadRequest); return }
-	req, err := saml.DecodeRequest(encoded)
+	req, requestXML, err := saml.DecodeAuthnRequestXML(encoded)
 	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
 	// Only registered, active providers get assertions, and only at their registered ACS.
 	sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), req.Issuer)
 	if err != nil { http.Error(w, "unknown service provider", http.StatusBadRequest); return }
+	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
 	if req.ACSURL != "" && req.ACSURL != sp.ACSURL { http.Error(w, "AssertionConsumerServiceURL does not match the registration", http.StatusBadRequest); return }
 	session, ok := currentSession(r)
 	// ForceAuthn is satisfied by a sign-in from the last minute, which also ends the redirect loop after re-login.
@@ -59,7 +104,9 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		if req.IsPassive { http.Error(w, "authentication required", http.StatusForbidden); return }
-		next := "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode()
+		// keep the query exactly as received so a redirect-binding signature still verifies after sign-in
+		next := "/saml/sso?" + r.URL.RawQuery
+		if r.Method == http.MethodPost { next = "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode() }
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 		return
 	}

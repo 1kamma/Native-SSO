@@ -386,9 +386,13 @@ Browser SSO with HTTP-Redirect and HTTP-POST AuthnRequests, answers only at the
 registered ACS URL, and signs every assertion (RSA-SHA256, exclusive
 canonicalization) with a self-signed certificate generated on first use. NameID is
 the email address or a persistent user ID; attributes are `uid`, `displayName`,
-`email` and `groups`. Not yet supported: single logout, signed or encrypted
-requests, `IsPassive` responses (refused with 403), custom attribute mappings and
-a SAML SP source. Authentication policies (MFA step-up) are not yet evaluated for
+`email` and `groups`. Single logout (HTTP-Redirect) is supported: a service
+provider's signed `LogoutRequest` ends the user's NativeSSO session and is answered
+with a signed `LogoutResponse`; other providers are not notified. Per provider you
+can register a request-signing certificate (then unsigned or wrongly signed
+requests are refused, for redirect and enveloped signatures alike). Not yet
+supported: encrypted assertions, `IsPassive` responses (refused with 403), custom
+attribute mappings, fan-out logout and a SAML SP source. Authentication policies (MFA step-up) are not yet evaluated for
 SAML sign-in.
 
 ## SCIM 2.0

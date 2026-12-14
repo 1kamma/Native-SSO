@@ -37,8 +37,8 @@ Status is taken from the roadmap text only; verify against code before starting 
 
 ## Milestone 3 — finish
 
-- [x] SAML 2.0 identity provider (Web Browser SSO, signed assertions, metadata; verified with goxmldsig and xmlsec1). Open: single logout, request signing/encryption, custom attribute mappings, MFA policy evaluation
-- [ ] SAML 2.0 source
+- [x] SAML 2.0 identity provider (Web Browser SSO, signed assertions, metadata; verified with goxmldsig and xmlsec1). Single logout and request-signature verification done. Open: encryption, custom attribute mappings, fan-out logout, MFA policy evaluation
+- [ ] SAML 2.0 source (not started; deliberately deferred)
 - [x] SCIM 2.0 provider (`/scim/v2` Users/Groups, filters, PATCH dialects, service-account tokens)
 - [x] SCIM 2.0 source (pull sync via the `scim-sync` task; no push, no incremental sync)
 - [x] Forward-auth and reverse-proxy outpost (`/admin/proxy`; nginx/Traefik/Caddy; group check per request). Open: per-path policies, multi-host apps, credential injection

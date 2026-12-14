@@ -1,0 +1,143 @@
+package httpserver
+
+import (
+	"bytes"
+	"compress/flate"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/beevik/etree"
+	dsig "github.com/russellhaering/goxmldsig"
+
+	"nativesso/internal/saml"
+)
+
+const spSLO = "https://sp.example.com/slo"
+
+func deflateB64(xml string) string {
+	var buf bytes.Buffer
+	w, _ := flate.NewWriter(&buf, flate.BestCompression)
+	w.Write([]byte(xml))
+	w.Close()
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// signedQuery builds a redirect-binding query signed with key.
+func signedQuery(param, encoded, relay string, key *rsa.PrivateKey) string {
+	parts := []string{param + "=" + url.QueryEscape(encoded)}
+	if relay != "" { parts = append(parts, "RelayState="+url.QueryEscape(relay)) }
+	parts = append(parts, "SigAlg="+url.QueryEscape("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"))
+	digest := sha256.Sum256([]byte(strings.Join(parts, "&")))
+	sig, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	return strings.Join(append(parts, "Signature="+url.QueryEscape(base64.StdEncoding.EncodeToString(sig))), "&")
+}
+
+func logoutRequestXML(id, issuer, nameID string) string {
+	return `<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="2026-12-14T10:00:00Z"><saml:Issuer>` + issuer + `</saml:Issuer><saml:NameID>` + nameID + `</saml:NameID></samlp:LogoutRequest>`
+}
+
+func authnXML(id string) string {
+	return `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="2026-12-14T10:00:00Z"><saml:Issuer>` + spEntity + `</saml:Issuer></samlp:AuthnRequest>`
+}
+
+func certPEM(der []byte) string { return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})) }
+
+func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+	sps, _ := f.db.ListSAMLServiceProviders(ctx)
+	spID := sps[0].ID
+	spKey, err := saml.NewIdentity()
+	if err != nil { t.Fatal(err) }
+	if err = f.db.SetSAMLServiceProviderSecurity(ctx, admin.ID, spID, "http://not-https.example.com/slo", "", ""); err == nil { t.Fatal("accepted an insecure SLO URL") }
+	if err = f.db.SetSAMLServiceProviderSecurity(ctx, admin.ID, spID, spSLO, "not a certificate", ""); err == nil { t.Fatal("accepted garbage as a certificate") }
+	if err = f.db.SetSAMLServiceProviderSecurity(ctx, admin.ID, spID, spSLO, certPEM(spKey.CertDER), ""); err != nil { t.Fatal(err) }
+	f.login()
+
+	get := func(query string) (*http.Response, string) { return f.page("/saml/sso?" + query) }
+
+	// unsigned request from a provider that registered a certificate: refused
+	if resp, _ := get("SAMLRequest=" + url.QueryEscape(deflateB64(authnXML("_a")))); resp.StatusCode != http.StatusBadRequest { t.Errorf("unsigned: %d", resp.StatusCode) }
+	// correctly signed: accepted
+	good := signedQuery("SAMLRequest", deflateB64(authnXML("_b")), "relay-1", spKey.Key)
+	if resp, body := get(good); resp.StatusCode != http.StatusOK || !strings.Contains(body, "SAMLResponse") { t.Fatalf("signed request: %d %s", resp.StatusCode, body) }
+	// tampered RelayState, wrong key
+	tampered := strings.Replace(good, "relay-1", "relay-2", 1)
+	if resp, _ := get(tampered); resp.StatusCode != http.StatusBadRequest { t.Errorf("tampered query: %d", resp.StatusCode) }
+	other, _ := saml.NewIdentity()
+	if resp, _ := get(signedQuery("SAMLRequest", deflateB64(authnXML("_c")), "", other.Key)); resp.StatusCode != http.StatusBadRequest { t.Errorf("wrong signing key: %d", resp.StatusCode) }
+	// a signature over a different message cannot be replayed onto a new request
+	parts := strings.Split(good, "&")
+	forged := "SAMLRequest=" + url.QueryEscape(deflateB64(authnXML("_forged"))) + "&" + strings.Join(parts[1:], "&")
+	if resp, _ := get(forged); resp.StatusCode != http.StatusBadRequest { t.Errorf("replayed signature: %d", resp.StatusCode) }
+
+	// POST-binding style: enveloped XML signature
+	doc := etree.NewDocument()
+	_ = doc.ReadFromString(authnXML("_env"))
+	sctx := dsig.NewDefaultSigningContext(dsig.TLSCertKeyStore(tls.Certificate{Certificate: [][]byte{spKey.CertDER}, PrivateKey: spKey.Key}))
+	sctx.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
+	signed, err := sctx.SignEnveloped(doc.Root())
+	if err != nil { t.Fatal(err) }
+	doc2 := etree.NewDocument()
+	doc2.SetRoot(signed)
+	xmlBytes, _ := doc2.WriteToBytes()
+	if resp, _ := get("SAMLRequest=" + url.QueryEscape(base64.StdEncoding.EncodeToString(xmlBytes))); resp.StatusCode != http.StatusOK { t.Errorf("enveloped signature: %d", resp.StatusCode) }
+
+	// signed request survives the sign-in redirect (signature params are preserved)
+	anon := newOIDCFixture(t)
+	aAdmin, _ := anon.db.UserByUsername(ctx, "admin")
+	_ = anon.db.CreateSAMLServiceProvider(ctx, aAdmin.ID, spEntity, "Example SP", spACS, "email", "")
+	aSPs, _ := anon.db.ListSAMLServiceProviders(ctx)
+	_ = anon.db.SetSAMLServiceProviderSecurity(ctx, aAdmin.ID, aSPs[0].ID, spSLO, certPEM(spKey.CertDER), "")
+	signedQ := signedQuery("SAMLRequest", deflateB64(authnXML("_d")), "r", spKey.Key)
+	resp, _ := anon.page("/saml/sso?" + signedQ)
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	if loc.Path != "/login" { t.Fatalf("anonymous: %v", loc) }
+	anon.login()
+	if resp, body := anon.page(loc.Query().Get("next")); resp.StatusCode != http.StatusOK || !strings.Contains(body, "SAMLResponse") { t.Errorf("signed request after sign-in: %d", resp.StatusCode) }
+
+	// single logout: signed LogoutRequest ends the session and answers with a signed LogoutResponse
+	logout := func(xml, relay string, key *rsa.PrivateKey) (*http.Response, string) {
+		return f.page("/saml/slo?" + signedQuery("SAMLRequest", deflateB64(xml), relay, key))
+	}
+	if resp, _ := f.page("/saml/slo?SAMLRequest=" + url.QueryEscape(deflateB64(logoutRequestXML("_x", spEntity, "admin@example.com")))); resp.StatusCode != http.StatusBadRequest { t.Errorf("unsigned logout: %d", resp.StatusCode) }
+	resp, _ = logout(logoutRequestXML("_y", spEntity, "someone-else@example.com"), "", spKey.Key)
+	if resp.StatusCode != http.StatusSeeOther { t.Fatalf("mismatched logout: %d", resp.StatusCode) }
+	if r, _ := f.page("/account/security"); r.StatusCode != http.StatusOK { t.Fatal("a logout request for another user ended this session") }
+	if !strings.Contains(decodeLogoutStatus(t, resp.Header.Get("Location")), "Requester") { t.Error("mismatched logout must not report Success") }
+
+	resp, _ = logout(logoutRequestXML("_z", spEntity, "admin@example.com"), "bye", spKey.Key)
+	target := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(target, spSLO+"?") { t.Fatalf("logout: %d %q", resp.StatusCode, target) }
+	if r, _ := f.page("/account/security"); r.StatusCode == http.StatusOK { t.Error("the session survived single logout") }
+	status := decodeLogoutStatus(t, target)
+	if !strings.Contains(status, "Success") || !strings.Contains(status, `InResponseTo="_z"`) { t.Errorf("response: %s", status) }
+	// the response is signed by the IdP certificate from the metadata
+	u, _ := url.Parse(target)
+	if err := saml.VerifyRedirectSignature(u.RawQuery, f.samlIDPCert()); err != nil { t.Errorf("LogoutResponse signature: %v", err) }
+	if !strings.Contains(u.RawQuery, "RelayState=bye") { t.Error("RelayState not echoed") }
+	if _, body := f.page("/saml/metadata"); !strings.Contains(body, "SingleLogoutService") { t.Error("metadata does not advertise single logout") }
+}
+
+func decodeLogoutStatus(t *testing.T, target string) string {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil { t.Fatal(err) }
+	raw, err := base64.StdEncoding.DecodeString(u.Query().Get("SAMLResponse"))
+	if err != nil { t.Fatal(err) }
+	data, _ := io.ReadAll(flate.NewReader(bytes.NewReader(raw)))
+	return string(data)
+}

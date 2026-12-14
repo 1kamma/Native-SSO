@@ -44,7 +44,7 @@ type AuthnRequest struct {
 func DecodeRequest(encoded string) (AuthnRequest, error) {
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil { return AuthnRequest{}, fmt.Errorf("SAMLRequest is not valid base64") }
-	data, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(raw)), maxRequestBytes+1))
+	data, err := readLimited(flate.NewReader(bytes.NewReader(raw)))
 	if err != nil || len(data) == 0 { data = raw }
 	if len(data) > maxRequestBytes { return AuthnRequest{}, fmt.Errorf("SAMLRequest is too large") }
 	doc := etree.NewDocument()
@@ -77,7 +77,7 @@ func NewIdentity() (Identity, error) {
 }
 
 // Metadata renders the IdP metadata document.
-func (id Identity) Metadata(entityID, ssoURL string) ([]byte, error) {
+func (id Identity) Metadata(entityID, ssoURL, sloURL string) ([]byte, error) {
 	doc := etree.NewDocument()
 	root := doc.CreateElement("md:EntityDescriptor")
 	root.CreateAttr("xmlns:md", nsMetadata)
@@ -90,6 +90,11 @@ func (id Identity) Metadata(entityID, ssoURL string) ([]byte, error) {
 	key.CreateAttr("use", "signing")
 	cert := key.CreateElement("ds:KeyInfo").CreateElement("ds:X509Data").CreateElement("ds:X509Certificate")
 	cert.SetText(base64.StdEncoding.EncodeToString(id.CertDER))
+	if sloURL != "" {
+		slo := idp.CreateElement("md:SingleLogoutService")
+		slo.CreateAttr("Binding", bindingRedirect)
+		slo.CreateAttr("Location", sloURL)
+	}
 	for _, format := range []string{NameIDEmail, NameIDPersistent} { idp.CreateElement("md:NameIDFormat").SetText(format) }
 	for _, binding := range []string{bindingRedirect, bindingPOST} {
 		sso := idp.CreateElement("md:SingleSignOnService")
@@ -187,3 +192,5 @@ func (id Identity) SignedResponse(a Assertion, now time.Time) ([]byte, error) {
 	as.InsertChildAt(1, sig)
 	return doc.WriteToBytes()
 }
+
+func readLimited(r io.Reader) ([]byte, error) { return io.ReadAll(io.LimitReader(r, maxRequestBytes+1)) }

@@ -258,6 +258,7 @@ type SAMLServiceProvider struct {
 	ID, EntityID, Name, ACSURL, NameIDFormat string
 	Active                                   bool
 	CreatedAt                                time.Time
+	SLOURL, SigningCertPEM                   string
 }
 
 // ScheduledTask is a recurring maintenance job run by the worker role.
