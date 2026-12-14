@@ -1,0 +1,192 @@
+# Human review and evaluation checklist
+
+Use this before adopting NativeSSO, after each upgrade, and before enabling a new protocol.
+Automated tests pass in the repository, but **they only test NativeSSO against itself**. Items marked
+**[INTEROP]** have never been verified against third-party products and must be checked by a person.
+
+How to use: work in a **staging** copy with PostgreSQL. Tick each box, write the evidence (screenshot,
+log line, ticket) in the Notes column, mark failures **FAIL** and open an issue. Do not skip the
+negative checks (things that must be refused).
+
+Reviewer: ____________  Date: ____________  Version (`nativesso version`): ____________
+Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-like
+
+---------------------------------------------------------------------
+
+## A. Pre-flight
+
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | `go test ./...` (or CI) is green; with `NATIVESSO_TEST_POSTGRES_URL` set it is also green | all packages `ok` | |
+| ☐ | Binary checksum/signature matches the release | identical | |
+| ☐ | HTTPS in front of the server; `NATIVESSO_ISSUER` is the public HTTPS URL | `GET /health/ready` = 200 over HTTPS | |
+| ☐ | `NATIVESSO_ENCRYPTION_KEY` set (32 bytes) and stored **separately** from backups | MFA enrolment works | |
+| ☐ | Only the protocols you need are enabled | other endpoints return 404 | |
+| ☐ | A restore from backup into a scratch instance succeeds (see F2) | login works afterwards | |
+
+## B. Identity and access
+
+| ☐ | Check | Steps | Expected | Notes |
+| --- | --- | --- | --- | --- |
+| ☐ | First administrator | Complete `/setup` | Admin can sign in; `/setup` is no longer usable | |
+| ☐ | User lifecycle | Create user; disable; enable; reset password | Disabled user's open session ends at once; old password stops working after reset | |
+| ☐ | Last-admin protection | Try to disable yourself / the last admin | Refused | |
+| ☐ | Nested groups | Create A ⊃ B ⊃ C, add user to C | User is effectively a member of A (see claims/proxy/LDAP) | |
+| ☐ | Cycle rejected | Nest A inside C | Refused | |
+| ☐ | Scoped RBAC | Role with `applications.write@application:X` for user U | U sees/edits only X; cannot create applications; cannot see Y | |
+| ☐ | Role removal | Unassign / delete role | Access disappears on next request | |
+| ☐ | Service account | Create, use token on `/api/v1/whoami`, rotate, disable | Old token rejected after rotate; disabled token rejected | |
+| ☐ | Audit trail | Perform the steps above | Each appears in `/admin/audit` with actor | |
+
+## C. Authentication
+
+| ☐ | Check | Steps | Expected | Notes |
+| --- | --- | --- | --- | --- |
+| ☐ | TOTP | Enrol, sign out/in, use a recovery code once | Code accepted; same recovery code refused the second time | |
+| ☐ | Passkey | Register and sign in with a real device/browser | Works; wrong origin impossible | |
+| ☐ | MFA policy | Policy "all users, admin context" | Non-MFA admin cannot use admin pages until enrolled | |
+| ☐ | Password recovery (SMTP on) | Request reset for a real mailbox | Mail arrives; link works once, within 30 min; same message for unknown user | |
+| ☐ | Recovery negative checks | Reuse link; use expired link; request for an LDAP/SCIM/social user | All refused / no mail | |
+| ☐ | Login throttle | 6 wrong passwords for one user | 429 with Retry-After; other users unaffected; clears after 15 min | |
+| ☐ | New-location notice | Sign in from a different network | Audit `auth.new_location`; mail if SMTP configured | |
+
+## D. Providers
+
+### D1 OpenID Connect (needs `NATIVESSO_OIDC_ENABLED=true`)
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | **[INTEROP]** Real relying party (your actual app/library) completes code flow with PKCE | Login succeeds, ID token validated by the library | |
+| ☐ | Redirect URI mismatch, missing PKCE, `plain` PKCE, unknown client | All refused; no redirect to an unregistered URI | |
+| ☐ | Code reuse; refresh token reuse after rotation; revoked token | Refused | |
+| ☐ | Claim mappings and `groups` scope | Expected claims appear in ID token and userinfo | |
+| ☐ | `prompt=login`, `max_age` | Forces re-authentication | |
+| ☐ | **[INTEROP]** OpenID conformance suite (`docs/CONFORMANCE.md`) | Record result: ______ | |
+
+### D2 SAML identity provider
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | **[INTEROP]** Import `/saml/metadata` into a real SP; SP-initiated login | SP accepts the signed assertion; attributes arrive | |
+| ☐ | **[INTEROP]** Single logout from the SP | Session ends; SP receives LogoutResponse | |
+| ☐ | SP with signing certificate registered; send an unsigned request | Refused | |
+| ☐ | Certificate rotation: stage → SP re-imports → activate | Logins keep working; old cert stays in metadata 30 days | |
+
+### D3 SCIM provider
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | **[INTEROP]** Azure AD / Okta (or your IdP) provisions, updates, deactivates a user and a group | Matches the IdP's provisioning log; no errors | |
+| ☐ | Attempt to change an administrator over SCIM | 403 | |
+| ☐ | Token without write permission | 403 on POST/PATCH | |
+
+### D4 LDAP server
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | **[INTEROP]** Your real LDAP client/app (e.g. a VPN, Jenkins, mail server) binds and searches | Works with StartTLS/LDAPS; attribute mapping suits the client (try "AD style") | |
+| ☐ | Paged search over more entries than the page size | All entries, no duplicates | |
+| ☐ | Bind-group policy | Non-member bind fails like bad credentials | |
+| ☐ | Anonymous search with attribute whitelist | Hidden attributes invisible, including through filters | |
+| ☐ | Plain LDAP on a non-loopback address | Refused at configuration | |
+
+### D5 RADIUS server
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | **[INTEROP]** Real device (switch/VPN/Wi-Fi controller) authenticates with PAP | Accept; reply attributes (VLAN/Filter-Id) applied | |
+| ☐ | **[INTEROP]** MFA user: device shows the challenge prompt and accepts the code | Accept only with the correct code; password alone never accepted | |
+| ☐ | Per-client required group | Non-member rejected | |
+| ☐ | Accounting start/interim/stop | Session appears, then shows stopped with counters | |
+
+## E. Consumers (sources)
+
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | **[INTEROP]** Social/OIDC source with your real provider (Google/Microsoft/Keycloak) | Sign-in works; no automatic linking to an existing local account with the same email | |
+| ☐ | Domain restriction with an unverified email | Refused | |
+| ☐ | **[INTEROP]** SAML source with your real IdP | Works; tampered/replayed/other-key responses refused | |
+| ☐ | **[INTEROP]** SCIM source from your real SCIM server | Users/groups appear; clashes skipped; removed users disabled | |
+| ☐ | LDAP source | Sync preview correct; sync; bind with directory password; disabled when removed | |
+| ☐ | **[INTEROP]** External RADIUS source with a token server | Challenge page appears; correct answer signs in; wrong answer fails | |
+| ☐ | Linking/unlinking in Account security | A created account cannot unlink its only provider | |
+
+## F. Operations
+
+| ☐ | Check | Steps | Expected | Notes |
+| --- | --- | --- | --- | --- |
+| ☐ | F1 Backup | `nativesso backup` while running; `backup-verify` | integrity ok; mode 0600 | |
+| ☐ | F2 Restore drill | Restore into a scratch host with the **same** encryption key | Users, MFA, apps work; with a wrong key MFA fails cleanly | |
+| ☐ | F3 Key rotation | `admin rotate-signing-key`; then encryption-key rotation | Old tokens validate for 24 h; MFA still works after switching key | |
+| ☐ | F4 Update | Sign, verify, apply a newer binary; rollback | Services restart on new version; rollback restores old | |
+| ☐ | F5 HA | Two servers + two workers on PostgreSQL behind a load balancer; stop one node | Users stay signed in; email/webhook still delivered | |
+| ☐ | F6 Readiness | Stop the database | `/health/ready` = 503; `/health/live` = 200; recovers by itself | |
+| ☐ | F7 Email/webhooks | Notification rule for `auth.*`; trigger events | Mail / signed webhook delivered; failures retried | |
+| ☐ | F8 Blueprints | `blueprint apply --dry-run` then apply twice | Second apply changes nothing | |
+| ☐ | F9 Scheduled tasks | *Run now* on `cleanup`; enable `pki-expiry` | Status recorded with timing | |
+
+## G. Outpost (protecting applications)
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | **[INTEROP]** nginx / Traefik / Caddy snippet from the README protects a real app | Anonymous → sign-in; signed-in → app with identity headers | |
+| ☐ | Required group; remove user from group | Access lost on the next request | |
+| ☐ | Client-supplied `X-NativeSSO-User` header | Overwritten/stripped | |
+| ☐ | Session cookie not forwarded to the upstream (proxy mode) | Confirmed in upstream logs | |
+| ☐ | WebSockets through proxy mode (if used) | **Not tested by us**: verify | |
+
+## H. Private PKI
+
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | Create root (file or external key) and an issuing CA | Chain verifies with `openssl verify` | |
+| ☐ | Profile with a custom OID extension | Present in issued cert (`openssl x509 -text`) | |
+| ☐ | Request → approve by a different user | Issued; own approval refused | |
+| ☐ | **[INTEROP]** Install the trust bundle on a client; use the cert for TLS/S-MIME/code signing as intended | Accepted by the real consumer | |
+| ☐ | Revoke; fetch CRL and OCSP (`openssl ocsp`) | Revoked status; CRL lists the serial | |
+| ☐ | **[INTEROP]** Clients actually honour CRL/OCSP URLs in your environment | Verified | |
+| ☐ | External signer (if used) | Key never on the NativeSSO host; swapped key refused | |
+| ☐ | Expiry warnings | `pki.certificate_expiring` event before expiry | |
+
+## I. Security review
+
+| ☐ | Check | Notes |
+| --- | --- | --- |
+| ☐ | Clear-text secrets in the database are acceptable to your policy, or database/backup encryption is in place | |
+| ☐ | Admin accounts all have MFA or policy enforces it | |
+| ☐ | Only required ports exposed (UDP 1812/1813 and 389/636 only if used) | |
+| ☐ | Reverse-proxy address issue understood for throttling | |
+| ☐ | Penetration test / external review performed or scheduled | |
+| ☐ | Data-protection review (personal data: usernames, emails, IPs in audit log) | |
+| ☐ | Incident process: how to revoke a service account, rotate keys, restore | |
+
+---------------------------------------------------------------------
+
+## Evaluation sheet
+
+Score each criterion from 1 (unacceptable) to 5 (excellent) for **your** environment. Multiply by the weight.
+
+| Criterion | Weight | Score 1–5 | Weighted | Comments |
+| --- | --- | --- | --- | --- |
+| Meets required protocols (from D, E) | 5 | | | |
+| Interoperability with your real systems ([INTEROP] items) | 5 | | | |
+| Security posture (section I) | 5 | | | |
+| Operability: backup, restore, updates, HA (section F) | 4 | | | |
+| Administrator experience (UI clarity, effort) | 3 | | | |
+| End-user experience (sign-in, MFA, recovery) | 3 | | | |
+| Documentation quality | 2 | | | |
+| Maturity / risk (conformance not run, limitations accepted) | 4 | | | |
+| Total cost of ownership vs alternatives | 3 | | | |
+| **Total** (max 170) | | | | |
+
+Suggested reading: ≥ 140 adopt; 110–139 adopt for limited scope with conditions; < 110 do not adopt yet.
+
+### Go / no-go gates (all must be ✔ for production)
+☐ Restore drill passed (F2)  ☐ Every protocol you will use has its **[INTEROP]** check passed
+☐ Administrators protected by MFA  ☐ Encryption key and backups stored separately
+☐ Monitoring on `/health/ready` and audit/notification rules in place  ☐ Rollback procedure rehearsed (F4)
+☐ Known limitations (security-and-limits.md) accepted in writing
+
+### Sign-off
+
+| Role | Name | Decision (adopt / conditions / reject) | Date | Signature |
+| --- | --- | --- | --- | --- |
+| Security reviewer | | | | |
+| Operations owner | | | | |
+| Business owner | | | | |
+
+Conditions and follow-ups: ____________________________________________________________

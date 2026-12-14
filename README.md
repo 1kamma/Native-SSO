@@ -5,18 +5,31 @@ static Go binary per architecture. One artifact runs `server`, `worker` and
 future migration/outpost roles. It targets PostgreSQL or SQLite and systemd without
 Docker, an extracted runtime, Python or a Linux root filesystem bundle.
 
+## Documentation
+
+| | English | עברית |
+| --- | --- | --- |
+| Overview and quick start | [docs/en/README.md](docs/en/README.md) | [docs/he/README.md](docs/he/README.md) |
+| Administration guide | [docs/en/administration.md](docs/en/administration.md) | [docs/he/administration.md](docs/he/administration.md) |
+| Operations guide | [docs/en/operations.md](docs/en/operations.md) | [docs/he/operations.md](docs/he/operations.md) |
+| Security model and limitations | [docs/en/security-and-limits.md](docs/en/security-and-limits.md) | [docs/he/security-and-limits.md](docs/he/security-and-limits.md) |
+| **Human review checklist and evaluation sheet** | [docs/en/REVIEW-CHECKLIST.md](docs/en/REVIEW-CHECKLIST.md) | [docs/he/REVIEW-CHECKLIST.md](docs/he/REVIEW-CHECKLIST.md) |
+
+Engineering notes: [ROADMAP](docs/ROADMAP.md), [TASKS](docs/TASKS.md), [HA](docs/HA.md),
+[OIDC conformance](docs/CONFORMANCE.md). The sections below are feature-by-feature reference
+notes written while the features were built.
+
 ## Current status
 
-This repository contains the platform foundation and the first interactive
-identity-management slice: initial administrator setup, password login,
-PostgreSQL- or SQLite-backed sessions, user creation, audit events and an
-embedded admin interface. The directory supports cycle-safe nested groups,
-RBAC roles inherited through group ancestry, service accounts and an audit
-event viewer. Milestone 1 also includes an experimental OIDC
-authorization-code provider with mandatory S256 PKCE, consent, rotating refresh
-tokens, UserInfo, discovery, JWKS and RS256 ID tokens. It remains disabled by
-default until conformance and upgrade testing are complete. See
-[docs/ROADMAP.md](docs/ROADMAP.md) for the remaining work.
+NativeSSO covers identity management (users, nested groups, scoped RBAC, service accounts,
+audit), authentication (passwords, TOTP, passkeys, policies, recovery, throttling), provider
+protocols (OIDC, SAML, SCIM, LDAP, RADIUS), federation sources (social OIDC, SAML, SCIM, LDAP,
+RADIUS), an application-protecting outpost, automation (tasks, notifications, blueprints),
+operations tooling (backup, key rotation, signed updates, branding, HA groundwork) and a
+private PKI. Tests pass on SQLite and PostgreSQL. **Not yet verified:** the OpenID conformance
+suite and interoperability with third-party products; read the
+[limitations](docs/en/security-and-limits.md) and run the
+[review checklist](docs/en/REVIEW-CHECKLIST.md) before relying on it.
 
 ## Development
 

@@ -1,0 +1,48 @@
+# Security model and limitations
+
+## Security properties that are implemented
+* **Passwords:** Argon2id; minimum length 12; constant-time-style dummy verification for unknown users.
+* **Sessions:** random tokens stored hashed; CSRF tokens on every state-changing form; `HttpOnly`,
+  `Secure` (HTTPS) cookies; strict security headers and CSP.
+* **MFA:** TOTP secrets encrypted with AES-GCM bound to the user; replay protection; single-use recovery
+  codes; passkeys with origin/RP-ID binding and counter checks; policies can require MFA per context.
+* **OIDC:** mandatory S256 PKCE, exact redirect matching, single-use codes, rotating refresh tokens,
+  revocation, errors redirected only after the redirect URI is verified.
+* **Account takeover resistance:** external identities (social, SAML, SCIM, RADIUS, LDAP) are never attached
+  to existing local accounts by name or email; recovery excludes externally managed accounts; password
+  reset/disable revoke sessions and tokens at once; administrators cannot be changed over SCIM.
+* **Login abuse:** throttling per username/address, new-location notices.
+* **Federation validation:** OIDC ID tokens (RS256/ES256 only), SAML responses (signature on the signed
+  element only, audience, recipient, time window, `InResponseTo`, one use).
+* **Outbound requests** to admin-configured URLs refuse redirects and link-local addresses.
+* **RBAC:** least privilege with per-object scopes; PKI duties separated (a requester can never approve).
+* **Auditing:** all administrative and authentication events.
+* **Secrets at rest:** MFA secrets and software CA keys are encrypted; most connector secrets are **not**.
+
+## Things administrators must know
+* Connector secrets (LDAP bind password, RADIUS shared secrets, webhook secrets, SCIM/social client
+  secrets, OIDC/SAML private signing keys) are stored in the database **in clear text**. Protect the
+  database and every backup.
+* **Behind a reverse proxy**, source-address based controls (throttling, new-location) see the proxy's address.
+* **Social/SAML account creation without a domain restriction** trusts the provider to name only people you
+  want. Restrict by verified email domain.
+* The `file` CA key backend stores a PEM key on disk (mode 0600); the `software` backend needs the encryption key.
+* Backups contain secrets; the encryption key must be backed up separately.
+
+## Not implemented (by design or not yet)
+
+| Area | Missing |
+| --- | --- |
+| OIDC | Official conformance run; request objects; implicit/hybrid; dynamic registration; remembered consent; `email_verified` always false |
+| SAML provider | Encrypted assertions; IdP-initiated variants beyond the basic flow; fan-out logout to other providers |
+| SAML source | IdP-initiated login; signed requests; encrypted assertions; logout |
+| SCIM | Bulk, sort, ETags, compound filters, push (source is pull-only) |
+| LDAP | Write operations; Kerberos/GSSAPI; incremental change tracking for the LDAP *source* |
+| RADIUS | CHAP, MS-CHAPv2 and EAP (impossible without reversible passwords); proxy routing |
+| Outpost | Per-path policies; several hostnames per app; credential injection; single logout |
+| PKI | Native PKCS#11; ACME/SCEP/EST enrollment; name constraints; certificate templates beyond profiles |
+| Platform | Visual flow/stage designer; Terraform provider; device posture; enterprise connectors; database failover tooling; logos in branding; real multi-tenant data isolation |
+| Verification | Third-party interoperability (Azure AD/Okta, commercial SPs, network devices, proxies) |
+
+## Reporting vulnerabilities
+See `SECURITY.md` in the repository root.

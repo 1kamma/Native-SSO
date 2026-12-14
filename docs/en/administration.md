@@ -1,0 +1,148 @@
+# Administration guide
+
+Sign in at `/login`, then use the left menu of the admin interface (`/admin`). Every
+administrative page is protected by a **permission**; the first administrator has all of them.
+Settings that need a restart (LDAP/RADIUS listeners) say so on the page.
+
+## 1. Identity
+
+### Users (`/admin`) — `users.read`, `users.write`
+Create users, **disable/enable** them and **reset passwords**. Disabling or resetting a password
+ends all of the user's sessions and OIDC tokens immediately. You cannot disable yourself or the
+last active administrator.
+
+### Groups (`/admin/groups`) — `groups.read`, `groups.write`
+Groups can contain users and other groups (cycles are rejected). Each group lists its members
+and child groups with *remove* buttons. Membership is inherited through nesting everywhere
+(RBAC, claims, SAML attributes, proxy access, RADIUS policy, LDAP).
+
+### Roles and RBAC (`/admin/roles`) — `roles.manage`
+A role is a set of permissions assigned to users, groups or service accounts. Permissions are
+global (e.g. `users.write`) or **scoped to one object**:
+
+* `applications.read|write@application:<id>` — one OIDC application
+* `groups.read|write@group:<id>` — one group and its nested groups
+
+The role form has a "Scoped permissions" section with a checkbox per object. A scoped grant never
+acts as a global one, and write does not imply read. Roles can be deleted and unassigned.
+
+Permission names: `users.read/write`, `groups.read/write`, `applications.read/write`,
+`service-accounts.read/write`, `audit.read`, `roles.manage`, `policies.manage`, `ldap.manage`,
+`radius.manage`, `tasks.manage`, `notifications.manage`, `scim.manage`, `social.manage`,
+`proxy.manage`, `branding.manage`, `pki.admin`, `pki.request`, `pki.approve`, `pki.read`.
+
+### Service accounts (`/admin/service-accounts`)
+Machine identities with a bearer token (shown once) and roles. *Disable* blocks the token;
+*Rotate token* issues a new one and revokes the old. Used by SCIM and by `/api/v1/whoami`.
+
+### Audit log (`/admin/audit`) — `audit.read`
+Every administrative and authentication event. Notification rules (below) can forward events.
+
+## 2. Authentication
+
+### Account security (`/account/security`) — every user
+TOTP authenticator with ten single-use recovery codes, passkeys, and linking/unlinking of
+external sign-in providers (social and SAML).
+
+### Authentication policies (`/admin/policies`) — `policies.manage`
+Require MFA, with a maximum age, for the contexts *login*, *oidc* or *admin*, for everyone,
+administrators or holders of a permission. Users without a usable factor are refused.
+
+### Password recovery
+When SMTP is configured, `/login/forgot` emails a single-use link valid 30 minutes (one request per
+account per two minutes; identical answer whether or not the account exists). A reset signs the
+user out everywhere and never bypasses MFA. Accounts managed by LDAP, RADIUS, SCIM or social/SAML
+sign-in are excluded. Without SMTP use `nativesso admin reset-password`.
+
+### Login risk controls
+Web password sign-in is throttled (5 failures per username+address, 20 per username, 40 per
+address, per 15 minutes) and a sign-in from a network the account has not used in 90 days is
+audited and, with email configured, mailed to the user.
+
+## 3. NativeSSO as a provider
+
+### OpenID Connect (`/admin/applications`) — `applications.read/write` (scopable)
+Requires `NATIVESSO_OIDC_ENABLED=true`. Register applications (confidential or public/PKCE),
+exact redirect URIs, then per application: **edit**, **rotate secret**, **delete**, and
+**claim mappings** (map `username`, `email`, `display_name`, `user_id`, `is_admin`, `groups` or a
+static value to any non-reserved claim). The `groups` scope adds a `groups` claim.
+Endpoints are listed in `/.well-known/openid-configuration`; tokens can be revoked at
+`/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
+
+### SAML 2.0 identity provider (`/admin/saml`) — `applications.read/write`
+Requires `NATIVESSO_SAML_ENABLED=true`. Give service providers `/saml/metadata`, register each one
+(entity ID, ACS URL, NameID format email/persistent). Assertions are signed (RSA-SHA256). Per
+provider you can set a **single logout URL** and a **request-signing certificate** (then unsigned or
+wrongly signed requests are refused). **Signing certificate rotation:** *Stage* a new key (published
+next to the current one), let providers re-import the metadata, then *Activate* it; the old one stays
+published 30 days.
+
+### SCIM 2.0 provider (`/scim/v2`) — `scim` enabled by `NATIVESSO_SCIM_ENABLED=true`
+Point an identity provider (Azure AD, Okta, …) at `https://<issuer>/scim/v2` with a service-account
+token whose role has `users.read/write` and `groups.read/write`. Users and groups: list, get, create,
+PUT, PATCH, DELETE (user DELETE deactivates). Administrators cannot be changed over SCIM.
+
+### LDAP/LDAPS server (`/admin/ldap`) — `ldap.manage`
+Read-only virtual directory (`dc=…`, `ou=users`, `ou=groups`), simple and SASL PLAIN bind, paged
+results, substring filters, StartTLS/LDAPS, optional Active Directory style attributes
+(`sAMAccountName`, `userPrincipalName`, `memberOf`), **bind group** (only members may bind) and an
+**anonymous attribute whitelist**. Run with `nativesso ldap`; restart after changes.
+
+### RADIUS server (`/admin/radius`, `/admin/radius/policy`, `/admin/radius/sessions`) — `radius.manage`
+Clients by CIDR with per-client secrets; PAP. Users with a second factor receive an
+**Access-Challenge** and must answer it; a per-client required group; reply attributes (standard
+and vendor-specific) per client/group; accounting sessions are tracked and listed. CHAP, MS-CHAPv2
+and EAP are not supported. Run with `nativesso radius`.
+
+## 4. NativeSSO as a consumer (sources)
+
+| Source | Page | Notes |
+| --- | --- | --- |
+| LDAP / RADIUS | `/admin/sources` | LDAP: TLS verification, preview, scheduled sync, bind authentication. RADIUS: PAP, JIT users, **Access-Challenge** answered on the sign-in page |
+| Social OIDC | `/admin/social` (`social.manage`) | Any OIDC provider with discovery; PKCE; RS256/ES256 ID tokens; optional account creation (domain restriction needs a verified email) |
+| SAML | `/admin/saml/sources` (`social.manage`) | SP-initiated; strict response validation; optional account creation |
+| SCIM | `/admin/scim` (`scim.manage`) | Pulls users/groups; collisions are skipped, never taken over; removed users are disabled |
+
+**Linking rule (social and SAML):** an external identity is never attached to an existing local
+account by name or email. Users link explicitly from *Account security*; accounts created by a
+provider have no password and cannot unlink their only provider.
+
+## 5. Protecting applications without SSO — proxy outpost (`/admin/proxy`, `proxy.manage`)
+Register an application (external URL, mode, optional required group, session length).
+*Forward* mode: your reverse proxy calls `/outpost.nativesso/auth` (or `/auth/nginx`).
+*Proxy* mode: NativeSSO forwards to the upstream. Route `/outpost.nativesso/` on the application's
+host to NativeSSO. Group membership is re-checked on every request. Identity headers:
+`X-NativeSSO-User/Email/Name/Uid/Groups` and `Remote-*`. Snippets for nginx, Traefik and Caddy are in
+the repository README.
+
+## 6. Automation and messaging
+
+* **Email** (`NATIVESSO_SMTP_*`): durable outbox sent by the worker with retries.
+* **Scheduled tasks** (`/admin/tasks`, `tasks.manage`): `cleanup`, `audit-retention` (off),
+  `scim-sync`, `key-rotation` (off), `pki-expiry`. Enable, set interval/retention, *Run now*.
+* **Notifications** (`/admin/notifications`, `notifications.manage`): rules matching audit events
+  (`auth.*`, `pki.certificate_expiring`, `*`) to an email address or a signed webhook
+  (`X-NativeSSO-Signature: sha256=HMAC`).
+* **Blueprints** (`nativesso blueprint apply file.yaml`): groups, roles, applications, SAML providers,
+  proxy apps and notification rules as code; idempotent and additive.
+
+## 7. Branding (`/admin/branding`, `branding.manage`)
+Product name, accent colour, tagline and footer per custom domain (host) or as the default. Appearance
+only: all domains share one issuer and directory. No logos.
+
+## 8. Private PKI (`/admin/pki`)
+Four permissions separate duties: `pki.admin` (authorities, profiles, OIDs, retire, revoke),
+`pki.request`, `pki.approve` (never your own request), `pki.read`.
+
+1. **Authorities** — create a self-signed root, then subordinate CAs (path length, validity never
+   beyond the parent). Key storage: *software* (encrypted, needs `NATIVESSO_ENCRYPTION_KEY`), *file*
+   (0600 file, e.g. offline root) or *external* signing service (key never leaves it).
+2. **OID registry** — name OIDs in your private arc with a value type and default; mark critical.
+3. **Profiles** — key usage, extended key usage, validity limits, SAN types, key algorithms, minimum
+   RSA size, custom extensions.
+4. **Requests** (`/admin/pki/requests`) — a requester pastes a CSR; an approver approves (issues) or
+   rejects. Constraints are checked at submission and again at approval.
+5. **Certificates** (`/admin/pki/certificates`) — download with chain; `pki.admin` revokes with a reason.
+6. **Revocation and trust** — `/pki/crl/<id>.crl`, `/pki/ocsp/<id>`, `/pki/ca/<id>.crt`,
+   `/pki/chain/<id>.pem`, `/pki/bundle.pem`; all embedded in issued certificates.
+7. **Inspect** (`/admin/pki/inspect`) — paste a chain; see details and whether it chains to your bundle.

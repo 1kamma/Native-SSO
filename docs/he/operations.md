@@ -1,0 +1,105 @@
+# מדריך תפעול
+
+## 1. תפקידים ושירותים
+
+קובץ אחד, כמה פקודות (ראו `deploy/*.service` ליחידות systemd מוקשחות):
+
+| פקודה | מטרה |
+| --- | --- |
+| `nativesso server` | ממשק ווב, נקודות קצה של OIDC/SAML/SCIM/PKI, ה-outpost. בפרודקשן מאחורי TLS |
+| `nativesso worker` | שולח מייל ו-webhooks, מריץ משימות מתוזמנות וסנכרוני ספריות |
+| `nativesso ldap` | מאזין LDAP/LDAPS |
+| `nativesso radius` | מאזין RADIUS ב-UDP |
+| `nativesso setup` | דף התקנה מודרכת על loopback מוגן בטוקן |
+
+מריצים לפחות `server` ו-`worker`. `ldap` ו-`radius` אופציונליים.
+
+## 2. התקנה
+1. מורידים את קובץ ההרצה לארכיטקטורה שלכם ומאמתים אותו (סעיף 8).
+2. מריצים `nativesso setup` בשרת; הוא מאתחל את מסד הנתונים, מייצר סודות וקובץ סביבה, מתקין את הקובץ וכותב יחידות systemd מוקשחות.
+   פותחים את כתובת ה-loopback שהודפסה, מחילים, ואז פותחים את `/setup` של השירות האמיתי כדי ליצור את המנהל הראשון.
+3. עבור PostgreSQL יוצרים קודם את ה-role ואת מסד הנתונים; ל-SQLite אין צורך בכלום.
+4. מציבים reverse proxy שמסיים TLS לפני `server` (או משתמשים בתעודות שלכם).
+
+## 3. הגדרות (משתני סביבה)
+
+| משתנה | משמעות | ברירת מחדל |
+| --- | --- | --- |
+| `NATIVESSO_LISTEN` | כתובת האזנה של השרת | `127.0.0.1:8080` |
+| `NATIVESSO_ISSUER` | הכתובת הציבורית (חייבת HTTPS מלבד loopback) | `http://127.0.0.1:8080` |
+| `NATIVESSO_DATABASE_DRIVER` | `postgres` או `sqlite` | `postgres` |
+| `NATIVESSO_DATABASE_URL` | מחרוזת חיבור | חובה (`file:nativesso.db` ל-SQLite) |
+| `NATIVESSO_ENCRYPTION_KEY` | מפתח base64 של 32 בתים: סודות MFA, מפתחות CA תוכנתיים, טוקנים של שירות חתימה. **זהה בכל הצמתים, מגובה בנפרד** | לא מוגדר |
+| `NATIVESSO_OIDC_ENABLED` | הפעלת ספק OIDC (ניסיוני) | `false` |
+| `NATIVESSO_SAML_ENABLED` | הפעלת SAML IdP ומקורות | `false` |
+| `NATIVESSO_SCIM_ENABLED` | הפעלת ספק SCIM | `false` |
+| `NATIVESSO_SMTP_HOST/PORT/TLS/USERNAME/PASSWORD/FROM` | דואר יוצא (`TLS`: ‏`starttls`, ‏`tls`, ‏`none`=רק loopback) | כבוי |
+| `NATIVESSO_LDAP_LISTEN/BASE_DN/ALLOW_ANONYMOUS/SEARCH_LIMIT/TLS_MODE/TLS_CERT/TLS_KEY` | ברירות מחדל ל-LDAP (הגדרות מסד הנתונים גוברות) | loopback, ללא הצפנה |
+| `NATIVESSO_RADIUS_LISTEN/ALLOWED_NETWORK/SECRET` | ברירות מחדל ל-RADIUS (לקוחות בממשק גוברים) | loopback |
+
+מפתח מייצרים עם `openssl rand -base64 32`. יש להתייחס לקובץ הסביבה כאל סוד.
+
+## 4. מדריך שורת פקודה
+
+```
+nativesso admin create --username U [--email E] [--display-name N]   (סיסמה מ-NATIVESSO_ADMIN_PASSWORD או מ-stdin)
+nativesso admin reset-password|enable|disable --username U
+nativesso admin test-email --to ADDRESS
+nativesso admin rotate-signing-key
+nativesso admin rotate-encryption-key          (דורש NATIVESSO_ENCRYPTION_KEY ו-NATIVESSO_NEW_ENCRYPTION_KEY)
+nativesso backup --to FILE | backup-verify FILE | restore --from FILE [--force]
+nativesso blueprint validate|apply [--dry-run] FILE
+nativesso update keygen|sign|verify|apply|rollback ...
+nativesso version
+```
+
+## 5. גיבוי ושחזור
+* `nativesso backup --to /var/backups/x.db` פועל בזמן שהשרת רץ (גיבוי מקוון של SQLite; ב-PostgreSQL משתמשים ב-`pg_dump` שחייב להיות מותקן).
+  הקבצים נוצרים בהרשאות `0600`, אינם נדרסים ומאומתים.
+* `nativesso backup-verify FILE` בודק שלמות וגרסת סכמה.
+* שחזור: עוצרים `server`/`worker`, מריצים `nativesso restore --from FILE --force`, מפעילים מחדש. הקובץ הישן נשמר כ-`<db>.before-restore`.
+  גיבוי מסכמה חדשה יותר נדחה.
+* **גיבוי מכיל סודות** (מפתחות חתימה, פרטי גישה של מחברים, נתוני MFA מוצפנים). יש להגן עליו כמו על מסד הנתונים ולשמור את
+  `NATIVESSO_ENCRYPTION_KEY` במקום *אחר*. **יש לבדוק שחזור באופן קבוע.**
+
+## 6. החלפת מפתחות
+* מפתח חתימה של OIDC: `admin rotate-signing-key`, או הפעלת המשימה `key-rotation`. מפתחות ישנים נשארים ב-JWKS למשך 24 שעות.
+* מפתח הצפנה: מגדירים `NATIVESSO_NEW_ENCRYPTION_KEY`, מריצים `admin rotate-encryption-key`, ואז מחליפים את `NATIVESSO_ENCRYPTION_KEY` בכל צומת ומפעילים מחדש.
+  מפתח נוכחי שגוי אינו משנה דבר.
+* תעודת חתימה של SAML: הכנה (stage) ← ייבוא מחדש של metadata אצל הספקים ← הפעלה (בממשק הניהול).
+* מפתחות CA, סודות מחברים וסודות משותפים מוחלפים על ידי יצירה מחדש/עריכה בדפים שלהם.
+
+## 7. זמינות גבוהה
+ראו `docs/HA.md`. בקצרה: PostgreSQL, לפחות 2 `server` ו-2 `worker`, מאזן עומסים על `/health/ready`, מפתח הצפנה ו-issuer זהים בכל מקום.
+NativeSSO אינה מספקת failover למסד הנתונים. מטמוני תצורה (hosts, מיתוג) מתרעננים תוך כ-5 שניות. שדרוגים מתגלגלים בטוחים כי שינויי הסכמה הם תוספתיים.
+
+## 8. מהדורות, עדכונים, חזרה לאחור
+* מאמתים קבצי הרצה שהורדו מול סכומי הביקורת של המהדורה.
+* אתרים ללא רשת: `nativesso update sign|verify|apply` עם מפתח Ed25519; `apply` שומר את הקובץ הקודם כ-`<target>.previous`, מסרב להוריד גרסה ללא
+  `--allow-downgrade`, ואינו מפעיל מחדש שירותים (מפעילים אותם בעצמכם). `update rollback` משחזר אותו.
+* מיגרציות סכמה רצות אוטומטית בהפעלה והן תוספתיות, כך שקובץ הרצה ישן ממשיך לעבוד מול סכמה חדשה.
+
+## 9. ניטור ולוגים
+* `GET /health/live` (התהליך חי), ‏`GET /health/ready` (מסד הנתונים נגיש ← 200, אחרת 503).
+* הלוגים הולכים ל-journal (מובנים). אירועי אבטחה נמצאים ביומן הביקורת (`/admin/audit`): ‏`auth.login_blocked`, ‏`auth.new_location`,
+  ‏`ldap.bind_denied_by_policy`, ‏`pki.certificate_expiring`, ‏`*.created/deleted`, …
+* משתמשים בכללי התראה כדי לקבל במייל או ב-webhook אירועים שחשובים לכם.
+* תורי המייל וה-webhook מנסים שוב עם backoff (דקה, מוכפל עד 6 שעות, 8 ניסיונות).
+
+## 10. פתרון תקלות
+
+| סימפטום | מה לבדוק |
+| --- | --- |
+| משתמשים לא מצליחים להפעיל MFA / יצירת CA נכשלת | `NATIVESSO_ENCRYPTION_KEY` חסר או שאינו 32 בתים |
+| אין מיילים | ‏`NATIVESSO_SMTP_*`, ה-worker רץ, ‏`nativesso admin test-email`, שגיאות outbox בלוגים |
+| נתיבי SCIM/SAML/OIDC מחזירים 404 | המשתנה `NATIVESSO_*_ENABLED=true` המתאים אינו מוגדר בצומת זה |
+| ה-outpost נכנס ללולאת התחברות | `/outpost.nativesso/` אינו מנותב ל-NativeSSO במארח האפליקציה; עוגיות חסומות; הפרש שעונים |
+| מקור SAML "social_failed" | בדקו בלוגים את הסיבה המדויקת (חתימה, audience, זמן); שעונים בטווח דקה |
+| bind ב-LDAP נכשל למשתמש תקין | מדיניות קבוצת bind; מצב TLS (נדרש StartTLS לפני bind) |
+| התקן RADIUS לא מצליח להתחבר עם MFA | ההתקן אינו תומך ב-Access-Challenge; השתמשו בשיטה אחרת |
+| כולם נחסמו אחרי מתקפה | חלונות ההאטה הם 15 דקות; מאחורי proxy כל המשתמשים חולקים את כתובתו |
+| שחזור נדחה | סכמת הגיבוי חדשה מקובץ ההרצה: השתמשו במהדורה חדשה יותר |
+
+## 11. רשימת הקשחה לפרודקשן (קצרה)
+issuer ב-HTTPS; מפתח הצפנה מוגדר ומגובה בנפרד; גיבויים מתוזמנים עם שחזור נבדק; שני צמתים או יותר על PostgreSQL; SMTP מוגדר; לחשבונות המנהל יש MFA;
+פרוטוקולים שאינם בשימוש נשארים כבויים; טוקנים של חשבונות שירות נשמרים במנהל סודות; סוקרים אירועי ביקורת וכללי התראה.

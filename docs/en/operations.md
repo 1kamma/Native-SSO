@@ -1,0 +1,114 @@
+# Operations guide
+
+## 1. Roles and services
+
+One binary, several commands (see `deploy/*.service` for hardened systemd units):
+
+| Command | Purpose |
+| --- | --- |
+| `nativesso server` | Web UI, OIDC/SAML/SCIM/PKI endpoints, outpost. Behind TLS in production |
+| `nativesso worker` | Sends email and webhooks, runs scheduled tasks and directory syncs |
+| `nativesso ldap` | LDAP/LDAPS listener |
+| `nativesso radius` | RADIUS UDP listener |
+| `nativesso setup` | Loopback, token-protected guided installation page |
+
+Run at least `server` and `worker`. `ldap` and `radius` are optional.
+
+## 2. Installation
+1. Download the release binary for your architecture and verify it (see section 8).
+2. Run `nativesso setup` on the server; it initializes the database, generates secrets and an
+   environment file, installs the binary and writes hardened systemd units. Open the printed
+   loopback URL, apply, then open `/setup` of the real service to create the first administrator.
+3. For PostgreSQL create the role and database first; SQLite needs nothing.
+4. Put a TLS-terminating reverse proxy in front of `server` (or use your own certificates).
+
+## 3. Configuration (environment variables)
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `NATIVESSO_LISTEN` | Server listen address | `127.0.0.1:8080` |
+| `NATIVESSO_ISSUER` | Public URL (must be HTTPS except loopback) | `http://127.0.0.1:8080` |
+| `NATIVESSO_DATABASE_DRIVER` | `postgres` or `sqlite` | `postgres` |
+| `NATIVESSO_DATABASE_URL` | Connection string | required (`file:nativesso.db` for SQLite) |
+| `NATIVESSO_ENCRYPTION_KEY` | base64 32-byte key: MFA secrets, software CA keys, signing-service tokens. **Same on all nodes, backed up separately** | unset |
+| `NATIVESSO_OIDC_ENABLED` | Enable the (experimental) OIDC provider | `false` |
+| `NATIVESSO_SAML_ENABLED` | Enable the SAML IdP and sources | `false` |
+| `NATIVESSO_SCIM_ENABLED` | Enable the SCIM provider | `false` |
+| `NATIVESSO_SMTP_HOST/PORT/TLS/USERNAME/PASSWORD/FROM` | Outgoing email (`TLS`: `starttls`, `tls`, `none`=loopback only) | disabled |
+| `NATIVESSO_LDAP_LISTEN/BASE_DN/ALLOW_ANONYMOUS/SEARCH_LIMIT/TLS_MODE/TLS_CERT/TLS_KEY` | LDAP defaults (database settings override) | loopback, plain |
+| `NATIVESSO_RADIUS_LISTEN/ALLOWED_NETWORK/SECRET` | RADIUS defaults (clients in the UI override) | loopback |
+
+Generate a key with `openssl rand -base64 32`. Treat the environment file like a secret.
+
+## 4. Command-line reference
+
+```
+nativesso admin create --username U [--email E] [--display-name N]   (password from NATIVESSO_ADMIN_PASSWORD or stdin)
+nativesso admin reset-password|enable|disable --username U
+nativesso admin test-email --to ADDRESS
+nativesso admin rotate-signing-key
+nativesso admin rotate-encryption-key          (needs NATIVESSO_ENCRYPTION_KEY and NATIVESSO_NEW_ENCRYPTION_KEY)
+nativesso backup --to FILE | backup-verify FILE | restore --from FILE [--force]
+nativesso blueprint validate|apply [--dry-run] FILE
+nativesso update keygen|sign|verify|apply|rollback ...
+nativesso version
+```
+
+## 5. Backup and restore
+* `nativesso backup --to /var/backups/x.db` works while the server runs (SQLite online backup;
+  PostgreSQL uses `pg_dump`, which must be installed). Files are created `0600`, never overwritten,
+  and verified.
+* `nativesso backup-verify FILE` checks integrity and schema version.
+* Restore: stop `server`/`worker`, `nativesso restore --from FILE --force`, start them. The old file is
+  kept as `<db>.before-restore`. A backup from a newer schema is refused.
+* **A backup contains secrets** (signing keys, connector credentials, encrypted MFA data). Protect it like
+  the database and keep `NATIVESSO_ENCRYPTION_KEY` in a *different* place. **Test restores regularly.**
+
+## 6. Key rotation
+* OIDC signing key: `admin rotate-signing-key`, or enable the `key-rotation` task. Old keys stay in the
+  JWKS 24 hours.
+* Encryption key: set `NATIVESSO_NEW_ENCRYPTION_KEY`, run `admin rotate-encryption-key`, then switch
+  `NATIVESSO_ENCRYPTION_KEY` on every node and restart. A wrong current key changes nothing.
+* SAML signing certificate: stage → re-import metadata at providers → activate (admin UI).
+* CA keys, connector secrets and shared secrets are rotated by re-creating/editing them in their pages.
+
+## 7. High availability
+See `docs/HA.md`. In short: PostgreSQL, ≥2 `server` and ≥2 `worker`, load balancer on `/health/ready`,
+identical encryption key and issuer everywhere. NativeSSO does not provide database failover.
+Configuration caches (hosts, branding) refresh within ~5 seconds. Rolling upgrades are safe because
+schema changes are additive.
+
+## 8. Releases, updates, rollback
+* Verify downloaded binaries with the release checksums.
+* Offline sites: `nativesso update sign|verify|apply` with an Ed25519 key; `apply` keeps the previous
+  binary as `<target>.previous`, refuses downgrades without `--allow-downgrade`, and does not restart
+  services (restart them yourself). `update rollback` restores it.
+* Schema migrations run automatically at start and are additive, so an older binary keeps working
+  against a newer schema.
+
+## 9. Monitoring and logs
+* `GET /health/live` (process alive), `GET /health/ready` (database reachable → 200, else 503).
+* Logs go to the journal (structured). Security-relevant events are in the audit log
+  (`/admin/audit`): `auth.login_blocked`, `auth.new_location`, `ldap.bind_denied_by_policy`,
+  `pki.certificate_expiring`, `*.created/deleted`, …
+* Use notification rules to mail or webhook events you care about.
+* The email outbox and webhook outbox retry with backoff (1 min doubling to 6 h, 8 attempts).
+
+## 10. Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Users cannot enable MFA / CA creation fails | `NATIVESSO_ENCRYPTION_KEY` missing or not 32 bytes |
+| No emails | `NATIVESSO_SMTP_*`, worker running, `nativesso admin test-email`, outbox errors in logs |
+| SCIM/SAML/OIDC paths return 404 | The matching `NATIVESSO_*_ENABLED=true` is not set on that node |
+| Outpost loops to sign-in | `/outpost.nativesso/` not routed to NativeSSO on the app host; cookies blocked; clock skew |
+| SAML source "social_failed" | Check logs for the exact reason (signature, audience, time); clocks within a minute |
+| LDAP bind fails for a valid user | Bind-group policy; TLS mode (StartTLS required before bind) |
+| RADIUS device cannot log in with MFA | Device does not support Access-Challenge; use a different method |
+| Everyone blocked after attacks | Throttle windows are 15 minutes; behind a proxy all users share its address |
+| Restore refused | Backup schema newer than the binary: use a newer release |
+
+## 11. Production hardening checklist (short)
+HTTPS issuer; encryption key set and backed up separately; backups scheduled and restore-tested;
+two or more nodes on PostgreSQL; SMTP configured; admin accounts have MFA; unused protocols left
+disabled; service-account tokens stored in a secret manager; review audit events and notification rules.
