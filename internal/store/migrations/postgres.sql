@@ -256,3 +256,35 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
 );
 CREATE INDEX IF NOT EXISTS password_reset_user_idx ON password_reset_tokens(user_id,created_at);
 INSERT INTO nativesso_schema(version) VALUES (18) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    name text PRIMARY KEY, description text NOT NULL, interval_minutes integer NOT NULL CHECK (interval_minutes BETWEEN 1 AND 525600),
+    enabled boolean NOT NULL DEFAULT true, param integer NOT NULL DEFAULT 0, next_run_at timestamptz NOT NULL DEFAULT now(),
+    lease_owner text NOT NULL DEFAULT '', lease_until timestamptz, last_run_at timestamptz, last_status text NOT NULL DEFAULT '',
+    last_duration_ms integer NOT NULL DEFAULT 0
+);
+INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('cleanup','Delete expired sessions, codes, tokens and delivered messages',60,true,30) ON CONFLICT (name) DO NOTHING;
+INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('audit-retention','Delete audit events older than the retention period in days',1440,false,365) ON CONFLICT (name) DO NOTHING;
+CREATE TABLE IF NOT EXISTS notification_rules (
+    id text PRIMARY KEY, name text NOT NULL UNIQUE, event_pattern text NOT NULL,
+    channel text NOT NULL CHECK (channel IN ('email','webhook')), target text NOT NULL, secret text NOT NULL DEFAULT '',
+    active boolean NOT NULL DEFAULT true, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS webhook_outbox (
+    id text PRIMARY KEY, url text NOT NULL, body text NOT NULL, secret text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+    attempts integer NOT NULL DEFAULT 0, next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    lease_owner text NOT NULL DEFAULT '', lease_until timestamptz, last_error text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS webhook_outbox_due_idx ON webhook_outbox(status,next_attempt_at);
+INSERT INTO nativesso_schema(version) VALUES (19) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS saml_service_providers (
+    id text PRIMARY KEY, entity_id text NOT NULL UNIQUE, name text NOT NULL, acs_url text NOT NULL,
+    name_id_format text NOT NULL DEFAULT 'email' CHECK (name_id_format IN ('email','persistent')),
+    active boolean NOT NULL DEFAULT true, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS saml_idp_keys (
+    id integer PRIMARY KEY CHECK (id = 1), private_key_pem text NOT NULL, certificate_pem text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO nativesso_schema(version) VALUES (20) ON CONFLICT (version) DO NOTHING;

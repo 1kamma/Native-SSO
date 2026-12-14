@@ -14,7 +14,7 @@ var allowedPermissions = map[string]bool{
 	"groups.read": true, "groups.write": true,
 	"applications.read": true, "applications.write": true,
 	"service-accounts.read": true, "service-accounts.write": true,
-	"audit.read": true, "roles.manage": true, "policies.manage": true, "ldap.manage": true, "radius.manage": true,
+	"audit.read": true, "tasks.manage": true, "notifications.manage": true, "roles.manage": true, "policies.manage": true, "ldap.manage": true, "radius.manage": true,
 }
 
 func (s *Store) ListGroups(ctx context.Context) ([]domain.Group, error) {

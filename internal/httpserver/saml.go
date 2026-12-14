@@ -1,0 +1,139 @@
+package httpserver
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"net/http"
+	"net/url"
+	"time"
+
+	"nativesso/internal/domain"
+	"nativesso/internal/saml"
+)
+
+type samlPost struct{ ACS, Response, RelayState string }
+
+func (h *handler) samlEnabled(w http.ResponseWriter, r *http.Request) bool {
+	if h.config.SAMLEnabled { return true }
+	http.NotFound(w, r)
+	return false
+}
+
+func (h *handler) samlPostJS(w http.ResponseWriter, r *http.Request) {
+	data, err := assets.ReadFile("static/saml-post.js")
+	if err != nil { http.NotFound(w, r); return }
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	_, _ = w.Write(data)
+}
+
+func (h *handler) samlMetadata(w http.ResponseWriter, r *http.Request) {
+	if !h.samlEnabled(w, r) { return }
+	identity, err := h.backend.SAMLIdentity(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	data, err := identity.Metadata(h.config.Issuer+"/saml/metadata", h.config.Issuer+"/saml/sso")
+	if err != nil { h.internalError(w, err); return }
+	w.Header().Set("Content-Type", "application/samlmetadata+xml")
+	_, _ = w.Write(data)
+}
+
+// samlSSO handles AuthnRequests from both the HTTP-Redirect and HTTP-POST bindings.
+func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
+	if !h.samlEnabled(w, r) { return }
+	if err := r.ParseForm(); err != nil { http.Error(w, "invalid request", http.StatusBadRequest); return }
+	encoded, relay := r.FormValue("SAMLRequest"), r.FormValue("RelayState")
+	if encoded == "" || len(relay) > 512 { http.Error(w, "SAMLRequest is required", http.StatusBadRequest); return }
+	req, err := saml.DecodeRequest(encoded)
+	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	// Only registered, active providers get assertions, and only at their registered ACS.
+	sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), req.Issuer)
+	if err != nil { http.Error(w, "unknown service provider", http.StatusBadRequest); return }
+	if req.ACSURL != "" && req.ACSURL != sp.ACSURL { http.Error(w, "AssertionConsumerServiceURL does not match the registration", http.StatusBadRequest); return }
+	session, ok := currentSession(r)
+	// ForceAuthn is satisfied by a sign-in from the last minute, which also ends the redirect loop after re-login.
+	if ok && req.ForceAuthn && time.Since(session.AuthenticatedAt) > time.Minute {
+		if req.IsPassive { http.Error(w, "re-authentication required", http.StatusForbidden); return }
+		if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
+		h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+		ok = false
+	}
+	if !ok {
+		if req.IsPassive { http.Error(w, "authentication required", http.StatusForbidden); return }
+		next := "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode()
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
+		return
+	}
+	identity, err := h.backend.SAMLIdentity(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	groups, err := h.backend.UserGroupNames(r.Context(), session.User.ID)
+	if err != nil { h.internalError(w, err); return }
+	user := session.User
+	attrs := map[string][]string{"uid": {user.Username}, "displayName": {user.DisplayName}}
+	order := []string{"uid", "displayName"}
+	if user.Email != "" { attrs["email"] = []string{user.Email}; order = append(order, "email") }
+	if len(groups) > 0 { attrs["groups"] = groups; order = append(order, "groups") }
+	nameID, format := user.ID, saml.NameIDPersistent
+	if sp.NameIDFormat == "email" {
+		if user.Email == "" { http.Error(w, "this account has no email address, which this service provider requires", http.StatusForbidden); return }
+		nameID, format = user.Email, saml.NameIDEmail
+	}
+	index := make([]byte, 16)
+	_, _ = rand.Read(index)
+	response, err := identity.SignedResponse(saml.Assertion{
+		Issuer: h.config.Issuer + "/saml/metadata", Audience: sp.EntityID, Recipient: sp.ACSURL, InResponseTo: req.ID,
+		NameID: nameID, NameIDFormat: format, SessionIndex: "_" + hex.EncodeToString(index), AuthnInstant: session.AuthenticatedAt,
+		Attributes: attrs, AttributeOrder: order,
+	}, time.Now())
+	if err != nil { h.internalError(w, err); return }
+	_ = h.backend.Audit(r.Context(), user.ID, "saml.assertion_issued", r.RemoteAddr, map[string]any{"sp": sp.EntityID})
+	acs, _ := url.Parse(sp.ACSURL)
+	// The page must be allowed to post to the SP; every other page keeps form-action 'self'.
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; form-action "+acs.Scheme+"://"+acs.Host+"; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Cache-Control", "no-store")
+	h.render(w, "saml_post.html", page{Title: "Signing you in", SAMLPost: &samlPost{ACS: sp.ACSURL, Response: base64.StdEncoding.EncodeToString(response), RelayState: relay}})
+}
+
+func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, error) {
+	providers, err := h.backend.ListSAMLServiceProviders(r.Context())
+	return page{Title: "SAML", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, MetadataURL: h.config.Issuer + "/saml/metadata"}, err
+}
+
+func (h *handler) samlAdmin(w http.ResponseWriter, r *http.Request) {
+	session, allowed, err := h.permission(r, "applications.read")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed { h.rejectAdmin(w, r, session); return }
+	data, err := h.samlAdminPage(r, session)
+	if err != nil { h.internalError(w, err); return }
+	h.render(w, "saml.html", data)
+}
+
+func (h *handler) samlAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
+	session, allowed, err := h.permission(r, "applications.write")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err = run(session); err != nil {
+		data, _ := h.samlAdminPage(r, session)
+		data.Error = err.Error()
+		w.WriteHeader(http.StatusBadRequest)
+		h.render(w, "saml.html", data)
+		return
+	}
+	http.Redirect(w, r, "/admin/saml", http.StatusSeeOther)
+}
+
+func (h *handler) samlCreate(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, func(s domain.Session) error {
+		return h.backend.CreateSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("entity_id"), r.FormValue("name"), r.FormValue("acs_url"), r.FormValue("name_id_format"), r.RemoteAddr)
+	})
+}
+
+func (h *handler) samlStatus(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, func(s domain.Session) error {
+		return h.backend.SetSAMLServiceProviderActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr)
+	})
+}
+
+func (h *handler) samlDelete(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, func(s domain.Session) error { return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+}
+

@@ -17,6 +17,7 @@ import (
 	"nativesso/internal/ldapserver"
 	"nativesso/internal/ldapsource"
 	"nativesso/internal/mailer"
+	"nativesso/internal/webhook"
 	"nativesso/internal/radiusserver"
 	"nativesso/internal/setupwizard"
 	"nativesso/internal/store"
@@ -123,7 +124,21 @@ func runWorker() error {
 			if finishErr := database.FinishLDAPSourceSync(ctx, owner, source.ID, syncErr == nil, len(snapshot.Users), len(snapshot.Groups), status); finishErr != nil { slog.Error("finish scheduled LDAP synchronization", "source", source.Name, "error", finishErr); _ = database.ReleaseLDAPSourceLease(context.Background(), owner, source.ID) }
 		}
 		if mailSender != nil { deliverEmails(ctx, database, mailSender, owner) }
+		deliverWebhooks(ctx, database, owner)
+		if err := database.RunDueScheduledTasks(ctx, owner, 10*time.Minute); err != nil && ctx.Err() == nil { slog.Error("scheduled tasks", "error", err) }
 		select { case <-ctx.Done(): slog.Info("worker stopped"); return nil; case <-ticker.C: }
+	}
+}
+
+// deliverWebhooks drains the due part of the webhook outbox.
+func deliverWebhooks(ctx context.Context, database *store.Store, owner string) {
+	for ctx.Err() == nil {
+		hook, err := database.ClaimDueWebhook(ctx, owner, 2*time.Minute)
+		if errors.Is(err, sql.ErrNoRows) { return }
+		if err != nil { slog.Error("claim webhook", "error", err); return }
+		sendErr := webhook.Send(ctx, hook.URL, hook.Secret, []byte(hook.Body))
+		if sendErr != nil { slog.Error("webhook delivery failed", "attempt", hook.Attempts+1, "error", sendErr) }
+		if err = database.FinishWebhook(ctx, owner, hook.ID, sendErr); err != nil { slog.Error("record webhook result", "error", err); return }
 	}
 }
 

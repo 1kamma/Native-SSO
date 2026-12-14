@@ -12,6 +12,7 @@ import (
 
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
+	"nativesso/internal/saml"
 )
 
 type fakeBackend struct{}
@@ -58,6 +59,21 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) Audit(context.Context, string, string, string, map[string]any) error { return nil }
+func (fakeBackend) SAMLIdentity(context.Context) (saml.Identity, error) { return saml.Identity{}, context.Canceled }
+func (fakeBackend) SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error) { return domain.SAMLServiceProvider{}, context.Canceled }
+func (fakeBackend) ListSAMLServiceProviders(context.Context) ([]domain.SAMLServiceProvider, error) { return nil, nil }
+func (fakeBackend) CreateSAMLServiceProvider(context.Context, string, string, string, string, string, string) error { return nil }
+func (fakeBackend) SetSAMLServiceProviderActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) DeleteSAMLServiceProvider(context.Context, string, string, string) error { return nil }
+func (fakeBackend) UserGroupNames(context.Context, string) ([]string, error) { return nil, nil }
+func (fakeBackend) ListScheduledTasks(context.Context) ([]domain.ScheduledTask, error) { return nil, nil }
+func (fakeBackend) UpdateScheduledTask(context.Context, string, string, bool, int, int, string) error { return nil }
+func (fakeBackend) RunScheduledTaskNow(context.Context, string, string, string) error { return nil }
+func (fakeBackend) ListNotificationRules(context.Context) ([]domain.NotificationRule, error) { return nil, nil }
+func (fakeBackend) CreateNotificationRule(context.Context, string, string, string, string, string, string, string) error { return nil }
+func (fakeBackend) SetNotificationRuleActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) DeleteNotificationRule(context.Context, string, string, string) error { return nil }
 func (fakeBackend) RequestPasswordReset(context.Context, string, string, string) error { return nil }
 func (fakeBackend) PasswordResetTokenValid(context.Context, string) bool { return false }
 func (fakeBackend) ResetPasswordWithToken(context.Context, string, string, string) error { return nil }
@@ -202,3 +218,7 @@ func TestLDAPSettingsPageAndUpdate(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther || backend.settings.SearchLimit != 250 || !backend.settings.AllowAnonymous { t.Fatalf("unexpected update %d: %#v", response.Code, backend.settings) }
 }
+
+func configWithoutSAML(issuer string) config.Config { return config.Config{Issuer: issuer} }
+func newRecorder() *httptest.ResponseRecorder       { return httptest.NewRecorder() }
+func newGet(path string) *http.Request              { return httptest.NewRequest("GET", path, nil) }

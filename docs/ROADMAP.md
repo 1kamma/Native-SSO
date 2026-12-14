@@ -40,11 +40,13 @@
 - Authentication policy evaluation and step-up rules are implemented for
   login, OIDC authorization and administration contexts, with all-user,
   administrator or permission-bearing subjects and configurable MFA age
-- Email, scheduled tasks and event notifications
+- Email delivery, scheduled tasks and event notifications are implemented
+  (SMTP outbox with retry, leased worker tasks, email and signed-webhook rules)
 
 ## Milestone 3 — protocol breadth (in progress)
 
-- SAML 2.0 identity provider and source
+- SAML 2.0 identity provider is implemented (Web Browser SSO, signed assertions);
+  single logout, request signing and a SAML source remain
 - SCIM 2.0 provider and source
 - Native LDAP/LDAPS server role now provides a read-only virtual directory,
   password bind, nested groups, core filters, direct LDAPS and an RFC 4511

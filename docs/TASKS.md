@@ -32,12 +32,12 @@ Status is taken from the roadmap text only; verify against code before starting 
 
 - [ ] LDAP incremental change tracking (e.g. USN / modifyTimestamp / syncrepl)
 - [x] Email delivery: SMTP (STARTTLS/TLS), durable outbox with retry, worker delivery, `admin test-email`. Templates and per-event emails still open
-- [ ] Scheduled tasks framework (user-facing)
-- [ ] Event notifications (webhooks / email rules)
+- [x] Scheduled tasks framework: leased worker tasks, `/admin/tasks`, cleanup and audit retention
+- [x] Event notifications: email and signed-webhook rules over audit events, durable queues
 
 ## Milestone 3 — finish
 
-- [ ] SAML 2.0 identity provider
+- [x] SAML 2.0 identity provider (Web Browser SSO, signed assertions, metadata; verified with goxmldsig and xmlsec1). Open: single logout, request signing/encryption, custom attribute mappings, MFA policy evaluation
 - [ ] SAML 2.0 source
 - [ ] SCIM 2.0 provider
 - [ ] SCIM 2.0 source

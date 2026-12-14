@@ -15,6 +15,7 @@ type Config struct {
 	DatabaseDriver string
 	DatabaseURL   string
 	OIDCEnabled   bool
+	SAMLEnabled   bool
 	LDAPListenAddress string
 	LDAPBaseDN string
 	LDAPAllowAnonymous bool
@@ -50,6 +51,8 @@ func Load() (Config, error) {
 	if err != nil || cfg.LDAPSearchLimit < 1 || cfg.LDAPSearchLimit > 10000 { return Config{}, fmt.Errorf("NATIVESSO_LDAP_SEARCH_LIMIT must be between 1 and 10000") }
 	cfg.OIDCEnabled, err = strconv.ParseBool(getenv("NATIVESSO_OIDC_ENABLED", "false"))
 	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_OIDC_ENABLED must be true or false") }
+	cfg.SAMLEnabled, err = strconv.ParseBool(getenv("NATIVESSO_SAML_ENABLED", "false"))
+	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_SAML_ENABLED must be true or false") }
 	cfg.LDAPAllowAnonymous, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ALLOW_ANONYMOUS", "false"))
 	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_LDAP_ALLOW_ANONYMOUS must be true or false") }
 	parsed, err := url.Parse(cfg.Issuer)

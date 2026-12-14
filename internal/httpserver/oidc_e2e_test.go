@@ -54,7 +54,7 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(f.server.Close)
 	f.issuer = f.server.URL
-	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, DatabaseDriver: "sqlite", SMTPHost: "smtp.example.com"}, database)
+	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, SAMLEnabled: true, DatabaseDriver: "sqlite", SMTPHost: "smtp.example.com"}, database)
 	jar, _ := cookiejar.New(nil)
 	f.http = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return f
@@ -323,7 +323,7 @@ func TestAdminPagesRender(t *testing.T) {
 	if _, _, err := f.db.CreateServiceAccount(ctx, admin.ID, "ci", roles[0].ID, ""); err != nil { t.Fatal(err) }
 	if err := f.db.SetClaimMapping(ctx, admin.ID, f.clientID, "dept", "static", "x", ""); err != nil { t.Fatal(err) }
 	f.login()
-	for _, path := range []string{"/admin", "/admin/groups", "/admin/roles", "/admin/service-accounts", "/admin/applications", "/admin/audit", "/admin/policies", "/admin/sources"} {
+	for _, path := range []string{"/admin", "/admin/groups", "/admin/roles", "/admin/service-accounts", "/admin/applications", "/admin/audit", "/admin/policies", "/admin/sources", "/admin/saml", "/admin/tasks", "/admin/notifications"} {
 		req, _ := http.NewRequest("GET", f.issuer+path, nil)
 		resp, body := f.do(req)
 		if resp.StatusCode != http.StatusOK || strings.Contains(body, "internal server error") { t.Errorf("%s: status %d", path, resp.StatusCode) }

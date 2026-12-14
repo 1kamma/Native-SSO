@@ -361,3 +361,32 @@ matches. A reset signs the user out everywhere and revokes their OIDC tokens,
 but does not bypass MFA. Accounts synchronized from LDAP or linked to RADIUS are
 excluded because their passwords belong to the external system. Without SMTP
 the flow is disabled; use `nativesso admin reset-password` instead.
+
+## Scheduled tasks and event notifications
+
+The `worker` role runs recurring maintenance tasks, managed at `/admin/tasks`
+(permission `tasks.manage`): `cleanup` (hourly; removes expired sessions, codes,
+tokens and delivered messages) and `audit-retention` (disabled by default; deletes
+audit events older than the retention period). Several workers can share a
+database: each task is claimed with a lease.
+
+Administrators with `notifications.manage` can create rules at
+`/admin/notifications` that send matching audit events (an exact name, a prefix
+such as `auth.*`, or `*`) to an email address or a webhook. Delivery uses durable
+queues with the same retry schedule as other email. Webhooks must use HTTPS
+(HTTP only on loopback), never follow redirects, refuse link-local addresses, and
+carry an `X-NativeSSO-Signature: sha256=<HMAC>` header when a secret is set. The
+secret is stored in the database in clear text, like other connector secrets.
+
+## SAML 2.0 identity provider
+
+Set `NATIVESSO_SAML_ENABLED=true`, then register service providers at
+`/admin/saml` and import `/saml/metadata` into each one. The IdP supports Web
+Browser SSO with HTTP-Redirect and HTTP-POST AuthnRequests, answers only at the
+registered ACS URL, and signs every assertion (RSA-SHA256, exclusive
+canonicalization) with a self-signed certificate generated on first use. NameID is
+the email address or a persistent user ID; attributes are `uid`, `displayName`,
+`email` and `groups`. Not yet supported: single logout, signed or encrypted
+requests, `IsPassive` responses (refused with 403), custom attribute mappings and
+a SAML SP source. Authentication policies (MFA step-up) are not yet evaluated for
+SAML sign-in.

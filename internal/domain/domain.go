@@ -251,3 +251,30 @@ type RoleAssignment struct {
 	SubjectID   string
 	Name        string
 }
+
+// SAMLServiceProvider is a registered SAML relying party.
+type SAMLServiceProvider struct {
+	ID, EntityID, Name, ACSURL, NameIDFormat string
+	Active                                   bool
+	CreatedAt                                time.Time
+}
+
+// ScheduledTask is a recurring maintenance job run by the worker role.
+type ScheduledTask struct {
+	Name, Description, LastStatus string
+	IntervalMinutes, Param       int
+	Enabled                      bool
+	NextRunAt                    time.Time
+	LastRunAt                    *time.Time
+	LastDurationMS               int
+}
+
+// NotificationRule sends matching audit events to an email address or webhook.
+// EventPattern is an exact event type, a prefix ending in "*" (for example
+// "auth.*") or "*" for everything.
+type NotificationRule struct {
+	ID, Name, EventPattern, Channel, Target string
+	Active                                  bool
+	HasSecret                               bool
+	CreatedAt                               time.Time
+}

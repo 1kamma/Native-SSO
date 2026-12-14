@@ -15,6 +15,7 @@ import (
 
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
+	"nativesso/internal/saml"
 	"nativesso/internal/version"
 )
 
@@ -37,6 +38,21 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	Audit(context.Context, string, string, string, map[string]any) error
+	SAMLIdentity(context.Context) (saml.Identity, error)
+	SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error)
+	ListSAMLServiceProviders(context.Context) ([]domain.SAMLServiceProvider, error)
+	CreateSAMLServiceProvider(context.Context, string, string, string, string, string, string) error
+	SetSAMLServiceProviderActive(context.Context, string, string, bool, string) error
+	DeleteSAMLServiceProvider(context.Context, string, string, string) error
+	UserGroupNames(context.Context, string) ([]string, error)
+	ListScheduledTasks(context.Context) ([]domain.ScheduledTask, error)
+	UpdateScheduledTask(context.Context, string, string, bool, int, int, string) error
+	RunScheduledTaskNow(context.Context, string, string, string) error
+	ListNotificationRules(context.Context) ([]domain.NotificationRule, error)
+	CreateNotificationRule(context.Context, string, string, string, string, string, string, string) error
+	SetNotificationRuleActive(context.Context, string, string, bool, string) error
+	DeleteNotificationRule(context.Context, string, string, string) error
 	RequestPasswordReset(context.Context, string, string, string) error
 	PasswordResetTokenValid(context.Context, string) bool
 	ResetPasswordWithToken(context.Context, string, string, string) error
@@ -156,6 +172,11 @@ type page struct {
 	CanManageRADIUS bool
 	Saved bool
 	Version string
+	SAMLProviders []domain.SAMLServiceProvider
+	Tasks []domain.ScheduledTask
+	Rules []domain.NotificationRule
+	SAMLPost *samlPost
+	MetadataURL string
 	Recovery bool
 	Notice string
 	Token string
@@ -177,6 +198,21 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)
+	h.mux.HandleFunc("GET /static/saml-post.js", h.samlPostJS)
+	h.mux.HandleFunc("GET /saml/metadata", h.samlMetadata)
+	h.mux.HandleFunc("GET /saml/sso", h.samlSSO)
+	h.mux.HandleFunc("POST /saml/sso", h.samlSSO)
+	h.mux.HandleFunc("GET /admin/saml", h.samlAdmin)
+	h.mux.HandleFunc("POST /admin/saml", h.samlCreate)
+	h.mux.HandleFunc("POST /admin/saml/status", h.samlStatus)
+	h.mux.HandleFunc("POST /admin/saml/delete", h.samlDelete)
+	h.mux.HandleFunc("GET /admin/tasks", h.tasksPage)
+	h.mux.HandleFunc("POST /admin/tasks", h.tasksUpdate)
+	h.mux.HandleFunc("POST /admin/tasks/run", h.tasksRun)
+	h.mux.HandleFunc("GET /admin/notifications", h.notificationsPage)
+	h.mux.HandleFunc("POST /admin/notifications", h.notificationsCreate)
+	h.mux.HandleFunc("POST /admin/notifications/status", h.notificationsStatus)
+	h.mux.HandleFunc("POST /admin/notifications/delete", h.notificationsDelete)
 	h.mux.HandleFunc("GET /health/live", h.health)
 	h.mux.HandleFunc("GET /health/ready", h.health)
 	h.mux.HandleFunc("GET /.well-known/openid-configuration", h.discovery)
@@ -444,7 +480,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
 		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
-		{"audit.read", "/admin/audit"},
+		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"notifications.manage", "/admin/notifications"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
 	}

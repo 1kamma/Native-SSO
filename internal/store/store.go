@@ -205,6 +205,7 @@ func (s *Store) Audit(ctx context.Context, actorID, event, remote string, payloa
 	statement := `INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,$4)`
 	if s.dialect == "postgres" { statement = `INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,CAST($4 AS jsonb))` }
 	_, err = s.db.ExecContext(ctx, s.query(statement), actor, event, nullableIP(remote), string(data))
+	if err == nil { s.dispatchNotifications(ctx, actorID, event, time.Now(), payload) }
 	return err
 }
 
