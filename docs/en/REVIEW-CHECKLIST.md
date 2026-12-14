@@ -36,6 +36,16 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | Scoped RBAC | Role with `applications.write@application:X` for user U | U sees/edits only X; cannot create applications; cannot see Y | |
 | ☐ | Role removal | Unassign / delete role | Access disappears on next request | |
 | ☐ | Service account | Create, use token on `/api/v1/whoami`, rotate, disable | Old token rejected after rotate; disabled token rejected | |
+| ☐ | Grant administrator to a user | As the first admin click *Make administrator* on a normal user; sign in as that user | They can open `/admin/roles`; audit shows `user.admin_granted` | |
+| ☐ | Remove administrator | Click *Remove administrator* on that user | Access disappears on the next request; audit `user.admin_revoked` | |
+| ☐ | Last-administrator rule | Try to demote the only flagged administrator | Refused ("last active administrator") | |
+| ☐ | `users.write` is not enough | As a user with `users.write` only, try to promote yourself (also by crafting the POST) | No button shown; request refused; you stay a normal user | |
+| ☐ | Administrator group | *Make members administrators* on group A; put group B inside A; add a user to B | The user is an administrator ("via group" on the users page); removing them from B removes access | |
+| ☐ | Revoking the designation | Stop treating A as administrators | Members lose administrator access at once; audit `group.admin_revoked` | |
+| ☐ | `groups.write` is not enough | As a `groups.write`-only user try: add yourself to A or B, nest a group into A, designate a group | All refused (403); ordinary groups remain editable | |
+| ☐ | SCIM and administrators | With a SCIM token try to change an administrator (flag or group-based), edit or delete A | 403 in every case | |
+| ☐ | Break-glass | Confirm at least one flagged administrator with MFA exists that does not depend on a directory/IdP | Recovery possible if the directory is down | |
+| ☐ | Directory-mapped admin group | If an LDAP/SCIM source feeds an administrators group, review who can edit that source | Only trusted administrators; membership matches expectations | |
 | ☐ | Audit trail | Perform the steps above | Each appears in `/admin/audit` with actor | |
 
 ## C. Authentication
@@ -147,7 +157,8 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | Check | Notes |
 | --- | --- | --- |
 | ☐ | Clear-text secrets in the database are acceptable to your policy, or database/backup encryption is in place | |
-| ☐ | Admin accounts all have MFA or policy enforces it | |
+| ☐ | Admin accounts, including members of administrator groups, all have MFA or a policy ("administrator" subject) enforces it | |
+| ☐ | Administrator groups are fed only by sources you trust | |
 | ☐ | Only required ports exposed (UDP 1812/1813 and 389/636 only if used) | |
 | ☐ | Reverse-proxy address issue understood for throttling | |
 | ☐ | Penetration test / external review performed or scheduled | |

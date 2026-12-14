@@ -15,7 +15,7 @@
 * **Federation validation:** OIDC ID tokens (RS256/ES256 only), SAML responses (signature on the signed
   element only, audience, recipient, time window, `InResponseTo`, one use).
 * **Outbound requests** to admin-configured URLs refuse redirects and link-local addresses.
-* **RBAC:** least privilege with per-object scopes; PKI duties separated (a requester can never approve).
+* **RBAC:** least privilege with per-object scopes; PKI duties separated (a requester can never approve). Granting administrator rights (to a user or to a group) needs an administrator; `users.write`, `groups.write` and SCIM tokens cannot be used to escalate, and the last flagged administrator cannot be demoted.
 * **Auditing:** all administrative and authentication events.
 * **Secrets at rest:** MFA secrets and software CA keys are encrypted; most connector secrets are **not**.
 
@@ -23,6 +23,7 @@
 * Connector secrets (LDAP bind password, RADIUS shared secrets, webhook secrets, SCIM/social client
   secrets, OIDC/SAML private signing keys) are stored in the database **in clear text**. Protect the
   database and every backup.
+* A group designated as administrators grants full control to whoever can add members to it: directory or SCIM sources that feed such a group are part of your trusted base.
 * **Behind a reverse proxy**, source-address based controls (throttling, new-location) see the proxy's address.
 * **Social/SAML account creation without a domain restriction** trusts the provider to name only people you
   want. Restrict by verified email domain.
