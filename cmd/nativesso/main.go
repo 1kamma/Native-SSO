@@ -33,10 +33,14 @@ func main() {
 }
 
 func run() error {
+	args := os.Args[1:]
+	explicit := ""
+	// --env-file PATH may precede the command: nativesso --env-file /etc/nativesso/nativesso.env admin ...
+	if len(args) >= 2 && args[0] == "--env-file" { explicit, args = args[1], args[2:] }
 	command := "server"
-	if len(os.Args) > 1 {
-		command = os.Args[1]
-	}
+	if len(args) > 0 { command = args[0] }
+	os.Args = append([]string{os.Args[0]}, args...)
+	if command != "setup" && command != "version" { if err := loadEnvironment(explicit); err != nil { return err } }
 	switch command {
 	case "server":
 		return runServer()
@@ -224,4 +228,24 @@ func splitCSV(v string) []string {
 	var out []string
 	for _, p := range strings.Split(v, ",") { if p = strings.TrimSpace(p); p != "" { out = append(out, p) } }
 	return out
+}
+
+// loadEnvironment lets commands run from a shell see the same configuration as
+// the systemd services (which load EnvironmentFile themselves). An explicit
+// --env-file or NATIVESSO_ENV_FILE must be readable; the default file is used
+// only when the database is not already configured, and a file that exists but
+// cannot be read produces a hint instead of the generic "URL is required".
+func loadEnvironment(explicit string) error {
+	path := explicit
+	if path == "" { path = os.Getenv("NATIVESSO_ENV_FILE") }
+	if path != "" {
+		if _, err := config.LoadEnvFile(path); err != nil { return fmt.Errorf("environment file: %w", err) }
+		return nil
+	}
+	if os.Getenv("NATIVESSO_DATABASE_URL") != "" || os.Getenv("NATIVESSO_DATABASE_DRIVER") == "sqlite" { return nil }
+	if _, statErr := os.Stat(config.DefaultEnvFile); statErr != nil { return nil }
+	if _, err := config.LoadEnvFile(config.DefaultEnvFile); err != nil {
+		return fmt.Errorf("found %s but could not read it (%v); run as the service user, e.g. sudo -u nativesso nativesso ..., or export the variables", config.DefaultEnvFile, err)
+	}
+	return nil
 }

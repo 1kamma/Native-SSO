@@ -40,6 +40,8 @@ Run at least `server` and `worker`. `ldap` and `radius` are optional.
 
 Generate a key with `openssl rand -base64 32`. Treat the environment file like a secret.
 
+**Running commands from a shell.** The systemd units load `/etc/nativesso/nativesso.env` themselves, but a command typed in a shell (`admin`, `backup`, `blueprint`, …) only sees your shell's environment. NativeSSO therefore reads `/etc/nativesso/nativesso.env` automatically when the database is not already configured; variables you export always win. Use `nativesso --env-file PATH <command>` (or `NATIVESSO_ENV_FILE=PATH`) for another file. The file is normally readable only by the service user, so run e.g. `sudo -u nativesso nativesso admin ...`; if it exists but cannot be read, the error says so.
+
 ## 4. Command-line reference
 
 ```

@@ -39,6 +39,8 @@
 
 מפתח מייצרים עם `openssl rand -base64 32`. יש להתייחס לקובץ הסביבה כאל סוד.
 
+**הרצת פקודות מהמעטפת.** יחידות ה-systemd טוענות את `/etc/nativesso/nativesso.env` בעצמן, אך פקודה שמוקלדת במעטפת (`admin`, ‏`backup`, ‏`blueprint`, …) רואה רק את הסביבה של המעטפת. לכן NativeSSO קוראת אוטומטית את `/etc/nativesso/nativesso.env` כשמסד הנתונים אינו מוגדר; משתנים שייצאתם תמיד גוברים. אפשר להשתמש ב-`nativesso --env-file PATH <command>` (או `NATIVESSO_ENV_FILE=PATH`) לקובץ אחר. הקובץ בדרך כלל קריא רק למשתמש השירות, לכן מריצים למשל `sudo -u nativesso nativesso admin ...`; אם הקובץ קיים אך לא קריא, השגיאה אומרת זאת.
+
 ## 4. מדריך שורת פקודה
 
 ```

@@ -72,7 +72,7 @@ func Load() (Config, error) {
 		cfg.DatabaseURL = "file:nativesso.db"
 	}
 	if cfg.DatabaseURL == "" {
-		return Config{}, fmt.Errorf("NATIVESSO_DATABASE_URL is required")
+		return Config{}, fmt.Errorf("NATIVESSO_DATABASE_URL is required (commands run from a shell read %s automatically if it is readable; otherwise pass --env-file PATH or export the variables)", DefaultEnvFile)
 	}
 	if encoded := strings.TrimSpace(os.Getenv("NATIVESSO_ENCRYPTION_KEY")); encoded != "" {
 		var decoded []byte
