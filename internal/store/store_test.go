@@ -505,3 +505,59 @@ func TestSQLiteEmailOutboxRetriesAndLeases(t *testing.T) {
 	}
 	if _, failed, _ = database.EmailQueueStats(ctx); failed != 1 { t.Fatalf("failed count %d", failed) }
 }
+
+func TestSQLitePasswordRecoveryRules(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "recovery.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "a@example.com", "Admin", "correct horse battery staple", ""); err != nil { t.Fatal(err) }
+	admin, _ := database.Authenticate(ctx, "admin", "correct horse battery staple")
+	mk := func(name, email string) domain.User {
+		if err := database.CreateUser(ctx, admin.ID, name, email, name, name+" original password", ""); err != nil { t.Fatal(err) }
+		u, _ := database.UserByUsername(ctx, name)
+		return u
+	}
+	mk("noemail", "")
+	mk("shared1", "shared@example.com")
+	mk("shared2", "shared@example.com")
+	disabled := mk("gone", "gone@example.com")
+	if err = database.SetUserActive(ctx, admin.ID, disabled.ID, false, ""); err != nil { t.Fatal(err) }
+	ldapUser := mk("ldapuser", "ldap@example.com")
+	if _, err = database.db.ExecContext(ctx, `INSERT INTO ldap_sources(id,name,url,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr) VALUES('s1','dir','ldap://x','dc=x','dc=x','dc=x','(a=b)','(a=b)','uid','mail','cn','cn','member')`); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, `INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES('s1','cn=ldapuser',?)`, ldapUser.ID); err != nil { t.Fatal(err) }
+	for _, id := range []string{"noemail", "NOBODY", "shared@example.com", "gone", "ldapuser", "ldap@example.com", ""} {
+		if err = database.RequestPasswordReset(ctx, id, "https://sso.example.com", ""); err != nil { t.Fatalf("%q: %v", id, err) }
+	}
+	if pending, _, _ := database.EmailQueueStats(ctx); pending != 0 { t.Fatalf("%d emails queued for ineligible accounts", pending) }
+
+	local := mk("erin", "erin@example.com")
+	if err = database.RequestPasswordReset(ctx, "ERIN@example.com", "https://sso.example.com/", ""); err != nil { t.Fatal(err) }
+	msg, err := database.ClaimDueEmail(ctx, "w", time.Minute)
+	if err != nil || msg.To != "erin@example.com" || !strings.Contains(msg.Body, "https://sso.example.com/login/reset?token=") { t.Fatalf("email: %#v %v", msg, err)}
+	token := strings.Fields(msg.Body[strings.Index(msg.Body, "token=")+6:])[0]
+	if !database.PasswordResetTokenValid(ctx, token) { t.Fatal("fresh token invalid") }
+	session, _, _ := database.CreateSession(ctx, local.ID, time.Hour, "")
+
+	// expiry
+	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET expires_at=?`, time.Now().Add(-time.Minute).UTC()); err != nil { t.Fatal(err) }
+	if err = database.ResetPasswordWithToken(ctx, token, "a brand new password", ""); err == nil { t.Fatal("expired token accepted") }
+	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET expires_at=?`, time.Now().Add(time.Hour).UTC()); err != nil { t.Fatal(err) }
+
+	if err = database.ResetPasswordWithToken(ctx, token, "short", ""); err == nil { t.Fatal("weak password accepted") }
+	if !database.PasswordResetTokenValid(ctx, token) { t.Fatal("a rejected weak password burned the token") }
+	if err = database.ResetPasswordWithToken(ctx, token, "a brand new password", ""); err != nil { t.Fatal(err) }
+	if _, err = database.Session(ctx, session); err == nil { t.Fatal("session survived recovery") }
+	if err = database.ResetPasswordWithToken(ctx, token, "yet another password", ""); err == nil { t.Fatal("token reused") }
+	if _, err = database.Authenticate(ctx, "erin", "a brand new password"); err != nil { t.Fatal(err) }
+
+	// a newer request replaces older links
+	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET created_at=?`, time.Now().Add(-time.Hour).UTC()); err != nil { t.Fatal(err) }
+	_ = database.RequestPasswordReset(ctx, "erin", "https://sso.example.com", "")
+	first, _ := database.ClaimDueEmail(ctx, "w", time.Minute)
+	t1 := strings.Fields(first.Body[strings.Index(first.Body, "token=")+6:])[0]
+	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET created_at=?`, time.Now().Add(-time.Hour).UTC()); err != nil { t.Fatal(err) }
+	_ = database.RequestPasswordReset(ctx, "erin", "https://sso.example.com", "")
+	if database.PasswordResetTokenValid(ctx, t1) { t.Fatal("older link still valid after a newer request") }
+}

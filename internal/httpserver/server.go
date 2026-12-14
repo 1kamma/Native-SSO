@@ -37,6 +37,9 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	RequestPasswordReset(context.Context, string, string, string) error
+	PasswordResetTokenValid(context.Context, string) bool
+	ResetPasswordWithToken(context.Context, string, string, string) error
 	SetUserActive(context.Context, string, string, bool, string) error
 	SetUserPassword(context.Context, string, string, string, string) error
 	CreateUser(context.Context, string, string, string, string, string, string) error
@@ -153,6 +156,9 @@ type page struct {
 	CanManageRADIUS bool
 	Saved bool
 	Version string
+	Recovery bool
+	Notice string
+	Token string
 	MFAStatus domain.MFAStatus
 	TOTPSecret string
 	TOTPURI string
@@ -186,6 +192,10 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /setup", h.setupPost)
 	h.mux.HandleFunc("GET /login", h.loginGet)
 	h.mux.HandleFunc("POST /login", h.loginPost)
+	h.mux.HandleFunc("GET /login/forgot", h.forgotGet)
+	h.mux.HandleFunc("POST /login/forgot", h.forgotPost)
+	h.mux.HandleFunc("GET /login/reset", h.resetGet)
+	h.mux.HandleFunc("POST /login/reset", h.resetPost)
 	h.mux.HandleFunc("GET /login/mfa", h.loginMFAGet)
 	h.mux.HandleFunc("POST /login/mfa", h.loginMFAPost)
 	h.mux.HandleFunc("POST /login/passkey/begin", h.beginPasskeyLogin)
@@ -309,7 +319,9 @@ func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
 	token, err := randomToken()
 	if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_login_csrf", token, 20*time.Minute, true)
-	h.render(w, "login.html", page{Title: "Sign in", CSRF: token, Next: safeNext(r.URL.Query().Get("next"))})
+	notice := ""
+	if r.URL.Query().Get("reset") == "1" { notice = "Your password was changed. Sign in with the new password." }
+	h.render(w, "login.html", page{Title: "Sign in", CSRF: token, Next: safeNext(r.URL.Query().Get("next")), Notice: notice})
 }
 
 func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
@@ -416,7 +428,7 @@ func (h *handler) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
 func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); _, _ = w.Write(data) }
 func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/passkeys.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); _, _ = w.Write(data) }
-func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
+func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Recovery = h.config.SMTPHost != ""; w.Header().Set("Content-Type", "text/html; charset=utf-8"); if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
 func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
 func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }
 func validDoubleSubmit(r *http.Request, name string) bool { if err := r.ParseForm(); err != nil { return false }; cookie, err := r.Cookie(name); if err != nil { return false }; a, b := []byte(cookie.Value), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }

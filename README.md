@@ -350,3 +350,14 @@ restarts and relay outages. Failed deliveries retry with exponential backoff
 workers can share one database safely. STARTTLS or implicit TLS is required
 unless the relay is on loopback. Check the setup with
 `nativesso admin test-email --to you@example.com` while the worker runs.
+
+### Password recovery
+
+When email is configured, the sign-in page links to `/login/forgot`. Users enter
+a username or email address and receive a single-use link that expires after 30
+minutes; only the newest link works and requests are limited to one per account
+every two minutes. The page answers identically whether or not an account
+matches. A reset signs the user out everywhere and revokes their OIDC tokens,
+but does not bypass MFA. Accounts synchronized from LDAP or linked to RADIUS are
+excluded because their passwords belong to the external system. Without SMTP
+the flow is disabled; use `nativesso admin reset-password` instead.

@@ -249,3 +249,9 @@ CREATE TABLE IF NOT EXISTS email_outbox (
 );
 CREATE INDEX IF NOT EXISTS email_outbox_due_idx ON email_outbox(status,next_attempt_at);
 INSERT INTO nativesso_schema(version) VALUES (17) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    token_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS password_reset_user_idx ON password_reset_tokens(user_id,created_at);
+INSERT INTO nativesso_schema(version) VALUES (18) ON CONFLICT (version) DO NOTHING;

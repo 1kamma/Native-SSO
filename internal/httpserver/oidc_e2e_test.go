@@ -54,7 +54,7 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(f.server.Close)
 	f.issuer = f.server.URL
-	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, DatabaseDriver: "sqlite"}, database)
+	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, DatabaseDriver: "sqlite", SMTPHost: "smtp.example.com"}, database)
 	jar, _ := cookiejar.New(nil)
 	f.http = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return f
@@ -334,5 +334,68 @@ func TestAdminPagesRender(t *testing.T) {
 		case "/admin": if !strings.Contains(body, "/admin/users/password") { t.Error("user forms missing") }
 		case "/admin/applications": if !strings.Contains(body, "/admin/applications/manage") || !strings.Contains(body, "dept") { t.Error("application forms missing") }
 		}
+	}
+}
+
+func (f *oidcFixture) page(path string) (*http.Response, string) {
+	req, _ := http.NewRequest("GET", f.issuer+path, nil)
+	return f.do(req)
+}
+
+func (f *oidcFixture) queuedResetLink() string {
+	f.t.Helper()
+	msg, err := f.db.ClaimDueEmail(context.Background(), "test", time.Minute)
+	if err != nil { f.t.Fatalf("no reset email queued: %v", err) }
+	i := strings.Index(msg.Body, f.issuer+"/login/reset?token=")
+	if i < 0 { f.t.Fatalf("no link in email:\n%s", msg.Body) }
+	link := msg.Body[i:]
+	return strings.Fields(link)[0]
+}
+
+func TestPasswordRecoveryByEmail(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	if err := f.db.CreateUser(ctx, admin.ID, "dana", "dana@example.com", "Dana", "dana original password", ""); err != nil { t.Fatal(err) }
+
+	request := func(identifier string) string {
+		_, page := f.page("/login/forgot")
+		resp, body := f.postForm("/login/forgot", url.Values{"csrf": {f.hidden(page, "csrf")}, "identifier": {identifier}}, false)
+		if resp.StatusCode != http.StatusOK { t.Fatalf("forgot status %d", resp.StatusCode) }
+		return body
+	}
+	known, unknown := request("dana@example.com"), request("nobody@example.com")
+	if !strings.Contains(known, "If an account matches") || !strings.Contains(unknown, "If an account matches") { t.Fatal("response must be the same wording for known and unknown accounts") }
+	link := f.queuedResetLink()
+	if _, err := f.db.ClaimDueEmail(ctx, "test", time.Minute); err == nil { t.Fatal("unknown address produced an email") }
+
+	// request inside the cooldown sends nothing new
+	request("dana")
+	if _, err := f.db.ClaimDueEmail(ctx, "test", time.Minute); err == nil { t.Fatal("cooldown ignored") }
+
+	token := strings.TrimPrefix(link, f.issuer+"/login/reset?token=")
+	if resp, _ := f.page("/login/reset?token=wrong"); resp.StatusCode != http.StatusBadRequest { t.Errorf("bad token status %d", resp.StatusCode) }
+	resp, page := f.page("/login/reset?token=" + token)
+	if resp.StatusCode != http.StatusOK { t.Fatalf("reset page status %d", resp.StatusCode) }
+	csrf := f.hidden(page, "csrf")
+	if resp, _ := f.postForm("/login/reset", url.Values{"csrf": {csrf}, "token": {token}, "password": {"another strong password"}, "confirm": {"different"}}, false); resp.StatusCode != http.StatusBadRequest { t.Error("mismatched confirmation accepted") }
+	if resp, _ := f.postForm("/login/reset", url.Values{"csrf": {csrf}, "token": {token}, "password": {"short"}, "confirm": {"short"}}, false); resp.StatusCode != http.StatusBadRequest { t.Error("weak password accepted") }
+	if resp, _ := f.postForm("/login/reset", url.Values{"csrf": {"forged"}, "token": {token}, "password": {"another strong password"}, "confirm": {"another strong password"}}, false); resp.StatusCode != http.StatusBadRequest { t.Error("bad CSRF accepted") }
+	resp, _ = f.postForm("/login/reset", url.Values{"csrf": {csrf}, "token": {token}, "password": {"another strong password"}, "confirm": {"another strong password"}}, false)
+	if resp.StatusCode != http.StatusSeeOther { t.Fatalf("reset status %d", resp.StatusCode) }
+
+	if _, err := f.db.Authenticate(ctx, "dana", "dana original password"); err == nil { t.Error("old password still works") }
+	if _, err := f.db.Authenticate(ctx, "dana", "another strong password"); err != nil { t.Errorf("new password rejected: %v", err) }
+	resp, _ = f.page("/login/reset?token=" + token)
+	if resp.StatusCode != http.StatusBadRequest { t.Error("reset link was reusable") }
+}
+
+func TestPasswordRecoveryDisabledWithoutSMTP(t *testing.T) {
+	f := newOIDCFixture(t)
+	handler := New(config.Config{Issuer: f.issuer}, fakeBackend{})
+	for _, path := range []string{"/login/forgot", "/login/reset?token=x"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != http.StatusNotFound { t.Errorf("%s: status %d, want 404 when email is not configured", path, rec.Code) }
 	}
 }

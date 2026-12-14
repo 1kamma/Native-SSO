@@ -14,7 +14,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [x] Token revocation for OIDC access/refresh tokens (RFC 7009); service-account token revocation still open
 - [x] Finer resource constraints in RBAC (per-application and per-group scoped grants; users, service accounts and LDAP/RADIUS still global-only)
 - [x] Configurable OIDC claims mappings (per-application, plus `groups` scope)
-- [ ] Account recovery (password reset flow)
+- [x] Account recovery: email reset link (`/login/forgot`), single-use 30-minute token; hidden when SMTP is unset; no recovery for directory/RADIUS-linked users
 - [ ] Bootstrap CLI and embedded administrator UI. Audited: NOT complete. Missing:
   - [x] Headless `nativesso admin create|reset-password|enable|disable`
   - [x] Users: disable/enable and admin password reset (editing profile still open)

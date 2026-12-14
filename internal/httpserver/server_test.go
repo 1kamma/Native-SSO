@@ -58,6 +58,9 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) RequestPasswordReset(context.Context, string, string, string) error { return nil }
+func (fakeBackend) PasswordResetTokenValid(context.Context, string) bool { return false }
+func (fakeBackend) ResetPasswordWithToken(context.Context, string, string, string) error { return nil }
 func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) SetUserPassword(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) RevokeOIDCToken(context.Context, string, string, string) error { return nil }
