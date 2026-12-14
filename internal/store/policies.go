@@ -25,7 +25,7 @@ func(s *Store)SetAuthenticationPolicyActive(ctx context.Context,actorID,id strin
 }
 
 func(s *Store)EvaluateAuthenticationPolicy(ctx context.Context,userID,policyContext string)(domain.AuthenticationDecision,error){
-	policies,err:=s.ListAuthenticationPolicies(ctx);if err!=nil{return domain.AuthenticationDecision{},err};var admin bool;if err=s.db.QueryRowContext(ctx,s.query(`SELECT is_admin FROM users WHERE id=$1 AND active=true`),userID).Scan(&admin);err!=nil{return domain.AuthenticationDecision{},err}
+	policies,err:=s.ListAuthenticationPolicies(ctx);if err!=nil{return domain.AuthenticationDecision{},err};var active bool;if err=s.db.QueryRowContext(ctx,s.query(`SELECT active FROM users WHERE id=$1 AND active=true`),userID).Scan(&active);err!=nil{return domain.AuthenticationDecision{},err};admin,err:=s.IsEffectiveAdmin(ctx,userID);if err!=nil{return domain.AuthenticationDecision{},err}
 	decision:=domain.AuthenticationDecision{}
 	for _,policy:=range policies{if !policy.Active||policy.Context!=policyContext{continue};matches:=policy.SubjectKind=="all"||(policy.SubjectKind=="administrator"&&admin);if policy.SubjectKind=="permission"{matches,err=s.HasPermission(ctx,userID,policy.SubjectValue);if err!=nil{return domain.AuthenticationDecision{},err}};if !matches{continue};decision.RequireMFA=true;if decision.MaxAgeMinutes==0||policy.MaxAgeMinutes<decision.MaxAgeMinutes{decision.MaxAgeMinutes=policy.MaxAgeMinutes}}
 	return decision,nil

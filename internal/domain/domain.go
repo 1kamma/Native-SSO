@@ -13,6 +13,9 @@ type User struct {
 	IsAdmin     bool
 	Active      bool
 	CreatedAt   time.Time
+	// AdminViaGroup is true when the user is an administrator only through
+	// membership of a group designated as administrators. Filled by ListUsers.
+	AdminViaGroup bool
 }
 
 type Group struct {
@@ -24,6 +27,8 @@ type Group struct {
 	CreatedAt time.Time
 	Members  []Ref
 	Children []Ref
+	// AdminGroup marks a group whose members (and members of its child groups) are administrators.
+	AdminGroup bool
 }
 
 // Ref names another object by ID.

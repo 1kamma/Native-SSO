@@ -98,3 +98,56 @@ func (s *Store) CreateAdminUser(ctx context.Context, username, email, displayNam
 	_ = s.Audit(ctx, id, "cli.admin_created", "", map[string]any{"username": username})
 	return nil
 }
+
+// IsEffectiveAdmin reports whether a user is an administrator, either through
+// the administrator flag or through membership (direct or nested) of a group
+// designated as administrators.
+func (s *Store) IsEffectiveAdmin(ctx context.Context, userID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, s.query(effectiveGroupsCTE+`SELECT (SELECT COUNT(*) FROM users WHERE id=$1 AND is_admin=true)+(SELECT COUNT(*) FROM effective_groups eg JOIN admin_groups ag ON ag.group_id=eg.id)`), userID).Scan(&n)
+	return n > 0, err
+}
+
+// GroupGrantsAdmin reports whether adding someone to the group would make them
+// an administrator: the group is designated, or is nested inside one that is.
+func (s *Store) GroupGrantsAdmin(ctx context.Context, groupID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, s.query(`WITH RECURSIVE up(id) AS (SELECT $1 UNION SELECT p.parent_group_id FROM group_parents p JOIN up ON p.child_group_id=up.id) SELECT COUNT(*) FROM up JOIN admin_groups a ON a.group_id=up.id`), groupID).Scan(&n)
+	return n > 0, err
+}
+
+// SetUserAdmin grants or removes the administrator flag. Only administrators may
+// do it (the caller checks that), and at least one active flagged administrator
+// must remain so the system can always be recovered.
+func (s *Store) SetUserAdmin(ctx context.Context, actorID, userID string, admin bool, remote string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	var current, active bool
+	if err = tx.QueryRowContext(ctx, s.query(`SELECT is_admin,active FROM users WHERE id=$1`), userID).Scan(&current, &active); err != nil { return fmt.Errorf("user not found") }
+	if current == admin { return nil }
+	if admin && !active { return fmt.Errorf("a disabled user cannot be made an administrator") }
+	if !admin {
+		n, err := s.activeAdminCount(ctx, tx, userID)
+		if err != nil { return err }
+		if n == 0 { return fmt.Errorf("the last active administrator cannot be demoted") }
+	}
+	if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET is_admin=$1,updated_at=CURRENT_TIMESTAMP WHERE id=$2`), admin, userID); err != nil { return err }
+	if err = tx.Commit(); err != nil { return err }
+	event := "user.admin_granted"
+	if !admin { event = "user.admin_revoked" }
+	return s.Audit(ctx, actorID, event, remote, map[string]any{"user_id": userID})
+}
+
+// SetGroupAdmin designates a group as administrators (or revokes that). Members
+// of the group and of its child groups are then administrators.
+func (s *Store) SetGroupAdmin(ctx context.Context, actorID, groupID string, admin bool, remote string) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE id=$1`), groupID).Scan(&n); err != nil || n == 0 { return fmt.Errorf("group not found") }
+	if admin {
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO admin_groups(group_id,granted_by) VALUES($1,$2) ON CONFLICT DO NOTHING`), groupID, actorID); err != nil { return err }
+	} else if _, err := s.db.ExecContext(ctx, s.query(`DELETE FROM admin_groups WHERE group_id=$1`), groupID); err != nil { return err }
+	event := "group.admin_granted"
+	if !admin { event = "group.admin_revoked" }
+	return s.Audit(ctx, actorID, event, remote, map[string]any{"group_id": groupID})
+}

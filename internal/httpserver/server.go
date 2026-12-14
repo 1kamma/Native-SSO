@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -36,6 +37,10 @@ type Backend interface {
 	MarkSessionMFA(context.Context, string, string, string) error
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)
+	SetUserAdmin(context.Context, string, string, bool, string) error
+	IsEffectiveAdmin(context.Context, string) (bool, error)
+	SetGroupAdmin(context.Context, string, string, bool, string) error
+	GroupGrantsAdmin(context.Context, string) (bool, error)
 	RemoveGroupMember(context.Context, string, string, string, string) error
 	RemoveGroupChild(context.Context, string, string, string, string) error
 	DeleteRole(context.Context, string, string, string) error
@@ -295,6 +300,7 @@ type page struct {
 	PKIInspect []pkiCertInfo
 	PKIKeyUsages, PKIExtKeyUsages, PKIValueTypes, PKIReasons []string
 	CanManagePKI, CanApprovePKI, CanRequestPKI bool
+	CanGrantAdmin bool
 	PKINote string
 	SCIMBase string
 	SCIMEnabled bool
@@ -409,6 +415,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin", h.admin)
 	h.mux.HandleFunc("POST /admin/users", h.createUser)
 	h.mux.HandleFunc("POST /admin/users/status", h.setUserStatus)
+	h.mux.HandleFunc("POST /admin/users/admin", h.setUserAdmin)
+	h.mux.HandleFunc("POST /admin/groups/admin", h.setGroupAdmin)
 	h.mux.HandleFunc("POST /admin/users/password", h.resetUserPassword)
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
 	h.mux.HandleFunc("POST /admin/groups", h.createGroup)
@@ -613,7 +621,8 @@ func (h *handler) admin(w http.ResponseWriter, r *http.Request) {
 	if !allowed { h.rejectAdmin(w, r, session); return }
 	users, err := h.backend.ListUsers(r.Context())
 	if err != nil { h.internalError(w, err); return }
-	h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken})
+	canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
+	h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, CanGrantAdmin: canGrant})
 }
 
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
@@ -635,11 +644,22 @@ func (h *handler) userAction(w http.ResponseWriter, r *http.Request, run func(se
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if err = run(session); err != nil {
 		users, _ := h.backend.ListUsers(r.Context())
+		canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
 		w.WriteHeader(http.StatusBadRequest)
-		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error()})
+		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error(), CanGrantAdmin: canGrant})
 		return
 	}
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+// setUserAdmin grants or removes the administrator flag. It needs users.write
+// and the caller must themselves be an administrator: holding users.write alone
+// must never be a path to full control.
+func (h *handler) setUserAdmin(w http.ResponseWriter, r *http.Request) {
+	h.userAction(w, r, func(session domain.Session) error {
+		if ok, err := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID); err != nil { return err } else if !ok { return fmt.Errorf("only administrators can grant or remove administrator rights") }
+		return h.backend.SetUserAdmin(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("admin") == "true", r.RemoteAddr)
+	})
 }
 
 func (h *handler) setUserStatus(w http.ResponseWriter, r *http.Request) {

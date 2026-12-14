@@ -11,10 +11,22 @@ Create users, **disable/enable** them and **reset passwords**. Disabling or rese
 ends all of the user's sessions and OIDC tokens immediately. You cannot disable yourself or the
 last active administrator.
 
+**Administrators.** *Make administrator* / *Remove administrator* (on the users page, visible only to
+administrators) grants or removes the administrator flag, which carries every permission. Holding
+`users.write` is deliberately **not** enough to do this, and the last active flagged administrator cannot
+be demoted, so there is always a recovery account. A user who is an administrator only through a
+group is shown as "Administrator via group".
+
 ### Groups (`/admin/groups`) — `groups.read`, `groups.write`
 Groups can contain users and other groups (cycles are rejected). Each group lists its members
 and child groups with *remove* buttons. Membership is inherited through nesting everywhere
 (RBAC, claims, SAML attributes, proxy access, RADIUS policy, LDAP).
+
+**Administrator groups.** An administrator can click *Make members administrators* on a group: its members,
+and members of groups nested inside it, become administrators (useful to map a directory group such as
+"Domain Admins" from an LDAP source). To prevent privilege escalation, only administrators may change the
+members or nesting of such a group (or of any group nested inside one), designate groups, or edit them over
+SCIM; `groups.write` alone cannot. Revoking the designation removes the access at once.
 
 ### Roles and RBAC (`/admin/roles`) — `roles.manage`
 A role is a set of permissions assigned to users, groups or service accounts. Permissions are

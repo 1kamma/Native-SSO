@@ -97,15 +97,14 @@ func (s *Store) SCIMCreateUser(ctx context.Context, service string, ch domain.SC
 // SCIMUpdateUser applies a change. Administrators are off limits, and
 // deactivating a user ends their sessions and tokens.
 func (s *Store) SCIMUpdateUser(ctx context.Context, service, id string, ch domain.SCIMUserChange) (domain.SCIMUser, error) {
+	var exists int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE id=$1`), id).Scan(&exists); err != nil { return domain.SCIMUser{}, err }
+	if exists == 0 { return domain.SCIMUser{}, ErrSCIMNotFound }
+	// administrators, including those who are administrators through a group, are off limits
+	if isAdmin, err := s.IsEffectiveAdmin(ctx, id); err != nil { return domain.SCIMUser{}, err } else if isAdmin { return domain.SCIMUser{}, ErrSCIMProtected }
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil { return domain.SCIMUser{}, err }
 	defer tx.Rollback()
-	var isAdmin bool
-	if err = tx.QueryRowContext(ctx, s.query(`SELECT is_admin FROM users WHERE id=$1`), id).Scan(&isAdmin); err != nil {
-		if err == sql.ErrNoRows { return domain.SCIMUser{}, ErrSCIMNotFound }
-		return domain.SCIMUser{}, err
-	}
-	if isAdmin { return domain.SCIMUser{}, ErrSCIMProtected }
 	set := func(column string, value any) error {
 		_, err := tx.ExecContext(ctx, s.query(`UPDATE users SET `+column+`=$1, updated_at=CURRENT_TIMESTAMP WHERE id=$2`), value, id)
 		return err
@@ -221,6 +220,7 @@ func (s *Store) SCIMCreateGroup(ctx context.Context, service string, ch domain.S
 }
 
 func (s *Store) SCIMUpdateGroup(ctx context.Context, service, id string, ch domain.SCIMGroupChange) (domain.SCIMGroup, error) {
+	if grants, gerr := s.GroupGrantsAdmin(ctx, id); gerr != nil { return domain.SCIMGroup{}, gerr } else if grants && (ch.Members != nil || len(ch.Add) > 0 || len(ch.Remove) > 0) { return domain.SCIMGroup{}, ErrSCIMProtected }
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil { return domain.SCIMGroup{}, err }
 	defer tx.Rollback()
@@ -245,6 +245,7 @@ func (s *Store) SCIMUpdateGroup(ctx context.Context, service, id string, ch doma
 }
 
 func (s *Store) SCIMDeleteGroup(ctx context.Context, service, id string) error {
+	if grants, gerr := s.GroupGrantsAdmin(ctx, id); gerr != nil { return gerr } else if grants { return ErrSCIMProtected }
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil { return err }
 	defer tx.Rollback()

@@ -56,6 +56,10 @@ func (fakeBackend) AccessTokenClient(context.Context, string) (string, error) { 
 func (fakeBackend) SetClaimMapping(context.Context, string, string, string, string, string, string) error { return nil }
 func (fakeBackend) DeleteClaimMapping(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) ScopeFor(context.Context, string, string, string) (domain.Scope, error) { return domain.Scope{}, nil }
+func (fakeBackend) SetUserAdmin(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) IsEffectiveAdmin(context.Context, string) (bool, error) { return false, nil }
+func (fakeBackend) SetGroupAdmin(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) GroupGrantsAdmin(context.Context, string) (bool, error) { return false, nil }
 func (fakeBackend) RemoveGroupMember(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) RemoveGroupChild(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) DeleteRole(context.Context, string, string, string) error { return nil }

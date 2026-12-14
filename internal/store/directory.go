@@ -20,14 +20,15 @@ var allowedPermissions = map[string]bool{
 func (s *Store) ListGroups(ctx context.Context) ([]domain.Group, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT g.id,g.name,COALESCE(p.description,''),g.created_at,
         (SELECT COUNT(*) FROM group_memberships m WHERE m.group_id=g.id),
-        (SELECT COUNT(*) FROM group_parents n WHERE n.parent_group_id=g.id)
+        (SELECT COUNT(*) FROM group_parents n WHERE n.parent_group_id=g.id),
+        EXISTS (SELECT 1 FROM admin_groups a WHERE a.group_id=g.id)
         FROM groups g LEFT JOIN group_profiles p ON p.group_id=g.id ORDER BY lower(g.name)`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var groups []domain.Group
 	for rows.Next() {
 		var group domain.Group
-		if err = rows.Scan(&group.ID, &group.Name, &group.Description, &group.CreatedAt, &group.MemberCount, &group.ChildCount); err != nil { return nil, err }
+		if err = rows.Scan(&group.ID, &group.Name, &group.Description, &group.CreatedAt, &group.MemberCount, &group.ChildCount, &group.AdminGroup); err != nil { return nil, err }
 		groups = append(groups, group)
 	}
 	if err = rows.Err(); err != nil { return nil, err }
@@ -238,6 +239,7 @@ func (s *Store) HasPermission(ctx context.Context, userID, permission string) (b
         UNION SELECT p.parent_group_id FROM group_parents p JOIN effective_groups g ON p.child_group_id=g.id
     ) SELECT EXISTS (
         SELECT 1 FROM users WHERE id=$1 AND is_admin=true
+        UNION SELECT 1 FROM effective_groups eg JOIN admin_groups ag ON ag.group_id=eg.id
         UNION SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=$1 AND rp.permission=$2
         UNION SELECT 1 FROM group_roles gr JOIN role_permissions rp ON rp.role_id=gr.role_id JOIN effective_groups eg ON eg.id=gr.group_id WHERE rp.permission=$2
     )`), userID, permission).Scan(&allowed)

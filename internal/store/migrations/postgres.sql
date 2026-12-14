@@ -456,3 +456,7 @@ CREATE TABLE IF NOT EXISTS radius_source_challenges (
     rounds integer NOT NULL DEFAULT 1, expires_at timestamptz NOT NULL
 );
 INSERT INTO nativesso_schema(version) VALUES (37) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS admin_groups (
+    group_id text PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE, granted_by text NOT NULL DEFAULT '', granted_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO nativesso_schema(version) VALUES (38) ON CONFLICT (version) DO NOTHING;
