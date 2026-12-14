@@ -116,7 +116,7 @@ func TestSQLiteLDAPSettings(t *testing.T) {
 	defaults := domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=default,dc=test", SearchLimit: 1000}
 	settings, err := database.LDAPSettings(ctx, defaults)
 	if err != nil || settings.BaseDN != defaults.BaseDN { t.Fatalf("defaults: %#v %v", settings, err) }
-	settings = domain.LDAPSettings{ListenAddress: "127.0.0.1:1636", BaseDN: "dc=example,dc=com", TLSCertFile: "/cert", TLSKeyFile: "/key", TLSMode: "ldaps", SearchLimit: 250}
+	settings = domain.LDAPSettings{ListenAddress: "127.0.0.1:1636", BaseDN: "dc=example,dc=com", TLSCertFile: "/cert", TLSKeyFile: "/key", TLSMode: "ldaps", SearchLimit: 250, Compat: "standard"}
 	if err = database.UpdateLDAPSettings(ctx, "", settings, "127.0.0.1:1234"); err != nil { t.Fatal(err) }
 	loaded, err := database.LDAPSettings(ctx, defaults)
 	if err != nil || loaded != settings { t.Fatalf("loaded: %#v %v", loaded, err) }

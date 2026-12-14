@@ -25,6 +25,7 @@ func ValidateLDAPSettings(settings domain.LDAPSettings) error {
 	if mode != "plain" && mode != "starttls" && mode != "ldaps" { return fmt.Errorf("TLS mode must be plain, starttls or ldaps") }
 	if mode != "plain" && settings.TLSCertFile == "" { return fmt.Errorf("StartTLS and LDAPS modes require TLS certificate and key paths") }
 	if mode == "plain" && settings.TLSCertFile != "" { return fmt.Errorf("select StartTLS or LDAPS to use the configured TLS certificate") }
+	if c := settings.Compat; c != "" && c != "standard" && c != "ad" { return fmt.Errorf("compatibility mode must be standard or ad") }
 	if settings.SearchLimit < 1 || settings.SearchLimit > 10000 { return fmt.Errorf("search limit must be between 1 and 10000") }
 	ip := net.ParseIP(host)
 	if mode == "plain" && host != "localhost" && (ip == nil || !ip.IsLoopback()) { return fmt.Errorf("a non-loopback LDAP listener requires StartTLS or LDAPS") }

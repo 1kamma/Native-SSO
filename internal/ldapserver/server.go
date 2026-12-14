@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"log/slog"
 	"net"
 	"strings"
@@ -30,6 +31,8 @@ type Config struct {
 	TLSKeyFile string
 	TLSMode string
 	SearchResultLimit int
+	// Compat "ad" adds Active Directory style attributes (sAMAccountName, userPrincipalName, memberOf).
+	Compat string
 }
 
 type Server struct { config Config; backend Backend; listener net.Listener; tlsConfig *tls.Config }
@@ -83,14 +86,16 @@ func (s *Server) handleConnection(connection net.Conn) {
 		switch operation.tag {
 		case 0x60:
 			if s.config.TLSMode == "starttls" && !secure { if writeMessage(connection, messageID, resultResponse(0x61, 13, "StartTLS required before bind")) != nil { return }; continue }
-			userID, dn, result := s.bind(context.Background(), operation, connection.RemoteAddr().String())
+			userID, dn, result := s.bind(context.Background(), operation, connection.RemoteAddr().String(), secure)
 			if result == 0 { boundUserID, boundDN = userID, dn } else { boundUserID, boundDN = "", "" }
 			if writeErr := writeMessage(connection, messageID, resultResponse(0x61, result, "")); writeErr != nil { return }
 		case 0x63:
 			base := searchBase(operation)
 			if s.config.TLSMode == "starttls" && !secure && base != "" { if writeMessage(connection, messageID, resultResponse(0x65, 13, "StartTLS required")) != nil { return }; continue }
 			if boundDN == "" && !s.config.AllowAnonymous && base != "" { if writeMessage(connection, messageID, resultResponse(0x65, 50, "bind required")) != nil { return }; continue }
-			if err = s.search(context.Background(), connection, messageID, operation); err != nil { if writeMessage(connection, messageID, resultResponse(0x65, 80, "search failed")) != nil { return } }
+			var controls []element
+			if len(parts) > 2 && parts[2].tag == 0xa0 { controls, _ = children(parts[2].value) }
+			if err = s.search(context.Background(), connection, messageID, operation, controls); err != nil { if writeMessage(connection, messageID, resultResponse(0x65, 80, "search failed")) != nil { return } }
 		case 0x77:
 			oid, requestErr := extendedRequestOID(operation)
 			if requestErr != nil { if writeMessage(connection, messageID, resultResponse(0x78, 2, "malformed extended request")) != nil { return }; continue }
@@ -116,9 +121,11 @@ func (s *Server) handleConnection(connection net.Conn) {
 	}
 }
 
-func (s *Server) bind(ctx context.Context, operation element, remote string) (string, string, int) {
+func (s *Server) bind(ctx context.Context, operation element, remote string, secure bool) (string, string, int) {
 	parts, err := children(operation.value)
-	if err != nil || len(parts) < 3 || parts[0].tag != 0x02 || decodeInteger(parts[0].value) != 3 || parts[1].tag != 0x04 || parts[2].tag != 0x80 { return "", "", 2 }
+	if err != nil || len(parts) < 3 || parts[0].tag != 0x02 || decodeInteger(parts[0].value) != 3 || parts[1].tag != 0x04 { return "", "", 2 }
+	if parts[2].tag == 0xa3 { return s.saslBind(ctx, parts[2], remote, secure) }
+	if parts[2].tag != 0x80 { return "", "", 2 }
 	dn, password := strings.TrimSpace(string(parts[1].value)), string(parts[2].value)
 	if dn == "" && password == "" && s.config.AllowAnonymous { return "", "anonymous", 0 }
 	username, ok := s.usernameFromDN(dn)
@@ -127,6 +134,27 @@ func (s *Server) bind(ctx context.Context, operation element, remote string) (st
 	if err != nil { _ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username}); return "", "", 49 }
 	_ = s.backend.Audit(ctx, user.ID, "ldap.bind_succeeded", remote, map[string]any{})
 	return user.ID, dn, 0
+}
+
+// saslBind implements SASL PLAIN (RFC 4616), which sends the password in the
+// clear and is therefore refused on unencrypted, non-loopback connections.
+func (s *Server) saslBind(ctx context.Context, credentials element, remote string, secure bool) (string, string, int) {
+	fields, err := children(credentials.value)
+	if err != nil || len(fields) < 1 { return "", "", 2 }
+	if !strings.EqualFold(string(fields[0].value), "PLAIN") { return "", "", 7 } // authMethodNotSupported
+	host, _, _ := net.SplitHostPort(remote)
+	if ip := net.ParseIP(host); !secure && (ip == nil || !ip.IsLoopback()) { return "", "", 13 }
+	if len(fields) < 2 { return "", "", 49 }
+	segments := strings.Split(string(fields[1].value), "\x00")
+	if len(segments) != 3 { return "", "", 49 }
+	authzid, authcid, password := segments[0], segments[1], segments[2]
+	username := authcid
+	if u, ok := s.usernameFromDN(authcid); ok && strings.Contains(authcid, "=") { username = u }
+	if authzid != "" && !strings.EqualFold(strings.TrimPrefix(authzid, "u:"), username) { return "", "", 49 } // no impersonation
+	user, err := s.backend.Authenticate(ctx, username, password)
+	if err != nil { _ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username, "mechanism": "PLAIN"}); return "", "", 49 }
+	_ = s.backend.Audit(ctx, user.ID, "ldap.bind_succeeded", remote, map[string]any{"mechanism": "PLAIN"})
+	return user.ID, "uid=" + escapeDN(user.Username) + ",ou=users," + s.config.BaseDN, 0
 }
 
 func (s *Server) usernameFromDN(dn string) (string, bool) {
@@ -139,7 +167,7 @@ func (s *Server) usernameFromDN(dn string) (string, bool) {
 	return username, username != ""
 }
 
-func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element) error {
+func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element, controls []element) error {
 	parts, err := children(operation.value)
 	if err != nil || len(parts) < 8 { return fmt.Errorf("malformed search") }
 	baseDN := strings.ToLower(strings.TrimSpace(string(parts[0].value)))
@@ -149,7 +177,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	filter := parts[6]
 	requested := requestedAttributes(parts[7])
 	if baseDN == "" {
-		root := attributes{"objectClass": {"top"}, "vendorName": {"NativeSSO"}, "vendorVersion": {"milestone-3"}, "supportedLDAPVersion": {"3"}, "namingContexts": {s.config.BaseDN}}
+		root := attributes{"objectClass": {"top"}, "vendorName": {"NativeSSO"}, "vendorVersion": {"milestone-3"}, "supportedLDAPVersion": {"3"}, "namingContexts": {s.config.BaseDN}, "supportedControl": {pagedResultsOID}, "supportedSASLMechanisms": {"PLAIN"}}
 		if s.config.TLSMode == "starttls" { root["supportedExtension"] = []string{"1.3.6.1.4.1.1466.20037"} }
 		entry := directoryEntry{"": root}
 		if err = sendEntries(writer, messageID, entry, filter, requested, sizeLimit); err != nil { return err }
@@ -160,8 +188,26 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	entries := s.entries(snapshot)
 	selected := directoryEntry{}
 	for dn, attributes := range entries { if inScope(strings.ToLower(dn), baseDN, scope) { selected[dn] = attributes } }
-	if err = sendEntries(writer, messageID, selected, filter, requested, sizeLimit); err != nil { return err }
-	return writeMessage(writer, messageID, resultResponse(0x65, 0, ""))
+	paged, pageSize, offset, pagedErr := parsePagedControl(controls)
+	if pagedErr != nil { return writeMessage(writer, messageID, resultResponse(0x65, 2, pagedErr.Error())) }
+	if !paged {
+		if err = sendEntries(writer, messageID, selected, filter, requested, sizeLimit); err != nil { return err }
+		return writeMessage(writer, messageID, resultResponse(0x65, 0, ""))
+	}
+	// Paged search: a stable order lets the cookie be a plain offset into the matches.
+	if pageSize > s.config.SearchResultLimit { pageSize = s.config.SearchResultLimit }
+	matched := []string{}
+	for dn, values := range selected { if matchFilter(filter, values) { matched = append(matched, dn) } }
+	sort.Strings(matched)
+	if offset > len(matched) { offset = len(matched) }
+	end := offset + pageSize
+	if end > len(matched) { end = len(matched) }
+	page := directoryEntry{}
+	for _, dn := range matched[offset:end] { page[dn] = selected[dn] }
+	if err = sendEntries(writer, messageID, page, filter, requested, 0); err != nil { return err }
+	cookie := ""
+	if end < len(matched) { cookie = fmt.Sprintf("o:%d", end) }
+	return writeMessageControls(writer, messageID, resultResponse(0x65, 0, ""), pagedResponseControl(len(matched), cookie))
 }
 
 func searchBase(operation element) string {
@@ -182,11 +228,19 @@ func (s *Server) entries(snapshot domain.DirectorySnapshot) directoryEntry {
 	result[s.config.BaseDN] = attributes{"objectClass": {"top", "domain"}, "dc": {firstDC(s.config.BaseDN)}}
 	result["ou=users,"+s.config.BaseDN] = attributes{"objectClass": {"top", "organizationalUnit"}, "ou": {"users"}}
 	result["ou=groups,"+s.config.BaseDN] = attributes{"objectClass": {"top", "organizationalUnit"}, "ou": {"groups"}}
+	memberOf := effectiveMemberOf(snapshot, s.config.BaseDN)
 	for _, user := range snapshot.Users {
 		if !user.Active { continue }
 		dn := "uid=" + escapeDN(user.Username) + ",ou=users," + s.config.BaseDN
 		values := attributes{"objectClass": {"top", "person", "organizationalPerson", "inetOrgPerson"}, "uid": {user.Username}, "cn": {user.DisplayName}, "sn": {user.DisplayName}}
 		if user.Email != "" { values["mail"] = []string{user.Email} }
+		if s.config.Compat == "ad" {
+			values["objectClass"] = []string{"top", "person", "organizationalPerson", "user", "inetOrgPerson"}
+			values["sAMAccountName"] = []string{user.Username}
+			values["displayName"] = []string{user.DisplayName}
+			values["userPrincipalName"] = []string{user.Username + "@" + strings.Join(dcLabels(s.config.BaseDN), ".")}
+			values["memberOf"] = memberOf[user.Username]
+		}
 		result[dn] = values
 	}
 	for _, group := range snapshot.Groups {
@@ -202,7 +256,11 @@ func (s *Server) entries(snapshot domain.DirectorySnapshot) directoryEntry {
 
 func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter element, requested map[string]bool, limit int) error {
 	count := 0
-	for dn, values := range entries {
+	dns := make([]string, 0, len(entries))
+	for dn := range entries { dns = append(dns, dn) }
+	sort.Strings(dns)
+	for _, dn := range dns {
+		values := entries[dn]
 		if !matchFilter(filter, values) { continue }
 		if limit > 0 && count >= limit { break }
 		var partial []byte
@@ -227,6 +285,8 @@ func matchFilter(filter element, values attributes) bool {
 		parts, err := children(filter.value); if err != nil || len(parts) != 2 { return false }
 		actual, ok := attribute(values, string(parts[0].value)); if !ok { return false }
 		wanted := strings.ToLower(string(parts[1].value)); for _, value := range actual { if strings.ToLower(value) == wanted { return true } }; return false
+	case 0xa4:
+		return matchSubstring(filter, values)
 	case 0xa0:
 		parts, err := children(filter.value); if err != nil { return false }; for _, child := range parts { if !matchFilter(child, values) { return false } }; return true
 	case 0xa1:
@@ -304,3 +364,98 @@ func encodeElement(tag byte, value []byte) []byte { result := []byte{tag}; resul
 func encodeLength(length int) []byte { if length < 128 { return []byte{byte(length)} }; buffer := make([]byte, 4); binary.BigEndian.PutUint32(buffer, uint32(length)); index := 0; for index < 3 && buffer[index] == 0 { index++ }; return append([]byte{0x80 | byte(4-index)}, buffer[index:]...) }
 func encodeInteger(value int) []byte { if value == 0 { return []byte{0} }; var output []byte; for value > 0 { output = append([]byte{byte(value)}, output...); value >>= 8 }; if output[0]&0x80 != 0 { output = append([]byte{0}, output...) }; return output }
 func decodeInteger(value []byte) int { result := 0; for _, item := range value { result = result<<8 | int(item) }; return result }
+
+// ---- paged results (RFC 2696) and substring filters ----
+
+const pagedResultsOID = "1.2.840.113556.1.4.319"
+
+// parsePagedControl reads the Simple Paged Results request control, if any.
+func parsePagedControl(controls []element) (present bool, size, offset int, err error) {
+	for _, control := range controls {
+		fields, cerr := children(control.value)
+		if cerr != nil || len(fields) == 0 || string(fields[0].value) != pagedResultsOID { continue }
+		value := fields[len(fields)-1]
+		if value.tag != 0x04 { return true, 0, 0, fmt.Errorf("malformed paged results control") }
+		inner, perr := children(value.value)
+		if perr != nil || len(inner) != 1 { return true, 0, 0, fmt.Errorf("malformed paged results control") }
+		seq, serr := children(inner[0].value)
+		if serr != nil || len(seq) != 2 || seq[0].tag != 0x02 { return true, 0, 0, fmt.Errorf("malformed paged results control") }
+		size = decodeInteger(seq[0].value)
+		if size < 1 { return true, 0, 0, fmt.Errorf("page size must be positive") }
+		if cookie := string(seq[1].value); cookie != "" {
+			if _, serr := fmt.Sscanf(cookie, "o:%d", &offset); serr != nil || offset < 0 { return true, 0, 0, fmt.Errorf("invalid paging cookie") }
+		}
+		return true, size, offset, nil
+	}
+	return false, 0, 0, nil
+}
+
+func pagedResponseControl(total int, cookie string) []byte {
+	value := encodeElement(0x30, append(encodeElement(0x02, encodeInteger(total)), encodeElement(0x04, []byte(cookie))...))
+	control := encodeElement(0x30, append(encodeElement(0x04, []byte(pagedResultsOID)), encodeElement(0x04, value)...))
+	return encodeElement(0xa0, control)
+}
+
+func writeMessageControls(writer io.Writer, messageID int, operation, controls []byte) error {
+	body := append(encodeElement(0x02, encodeInteger(messageID)), operation...)
+	_, err := writer.Write(encodeElement(0x30, append(body, controls...)))
+	return err
+}
+
+// matchSubstring evaluates (attr=initial*any*final).
+func matchSubstring(filter element, values attributes) bool {
+	parts, err := children(filter.value)
+	if err != nil || len(parts) != 2 { return false }
+	actual, ok := attribute(values, string(parts[0].value))
+	if !ok { return false }
+	pieces, err := children(parts[1].value)
+	if err != nil { return false }
+	for _, value := range actual {
+		v := strings.ToLower(value)
+		matched := true
+		for _, piece := range pieces {
+			needle := strings.ToLower(string(piece.value))
+			switch piece.tag {
+			case 0x80:
+				if !strings.HasPrefix(v, needle) { matched = false } else { v = v[len(needle):] }
+			case 0x81:
+				i := strings.Index(v, needle)
+				if i < 0 { matched = false } else { v = v[i+len(needle):] }
+			case 0x82:
+				if !strings.HasSuffix(v, needle) { matched = false }
+			}
+			if !matched { break }
+		}
+		if matched { return true }
+	}
+	return false
+}
+
+func dcLabels(base string) []string {
+	var out []string
+	for _, rdn := range strings.Split(base, ",") { if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rdn)), "dc=") { out = append(out, strings.TrimSpace(rdn)[3:]) } }
+	if len(out) == 0 { out = []string{"local"} }
+	return out
+}
+
+// effectiveMemberOf maps each username to the DNs of every group it belongs to,
+// directly or through nesting.
+func effectiveMemberOf(snapshot domain.DirectorySnapshot, base string) map[string][]string {
+	parents := map[string][]string{} // child group name -> parent group names
+	for _, g := range snapshot.Groups { for _, child := range g.Children { parents[child] = append(parents[child], g.Name) } }
+	result := map[string][]string{}
+	for _, g := range snapshot.Groups {
+		for _, username := range g.Members {
+			seen, queue := map[string]bool{}, []string{g.Name}
+			for len(queue) > 0 {
+				name := queue[0]; queue = queue[1:]
+				if seen[name] { continue }
+				seen[name] = true
+				queue = append(queue, parents[name]...)
+			}
+			for name := range seen { result[username] = append(result[username], "cn="+escapeDN(name)+",ou=groups,"+base) }
+		}
+	}
+	for u := range result { sort.Strings(result[u]) }
+	return result
+}

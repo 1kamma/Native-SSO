@@ -76,6 +76,7 @@ type LDAPSettings struct {
 	TLSKeyFile     string
 	TLSMode        string
 	SearchLimit    int
+	Compat         string
 }
 
 type RADIUSSettings struct {

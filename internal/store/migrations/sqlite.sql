@@ -344,3 +344,5 @@ CREATE TABLE IF NOT EXISTS proxy_logins (
     return_path TEXT NOT NULL, code_hash BLOB, user_id TEXT, expires_at TIMESTAMP NOT NULL
 );
 INSERT INTO nativesso_schema(version) VALUES (23) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_compat_settings (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL DEFAULT 'standard' CHECK (mode IN ('standard','ad')));
+INSERT INTO nativesso_schema(version) VALUES (24) ON CONFLICT (version) DO NOTHING;

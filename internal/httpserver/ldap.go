@@ -32,6 +32,7 @@ func (h *handler) updateLDAPSettings(w http.ResponseWriter, r *http.Request) {
 		TLSKeyFile: strings.TrimSpace(r.FormValue("tls_key_file")),
 		TLSMode: tlsMode,
 		SearchLimit: limit,
+		Compat: r.FormValue("compat"),
 	}
 	if parseErr != nil { h.renderLDAPError(w, session, settings, "search limit must be a number"); return }
 	if err = config.ValidateLDAPSettings(settings); err != nil { h.renderLDAPError(w, session, settings, err.Error()); return }
