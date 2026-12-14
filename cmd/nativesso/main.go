@@ -45,6 +45,12 @@ func run() error {
 		return runLDAP()
 	case "radius":
 		return runRADIUS()
+	case "backup":
+		return runBackup(os.Args[2:])
+	case "backup-verify":
+		return runBackupVerify(os.Args[2:])
+	case "restore":
+		return runRestore(os.Args[2:])
 	case "admin":
 		return runAdmin(os.Args[2:])
 	case "setup":
@@ -53,7 +59,7 @@ func run() error {
 		fmt.Println(version.String())
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q; use setup, admin, server, worker, ldap, radius, or version", command)
+		return fmt.Errorf("unknown command %q; use setup, admin, backup, backup-verify, restore, server, worker, ldap, radius, or version", command)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
 	"nativesso/internal/saml"
+	"nativesso/internal/store"
 	"nativesso/internal/socialoidc"
 	"nativesso/internal/version"
 )
@@ -139,6 +140,7 @@ type Backend interface {
 	RevokeOIDCToken(context.Context, string, string, string) error
 	UserByAccessToken(context.Context, string) (domain.User, string, error)
 	SigningKey(context.Context) (*rsa.PrivateKey, string, error)
+	SigningPublicKeys(context.Context) ([]store.PublicSigningKey, error)
 	LDAPSettings(context.Context, domain.LDAPSettings) (domain.LDAPSettings, error)
 	UpdateLDAPSettings(context.Context, string, domain.LDAPSettings, string) error
 	RADIUSSettings(context.Context, domain.RADIUSSettings) (domain.RADIUSSettings, error)

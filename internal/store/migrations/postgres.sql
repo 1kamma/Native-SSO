@@ -371,3 +371,5 @@ CREATE TABLE IF NOT EXISTS saml_sp_security (
     slo_url text NOT NULL DEFAULT '', signing_cert_pem text NOT NULL DEFAULT ''
 );
 INSERT INTO nativesso_schema(version) VALUES (26) ON CONFLICT (version) DO NOTHING;
+INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('key-rotation','Rotate the OIDC signing key when the newest one is older than the given number of days (retired keys stay published for 24 hours)',1440,false,90) ON CONFLICT (name) DO NOTHING;
+INSERT INTO nativesso_schema(version) VALUES (27) ON CONFLICT (version) DO NOTHING;

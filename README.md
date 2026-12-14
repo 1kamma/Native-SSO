@@ -506,3 +506,29 @@ or basic-auth injection for legacy apps, and single logout from the application.
 * **Not supported:** CHAP, MS-CHAPv2 and EAP. They need a password the server can
   read back (or an NT hash), and NativeSSO stores only Argon2id hashes on purpose.
   Use PAP inside a tunnel (VPN/TLS), or a RADIUS server that holds the secrets.
+
+## Backup, restore and key rotation
+
+```sh
+nativesso backup --to /var/backups/nativesso-$(date +%F).db   # safe while the server runs
+nativesso backup-verify /var/backups/nativesso-2026-12-14.db   # integrity + schema version
+systemctl stop nativesso-server nativesso-worker
+nativesso restore --from /var/backups/nativesso-2026-12-14.db --force
+```
+
+SQLite backups use the engine's online backup (a consistent snapshot, mode 0600,
+verified after writing; existing files are never overwritten). On restore the
+current database is kept as `<file>.before-restore`, and a backup from a newer
+schema is refused. PostgreSQL backups call `pg_dump`/`pg_restore`. **A backup holds
+secrets** (OIDC/SAML private keys, connector credentials, encrypted MFA secrets);
+protect it like the database, and store `NATIVESSO_ENCRYPTION_KEY` separately, or
+the MFA secrets in a restored backup cannot be decrypted.
+
+* `nativesso admin rotate-signing-key` publishes a new OIDC signing key at once; the
+  previous key stays in the JWKS for 24 hours so tokens issued just before keep
+  verifying. The `key-rotation` scheduled task (disabled by default) does this
+  automatically when the newest key is older than its retention (default 90 days).
+* `nativesso admin rotate-encryption-key` re-encrypts all TOTP secrets under
+  `NATIVESSO_NEW_ENCRYPTION_KEY` in one transaction (a wrong current key changes
+  nothing). Then switch `NATIVESSO_ENCRYPTION_KEY` everywhere and restart.
+* The SAML signing certificate does not rotate yet.

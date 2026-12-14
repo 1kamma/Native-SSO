@@ -38,9 +38,11 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) jwks(w http.ResponseWriter, r *http.Request) {
 	if !h.oidcEnabled(w) { return }
-	key, kid, err := h.backend.SigningKey(r.Context())
+	keys, err := h.backend.SigningPublicKeys(r.Context())
 	if err != nil { h.internalError(w, err); return }
-	writeObject(w, http.StatusOK, map[string]any{"keys": []any{protocol.PublicJWK(&key.PublicKey, kid)}})
+	published := []any{}
+	for _, k := range keys { published = append(published, protocol.PublicJWK(k.Key, k.KID)) }
+	writeObject(w, http.StatusOK, map[string]any{"keys": published})
 }
 
 // authError is an authorization request failure. Once the client and redirect
