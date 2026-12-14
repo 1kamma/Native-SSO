@@ -278,3 +278,56 @@ type NotificationRule struct {
 	HasSecret                               bool
 	CreatedAt                               time.Time
 }
+
+// SCIMUser is the directory view of a user exchanged over SCIM.
+type SCIMUser struct {
+	ID, ExternalID, UserName, DisplayName, Email string
+	Active                                       bool
+	Created, Modified                            time.Time
+	Groups                                       []Ref
+}
+
+// SCIMGroup is the directory view of a group exchanged over SCIM.
+type SCIMGroup struct {
+	ID, ExternalID, DisplayName string
+	Created                     time.Time
+	Members                     []Ref
+}
+
+// SCIMUserChange lists the attributes a SCIM write sets; nil means unchanged.
+type SCIMUserChange struct {
+	ExternalID, UserName, DisplayName, Email *string
+	Active                                   *bool
+}
+
+// SCIMGroupChange lists the attributes of a group write. Members replaces the
+// whole member list when non-nil; Add and Remove adjust it.
+type SCIMGroupChange struct {
+	ExternalID, DisplayName *string
+	Members                 *[]string
+	Add, Remove             []string
+}
+
+// SCIMSource is an external SCIM server that NativeSSO pulls users and groups from.
+type SCIMSource struct {
+	ID, Name, BaseURL, Token, LastStatus string
+	Active                               bool
+	LastCheckedAt                        *time.Time
+	LastUserCount, LastGroupCount        int
+}
+
+// SCIMSnapshot is what a SCIM source currently contains.
+type SCIMSnapshot struct {
+	Users  []SCIMRemoteUser
+	Groups []SCIMRemoteGroup
+}
+
+type SCIMRemoteUser struct {
+	ID, UserName, DisplayName, Email string
+	Active                           bool
+}
+
+type SCIMRemoteGroup struct {
+	ID, DisplayName string
+	MemberIDs       []string
+}

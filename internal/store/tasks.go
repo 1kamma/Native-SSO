@@ -15,6 +15,7 @@ func (s *Store) taskRunner(name string) func(ctx context.Context, param int) (st
 	switch name {
 	case "cleanup": return s.runCleanup
 	case "audit-retention": return s.runAuditRetention
+	case "scim-sync": return s.runSCIMSync
 	}
 	return nil
 }

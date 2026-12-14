@@ -1,0 +1,57 @@
+package httpserver
+
+import (
+	"fmt"
+	"net/http"
+
+	"nativesso/internal/domain"
+)
+
+func (h *handler) scimAdminData(r *http.Request, session domain.Session) (page, error) {
+	sources, err := h.backend.ListSCIMSources(r.Context())
+	return page{Title: "SCIM", User: &session.User, CSRF: session.CSRFToken, SCIMSources: sources, SCIMBase: h.scimBase(), SCIMEnabled: h.config.SCIMEnabled}, err
+}
+
+func (h *handler) scimAdmin(w http.ResponseWriter, r *http.Request) {
+	session, allowed, err := h.permission(r, "scim.manage")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed { h.rejectAdmin(w, r, session); return }
+	data, err := h.scimAdminData(r, session)
+	if err != nil { h.internalError(w, err); return }
+	h.render(w, "scim.html", data)
+}
+
+func (h *handler) scimAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
+	h.adminAction(w, r, "scim.manage", "scim.html", "/admin/scim", func(s domain.Session) (page, error) { return h.scimAdminData(r, s) }, run)
+}
+
+func (h *handler) scimSourceCreate(w http.ResponseWriter, r *http.Request) {
+	h.scimAction(w, r, func(s domain.Session) error {
+		return h.backend.CreateSCIMSource(r.Context(), s.User.ID, r.FormValue("name"), r.FormValue("base_url"), r.FormValue("token"), r.RemoteAddr)
+	})
+}
+
+func (h *handler) scimSourceStatus(w http.ResponseWriter, r *http.Request) {
+	h.scimAction(w, r, func(s domain.Session) error {
+		return h.backend.SetSCIMSourceActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr)
+	})
+}
+
+func (h *handler) scimSourceDelete(w http.ResponseWriter, r *http.Request) {
+	h.scimAction(w, r, func(s domain.Session) error { return h.backend.DeleteSCIMSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+}
+
+func (h *handler) scimSourceSync(w http.ResponseWriter, r *http.Request) {
+	h.scimAction(w, r, func(s domain.Session) error {
+		_, err := h.backend.SyncSCIMSourceNow(r.Context(), r.FormValue("id"))
+		if err != nil { return fmt.Errorf("synchronization failed: %w", err) }
+		return nil
+	})
+}
+
+func (h *handler) scimSourceTest(w http.ResponseWriter, r *http.Request) {
+	h.scimAction(w, r, func(s domain.Session) error {
+		if _, _, err := h.backend.TestSCIMSource(r.Context(), r.FormValue("id")); err != nil { return fmt.Errorf("connection test failed: %w", err) }
+		return nil
+	})
+}

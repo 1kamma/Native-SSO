@@ -19,13 +19,13 @@ const (
 // RequestPasswordReset emails a single-use reset link when identifier (a
 // username or email address) names an active local account with an email
 // address. It returns nil in every such case, found or not, so callers cannot
-// reveal which accounts exist. Directory-synchronized and RADIUS-linked users
+// reveal which accounts exist. Directory-synchronized, SCIM-managed and RADIUS-linked users
 // are skipped: their passwords belong to the external system. Requests inside
 // the cooldown are ignored, which also bounds mail volume per account.
 func (s *Store) RequestPasswordReset(ctx context.Context, identifier, baseURL, remote string) error {
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" || len(identifier) > 320 { return nil }
-	const local = `active=true AND email<>'' AND NOT EXISTS (SELECT 1 FROM external_ldap_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM external_radius_users x WHERE x.user_id=users.id)`
+	const local = `active=true AND email<>'' AND NOT EXISTS (SELECT 1 FROM external_ldap_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM external_radius_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM external_scim_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM scim_provisioned x WHERE x.kind='user' AND x.resource_id=users.id)`
 	var userID, email string
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,email FROM users WHERE lower(username)=lower($1) AND `+local), identifier).Scan(&userID, &email)
 	if err == sql.ErrNoRows {

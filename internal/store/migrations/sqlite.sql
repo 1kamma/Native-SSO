@@ -287,3 +287,25 @@ CREATE TABLE IF NOT EXISTS saml_idp_keys (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO nativesso_schema(version) VALUES (20) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS scim_provisioned (
+    kind TEXT NOT NULL CHECK (kind IN ('user','group')), resource_id TEXT NOT NULL, external_id TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (kind, resource_id)
+);
+CREATE TABLE IF NOT EXISTS scim_sources (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, base_url TEXT NOT NULL, token TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1, last_status TEXT NOT NULL DEFAULT '', last_checked_at TIMESTAMP,
+    last_user_count INTEGER NOT NULL DEFAULT 0, last_group_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS external_scim_users (
+    source_id TEXT NOT NULL REFERENCES scim_sources(id) ON DELETE CASCADE, external_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_id, external_id), UNIQUE (source_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS external_scim_groups (
+    source_id TEXT NOT NULL REFERENCES scim_sources(id) ON DELETE CASCADE, external_id TEXT NOT NULL,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_id, external_id), UNIQUE (source_id, group_id)
+);
+INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('scim-sync','Synchronize users and groups from active SCIM sources (retention is unused)',60,1,1) ON CONFLICT (name) DO NOTHING;
+INSERT INTO nativesso_schema(version) VALUES (21) ON CONFLICT (version) DO NOTHING;

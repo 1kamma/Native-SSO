@@ -59,6 +59,22 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) CreateSCIMSource(context.Context, string, string, string, string, string) error { return nil }
+func (fakeBackend) ListSCIMSources(context.Context) ([]domain.SCIMSource, error) { return nil, nil }
+func (fakeBackend) SetSCIMSourceActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) DeleteSCIMSource(context.Context, string, string, string) error { return nil }
+func (fakeBackend) SyncSCIMSourceNow(context.Context, string) (string, error) { return "", nil }
+func (fakeBackend) TestSCIMSource(context.Context, string) (int, int, error) { return 0, 0, nil }
+func (fakeBackend) SCIMGetUser(context.Context, string) (domain.SCIMUser, error) { return domain.SCIMUser{}, context.Canceled }
+func (fakeBackend) SCIMListUsers(context.Context, string, string, int, int) ([]domain.SCIMUser, int, error) { return nil, 0, nil }
+func (fakeBackend) SCIMCreateUser(context.Context, string, domain.SCIMUserChange) (domain.SCIMUser, error) { return domain.SCIMUser{}, nil }
+func (fakeBackend) SCIMUpdateUser(context.Context, string, string, domain.SCIMUserChange) (domain.SCIMUser, error) { return domain.SCIMUser{}, nil }
+func (fakeBackend) SCIMDeleteUser(context.Context, string, string) error { return nil }
+func (fakeBackend) SCIMGetGroup(context.Context, string) (domain.SCIMGroup, error) { return domain.SCIMGroup{}, context.Canceled }
+func (fakeBackend) SCIMListGroups(context.Context, string, string, int, int) ([]domain.SCIMGroup, int, error) { return nil, 0, nil }
+func (fakeBackend) SCIMCreateGroup(context.Context, string, domain.SCIMGroupChange) (domain.SCIMGroup, error) { return domain.SCIMGroup{}, nil }
+func (fakeBackend) SCIMUpdateGroup(context.Context, string, string, domain.SCIMGroupChange) (domain.SCIMGroup, error) { return domain.SCIMGroup{}, nil }
+func (fakeBackend) SCIMDeleteGroup(context.Context, string, string) error { return nil }
 func (fakeBackend) Audit(context.Context, string, string, string, map[string]any) error { return nil }
 func (fakeBackend) SAMLIdentity(context.Context) (saml.Identity, error) { return saml.Identity{}, context.Canceled }
 func (fakeBackend) SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error) { return domain.SAMLServiceProvider{}, context.Canceled }

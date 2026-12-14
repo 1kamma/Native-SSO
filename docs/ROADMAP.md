@@ -47,7 +47,8 @@
 
 - SAML 2.0 identity provider is implemented (Web Browser SSO, signed assertions);
   single logout, request signing and a SAML source remain
-- SCIM 2.0 provider and source
+- SCIM 2.0 provider and pull-based source are implemented (users and groups;
+  bulk, compound filters and incremental sync remain)
 - Native LDAP/LDAPS server role now provides a read-only virtual directory,
   password bind, nested groups, core filters, direct LDAPS and an RFC 4511
   StartTLS upgrade; SASL, paging and configurable mappings remain

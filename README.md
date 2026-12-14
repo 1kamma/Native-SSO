@@ -390,3 +390,25 @@ the email address or a persistent user ID; attributes are `uid`, `displayName`,
 requests, `IsPassive` responses (refused with 403), custom attribute mappings and
 a SAML SP source. Authentication policies (MFA step-up) are not yet evaluated for
 SAML sign-in.
+
+## SCIM 2.0
+
+**Provider.** Set `NATIVESSO_SCIM_ENABLED=true` and point an identity provider at
+`https://<issuer>/scim/v2`. Authenticate with a service-account token (create one
+at `/admin/service-accounts`) whose role grants `users.read`, `users.write`,
+`groups.read` and `groups.write` as needed. Supported: `Users` and `Groups` with
+list, get, create, PUT, PATCH and DELETE; single-equality filters on `userName`,
+`externalId`, `id`, `displayName` and `emails.value`; paging; discovery endpoints;
+and the PATCH dialects of Azure AD and Okta. Not supported: bulk, sort, ETags,
+password changes, compound filters. Provisioned users have no usable password
+and are excluded from self-service password recovery. Administrator accounts
+cannot be changed over SCIM, and `DELETE` on a user deactivates it (revoking
+sessions and tokens) instead of removing it, so audit history stays intact.
+
+**Source.** At `/admin/scim` (permission `scim.manage`) add another SCIM server by
+base URL and bearer token. The URL must be HTTPS (HTTP on loopback only); the
+client never follows redirects or connects to link-local addresses. The
+`scim-sync` scheduled task pulls users and groups hourly, or use "Sync now".
+Imported users cannot sign in locally. A user or group whose name clashes with an
+existing unlinked one is skipped, never taken over. Users that disappear from the
+source are disabled; deleting a source disables everything it imported.

@@ -39,8 +39,8 @@ Status is taken from the roadmap text only; verify against code before starting 
 
 - [x] SAML 2.0 identity provider (Web Browser SSO, signed assertions, metadata; verified with goxmldsig and xmlsec1). Open: single logout, request signing/encryption, custom attribute mappings, MFA policy evaluation
 - [ ] SAML 2.0 source
-- [ ] SCIM 2.0 provider
-- [ ] SCIM 2.0 source
+- [x] SCIM 2.0 provider (`/scim/v2` Users/Groups, filters, PATCH dialects, service-account tokens)
+- [x] SCIM 2.0 source (pull sync via the `scim-sync` task; no push, no incremental sync)
 - [ ] Forward-auth and reverse-proxy outpost
 - [ ] Social OIDC sources and account linking
 - [ ] LDAP server: SASL, paging, configurable schema/attribute mappings, richer access policies

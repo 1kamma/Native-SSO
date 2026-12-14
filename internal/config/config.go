@@ -16,6 +16,7 @@ type Config struct {
 	DatabaseURL   string
 	OIDCEnabled   bool
 	SAMLEnabled   bool
+	SCIMEnabled   bool
 	LDAPListenAddress string
 	LDAPBaseDN string
 	LDAPAllowAnonymous bool
@@ -53,6 +54,8 @@ func Load() (Config, error) {
 	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_OIDC_ENABLED must be true or false") }
 	cfg.SAMLEnabled, err = strconv.ParseBool(getenv("NATIVESSO_SAML_ENABLED", "false"))
 	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_SAML_ENABLED must be true or false") }
+	cfg.SCIMEnabled, err = strconv.ParseBool(getenv("NATIVESSO_SCIM_ENABLED", "false"))
+	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_SCIM_ENABLED must be true or false") }
 	cfg.LDAPAllowAnonymous, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ALLOW_ANONYMOUS", "false"))
 	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_LDAP_ALLOW_ANONYMOUS must be true or false") }
 	parsed, err := url.Parse(cfg.Issuer)

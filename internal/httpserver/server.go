@@ -38,6 +38,22 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	CreateSCIMSource(context.Context, string, string, string, string, string) error
+	ListSCIMSources(context.Context) ([]domain.SCIMSource, error)
+	SetSCIMSourceActive(context.Context, string, string, bool, string) error
+	DeleteSCIMSource(context.Context, string, string, string) error
+	SyncSCIMSourceNow(context.Context, string) (string, error)
+	TestSCIMSource(context.Context, string) (int, int, error)
+	SCIMGetUser(context.Context, string) (domain.SCIMUser, error)
+	SCIMListUsers(context.Context, string, string, int, int) ([]domain.SCIMUser, int, error)
+	SCIMCreateUser(context.Context, string, domain.SCIMUserChange) (domain.SCIMUser, error)
+	SCIMUpdateUser(context.Context, string, string, domain.SCIMUserChange) (domain.SCIMUser, error)
+	SCIMDeleteUser(context.Context, string, string) error
+	SCIMGetGroup(context.Context, string) (domain.SCIMGroup, error)
+	SCIMListGroups(context.Context, string, string, int, int) ([]domain.SCIMGroup, int, error)
+	SCIMCreateGroup(context.Context, string, domain.SCIMGroupChange) (domain.SCIMGroup, error)
+	SCIMUpdateGroup(context.Context, string, string, domain.SCIMGroupChange) (domain.SCIMGroup, error)
+	SCIMDeleteGroup(context.Context, string, string) error
 	Audit(context.Context, string, string, string, map[string]any) error
 	SAMLIdentity(context.Context) (saml.Identity, error)
 	SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error)
@@ -173,6 +189,9 @@ type page struct {
 	Saved bool
 	Version string
 	SAMLProviders []domain.SAMLServiceProvider
+	SCIMSources []domain.SCIMSource
+	SCIMBase string
+	SCIMEnabled bool
 	Tasks []domain.ScheduledTask
 	Rules []domain.NotificationRule
 	SAMLPost *samlPost
@@ -202,6 +221,13 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /saml/metadata", h.samlMetadata)
 	h.mux.HandleFunc("GET /saml/sso", h.samlSSO)
 	h.mux.HandleFunc("POST /saml/sso", h.samlSSO)
+	h.registerSCIM()
+	h.mux.HandleFunc("GET /admin/scim", h.scimAdmin)
+	h.mux.HandleFunc("POST /admin/scim/sources", h.scimSourceCreate)
+	h.mux.HandleFunc("POST /admin/scim/sources/status", h.scimSourceStatus)
+	h.mux.HandleFunc("POST /admin/scim/sources/delete", h.scimSourceDelete)
+	h.mux.HandleFunc("POST /admin/scim/sources/sync", h.scimSourceSync)
+	h.mux.HandleFunc("POST /admin/scim/sources/test", h.scimSourceTest)
 	h.mux.HandleFunc("GET /admin/saml", h.samlAdmin)
 	h.mux.HandleFunc("POST /admin/saml", h.samlCreate)
 	h.mux.HandleFunc("POST /admin/saml/status", h.samlStatus)
@@ -480,7 +506,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
 		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
-		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"notifications.manage", "/admin/notifications"},
+		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"notifications.manage", "/admin/notifications"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
 	}

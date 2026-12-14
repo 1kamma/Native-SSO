@@ -29,7 +29,7 @@ func TestScheduledTasksCleanupLeasesAndRetention(t *testing.T) {
 	database := openTestStore(t, "tasks.db")
 	admin, _ := database.UserByUsername(ctx, "admin")
 	tasks, err := database.ListScheduledTasks(ctx)
-	if err != nil || len(tasks) != 2 { t.Fatalf("built-in tasks: %#v %v", tasks, err) }
+	if err != nil || len(tasks) != 3 { t.Fatalf("built-in tasks: %#v %v", tasks, err) }
 
 	// expired and live data
 	expired, live := time.Now().Add(-time.Hour).UTC(), time.Now().Add(time.Hour).UTC()
