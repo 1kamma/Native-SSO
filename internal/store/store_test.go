@@ -251,6 +251,12 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	rotated, nextAccess, nextRefresh, err := database.RotateRefreshToken(ctx, refresh, client.ID)
 	if err != nil || rotated.User.ID != admin.ID || nextAccess == "" || nextRefresh == "" { t.Fatalf("rotate: %#v %v", rotated, err) }
 	if _, _, _, err = database.RotateRefreshToken(ctx, refresh, client.ID); err == nil { t.Fatal("refresh token was reusable") }
+	if err = database.RevokeOIDCToken(ctx, nextAccess, "other-client", ""); err != nil { t.Fatal(err) }
+	if _, _, err = database.UserByAccessToken(ctx, nextAccess); err != nil { t.Fatal("another client revoked the token") }
+	if err = database.RevokeOIDCToken(ctx, nextRefresh, client.ID, "refresh_token"); err != nil { t.Fatal(err) }
+	if _, _, err = database.UserByAccessToken(ctx, nextAccess); err == nil { t.Fatal("access token survived refresh revocation") }
+	if _, _, _, err = database.RotateRefreshToken(ctx, nextRefresh, client.ID); err == nil { t.Fatal("revoked refresh token was usable") }
+	if err = database.RevokeOIDCToken(ctx, "unknown", client.ID, ""); err != nil { t.Fatal("unknown token must not error") }
 	key, kid, err := database.SigningKey(ctx)
 	if err != nil || key == nil || kid == "" { t.Fatalf("signing key: %q %v", kid, err) }
 	key2, kid2, err := database.SigningKey(ctx)

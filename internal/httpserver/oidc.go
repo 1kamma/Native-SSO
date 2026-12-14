@@ -19,6 +19,8 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 		"issuer": issuer,
 		"authorization_endpoint": issuer + "/oauth2/authorize",
 		"token_endpoint": issuer + "/oauth2/token",
+		"revocation_endpoint": issuer + "/oauth2/revoke",
+		"revocation_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"userinfo_endpoint": issuer + "/oauth2/userinfo",
 		"jwks_uri": issuer + "/oauth2/jwks",
 		"response_types_supported": []string{"code"},
@@ -115,6 +117,21 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant type is not supported")
 	}
+}
+
+// revoke implements RFC 7009 token revocation.
+func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
+	if !h.oidcEnabled(w) { return }
+	if err := r.ParseForm(); err != nil { oauthError(w, http.StatusBadRequest, "invalid_request", "invalid form"); return }
+	clientID, secret, ok := r.BasicAuth()
+	if !ok { clientID, secret = r.FormValue("client_id"), r.FormValue("client_secret") }
+	client, err := h.backend.AuthenticateOIDCClient(r.Context(), clientID, secret)
+	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed"); return }
+	token := r.FormValue("token")
+	if token == "" { oauthError(w, http.StatusBadRequest, "invalid_request", "token is required"); return }
+	if err := h.backend.RevokeOIDCToken(r.Context(), token, client.ID, r.FormValue("token_type_hint")); err != nil { h.internalError(w, err); return }
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
 }
 
 func (h *handler) writeTokenSet(w http.ResponseWriter, r *http.Request, clientID string, user domain.User, scope, nonce, access, refresh string) {

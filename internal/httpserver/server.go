@@ -52,6 +52,7 @@ type Backend interface {
 	ConsumeAuthorizationCode(context.Context, string, string, string, string) (domain.AuthorizationGrant, error)
 	IssueOIDCTokens(context.Context, string, string, string) (string, string, error)
 	RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error)
+	RevokeOIDCToken(context.Context, string, string, string) error
 	UserByAccessToken(context.Context, string) (domain.User, string, error)
 	SigningKey(context.Context) (*rsa.PrivateKey, string, error)
 	LDAPSettings(context.Context, domain.LDAPSettings) (domain.LDAPSettings, error)
@@ -161,6 +162,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /oauth2/authorize", h.authorizeGet)
 	h.mux.HandleFunc("POST /oauth2/authorize", h.authorizePost)
 	h.mux.HandleFunc("POST /oauth2/token", h.token)
+	h.mux.HandleFunc("POST /oauth2/revoke", h.revoke)
 	h.mux.HandleFunc("GET /oauth2/userinfo", h.userinfo)
 	h.mux.HandleFunc("POST /oauth2/userinfo", h.userinfo)
 	h.mux.HandleFunc("GET /", h.home)

@@ -167,6 +167,41 @@ func (s *Store) RotateRefreshToken(ctx context.Context, token, clientID string) 
 	return grant, newAccess, newRefresh, nil
 }
 
+// RevokeOIDCToken implements RFC 7009. It removes an access or refresh token
+// owned by clientID. Revoking a refresh token also removes the client's access
+// tokens for that user. Unknown tokens are not an error, per the RFC.
+func (s *Store) RevokeOIDCToken(ctx context.Context, token, clientID, hint string) error {
+	digest := sha256.Sum256([]byte(token))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	revokeRefresh := func() (bool, error) {
+		var userID string
+		err := tx.QueryRowContext(ctx, s.query(`SELECT user_id FROM oidc_refresh_tokens WHERE token_hash=$1 AND client_id=$2`), digest[:], clientID).Scan(&userID)
+		if err == sql.ErrNoRows { return false, nil }
+		if err != nil { return false, err }
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM oidc_refresh_tokens WHERE token_hash=$1`), digest[:]); err != nil { return false, err }
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM oidc_access_tokens WHERE user_id=$1 AND client_id=$2`), userID, clientID); err != nil { return false, err }
+		return true, nil
+	}
+	revokeAccess := func() (bool, error) {
+		result, err := tx.ExecContext(ctx, s.query(`DELETE FROM oidc_access_tokens WHERE token_hash=$1 AND client_id=$2`), digest[:], clientID)
+		if err != nil { return false, err }
+		n, err := result.RowsAffected()
+		return n > 0, err
+	}
+	order := []func() (bool, error){revokeAccess, revokeRefresh}
+	if hint == "refresh_token" { order = []func() (bool, error){revokeRefresh, revokeAccess} }
+	for _, step := range order {
+		done, err := step()
+		if err != nil { return err }
+		if done { break }
+	}
+	if err = tx.Commit(); err != nil { return err }
+	_ = s.Audit(ctx, "", "oidc.token_revoked", "", map[string]any{"client_id": clientID})
+	return nil
+}
+
 func (s *Store) UserByAccessToken(ctx context.Context, token string) (domain.User, string, error) {
 	digest := sha256.Sum256([]byte(token))
 	var user domain.User

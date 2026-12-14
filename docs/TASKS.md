@@ -1,0 +1,78 @@
+# Tasks derived from ROADMAP.md
+
+Status is taken from the roadmap text only; verify against code before starting each task.
+
+## Done
+
+- M0: all items (single binary, roles, config validation, systemd units, CI/release, schemas, setup page)
+- M1: migrations/jobs, users, nested groups, service accounts, RBAC, Argon2id passwords, OIDC core (experimental switch), app registration and consent, sessions/logout/audit interface
+- M2: LDAP/LDAPS source (sync, bind auth, scheduled reconciliation), TOTP + recovery codes, WebAuthn passkeys, auth policy / step-up
+- M3 (partial): LDAP server role + admin, RADIUS server role + admin, external RADIUS source (PAP)
+
+## Milestone 1 — finish
+
+- [x] Token revocation for OIDC access/refresh tokens (RFC 7009); service-account token revocation still open
+- [ ] Finer resource constraints in RBAC
+- [ ] Configurable OIDC claims mappings
+- [ ] Account recovery (password reset flow)
+- [ ] Bootstrap CLI and embedded administrator UI (confirm completeness)
+- [ ] OpenID conformance test suite
+- [ ] Upgrade/rollback tests
+- [ ] Remove the "experimental" gate on OIDC once conformance passes
+
+## Milestone 2 — finish
+
+- [ ] LDAP incremental change tracking (e.g. USN / modifyTimestamp / syncrepl)
+- [ ] Email delivery (SMTP, templates)
+- [ ] Scheduled tasks framework (user-facing)
+- [ ] Event notifications (webhooks / email rules)
+
+## Milestone 3 — finish
+
+- [ ] SAML 2.0 identity provider
+- [ ] SAML 2.0 source
+- [ ] SCIM 2.0 provider
+- [ ] SCIM 2.0 source
+- [ ] Forward-auth and reverse-proxy outpost
+- [ ] Social OIDC sources and account linking
+- [ ] LDAP server: SASL, paging, configurable schema/attribute mappings, richer access policies
+- [ ] RADIUS server: CHAP, MS-CHAPv2, EAP, policies, role/group mappings
+- [ ] RADIUS admin: reply attributes, detailed session inspection
+- [ ] External RADIUS source: proxy routing, Access-Challenge, EAP
+
+## Milestone 4 — parity and operations (not started)
+
+- [ ] Visual flows/stages
+- [ ] Declarative blueprints
+- [ ] Terraform provider
+- [ ] Multi-tenant branding and custom domains
+- [ ] High availability
+- [ ] Key rotation
+- [ ] Backup/restore
+- [ ] Air-gapped updates
+- [ ] Device posture, risk policies, enterprise connectors
+
+## Milestone 5 — database portability and MySQL (not started)
+
+- [ ] SQLite online backup, integrity checks, ops tooling
+- [ ] MySQL 8 migrations, locking, durable job claiming
+- [ ] DB selection via config and build tags
+- [ ] Cross-database upgrade/rollback/parity tests
+- [ ] Import/export between database engines
+
+## Milestone 6 — PKI and trust management (not started)
+
+- [ ] CA hierarchy (root/intermediate/issuing)
+- [ ] Certificate profiles and subject/SAN/EKU/validity policy
+- [ ] OID registry and extension templates, plus UI
+- [ ] Request approval, issuance, renewal, revocation, CRL, OCSP
+- [ ] Trust-bundle publication and chain inspection
+- [ ] Key backends: file, encrypted software, PKCS#11, external signer
+- [ ] Audit history and PKI role separation
+
+## Suggested order
+
+1. Close M1 (revocation, claims mappings, account recovery, conformance, upgrade tests), since it gates calling the core usable.
+2. Email + notifications (M2); account recovery depends on email.
+3. SAML IdP and SCIM (most requested protocol breadth), then social OIDC sources and forward-auth.
+4. LDAP/RADIUS follow-ups, then M4–M6.
