@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -85,6 +86,7 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		for _, member := range group.Members {
 			memberKey := strings.ToLower(strings.TrimSpace(member))
 			if childID := groupIDByDN[memberKey]; childID != "" {
+				if childID == groupID { continue } // self-membership placeholder
 				if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_parents(parent_group_id,child_group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), groupID, childID); err != nil { return err }
 				continue
 			}
@@ -96,26 +98,41 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 	return s.Audit(ctx, actorID, "ldap_source.synchronized", remote, map[string]any{"source_id": sourceID, "users": len(snapshot.Users), "groups": len(snapshot.Groups)})
 }
 
+// validateLDAPGroupGraph rejects genuine nesting cycles (A in B in A), which
+// have no sensible meaning for inherited permissions, and names the whole loop.
+// A group listing itself is ignored instead: LDAP groupOfNames requires at least
+// one member, so directories (and NativeSSO's own LDAP server) routinely put a
+// group's own DN in an otherwise empty group as a placeholder.
 func validateLDAPGroupGraph(groups []domain.ExternalLDAPGroup, known map[string]bool) error {
 	edges := map[string][]string{}
 	for _, group := range groups {
 		parent := strings.ToLower(strings.TrimSpace(group.DN))
 		for _, member := range group.Members {
 			child := strings.ToLower(strings.TrimSpace(member))
-			if known[child] { edges[parent] = append(edges[parent], child) }
+			if known[child] && child != parent { edges[parent] = append(edges[parent], child) }
 		}
 	}
 	state := map[string]uint8{}
+	var path []string
 	var visit func(string) error
 	visit = func(node string) error {
-		if state[node] == 1 { return fmt.Errorf("LDAP group nesting contains a cycle at %q", node) }
+		if state[node] == 1 {
+			loop := []string{}
+			for i, p := range path { if p == node { loop = append(loop, path[i:]...); break } }
+			return fmt.Errorf("LDAP group nesting contains a cycle: %s -> %s (remove one of these memberships in the directory)", strings.Join(loop, " -> "), node)
+		}
 		if state[node] == 2 { return nil }
 		state[node] = 1
+		path = append(path, node)
 		for _, child := range edges[node] { if err := visit(child); err != nil { return err } }
+		path = path[:len(path)-1]
 		state[node] = 2
 		return nil
 	}
-	for node := range known { if err := visit(node); err != nil { return err } }
+	nodes := make([]string, 0, len(known))
+	for node := range known { nodes = append(nodes, node) }
+	sort.Strings(nodes) // deterministic message
+	for _, node := range nodes { if err := visit(node); err != nil { return err } }
 	return nil
 }
 

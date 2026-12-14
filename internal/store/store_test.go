@@ -190,8 +190,16 @@ func TestSQLiteLDAPNestedGroupSynchronizationRejectsCycles(t *testing.T) {
 	groups, err := database.ListGroups(ctx); if err != nil { t.Fatal(err) }
 	var all domain.Group; for _, group := range groups { if group.Name == "All" { all = group } }
 	if all.ChildCount != 1 { t.Fatalf("nested group count: %#v", all) }
+	// a group listing itself (the groupOfNames placeholder) is harmless and must not fail the sync
+	snapshot.Groups[0].Members = append(snapshot.Groups[0].Members, staffDN)
+	snapshot.Groups[1].Members = append(snapshot.Groups[1].Members, allDN)
+	if err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "worker"); err != nil { t.Fatalf("self-membership failed the sync: %v", err) }
+	groups, _ = database.ListGroups(ctx)
+	for _, group := range groups { if group.Name == "All" && group.ChildCount != 1 { t.Fatalf("self-membership changed the nesting: %#v", group) } }
+	// a real cycle is still refused, and the message names the loop
 	snapshot.Groups[0].Members = append(snapshot.Groups[0].Members, allDN)
-	if err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "worker"); err == nil { t.Fatal("accepted a nested LDAP group cycle") }
+	err = database.SyncLDAPSource(ctx, "", created.ID, snapshot, "worker")
+	if err == nil || !strings.Contains(err.Error(), "cycle") || !strings.Contains(err.Error(), "->") { t.Fatalf("a nested LDAP group cycle must be refused with the loop shown: %v", err) }
 }
 
 func TestSQLiteExternalRADIUSSourceConfiguration(t *testing.T) {
