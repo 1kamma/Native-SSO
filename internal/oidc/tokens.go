@@ -16,7 +16,7 @@ import (
 
 var rawURL = base64.RawURLEncoding
 
-func SignIDToken(key *rsa.PrivateKey, kid, issuer, audience, nonce string, user domain.User, now time.Time) (string, error) {
+func SignIDToken(key *rsa.PrivateKey, kid, issuer, audience, nonce string, user domain.User, now time.Time, extra map[string]any) (string, error) {
 	header, err := json.Marshal(map[string]any{"alg": "RS256", "kid": kid, "typ": "JWT"})
 	if err != nil { return "", err }
 	claims := map[string]any{
@@ -25,6 +25,13 @@ func SignIDToken(key *rsa.PrivateKey, kid, issuer, audience, nonce string, user 
 		"preferred_username": user.Username, "name": user.DisplayName,
 	}
 	if user.Email != "" { claims["email"] = user.Email; claims["email_verified"] = false }
+	// Custom claims may replace profile claims but never protocol claims.
+	for k, v := range extra {
+		switch k {
+		case "iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "auth_time", "azp", "jti": continue
+		}
+		claims[k] = v
+	}
 	if nonce != "" { claims["nonce"] = nonce }
 	payload, err := json.Marshal(claims)
 	if err != nil { return "", err }
@@ -55,7 +62,7 @@ func ContainsScope(scopes, wanted string) bool {
 }
 
 func NormalizeScopes(scopes string) (string, error) {
-	allowed := map[string]bool{"openid": true, "profile": true, "email": true, "offline_access": true}
+	allowed := map[string]bool{"openid": true, "profile": true, "email": true, "groups": true, "offline_access": true}
 	seen := map[string]bool{}
 	result := ""
 	for _, value := range splitSpace(scopes) {

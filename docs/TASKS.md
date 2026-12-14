@@ -13,7 +13,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 
 - [x] Token revocation for OIDC access/refresh tokens (RFC 7009); service-account token revocation still open
 - [ ] Finer resource constraints in RBAC
-- [ ] Configurable OIDC claims mappings
+- [x] Configurable OIDC claims mappings (per-application, plus `groups` scope)
 - [ ] Account recovery (password reset flow)
 - [ ] Bootstrap CLI and embedded administrator UI (confirm completeness)
 - [ ] OpenID conformance test suite

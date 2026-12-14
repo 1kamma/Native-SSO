@@ -251,6 +251,18 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	rotated, nextAccess, nextRefresh, err := database.RotateRefreshToken(ctx, refresh, client.ID)
 	if err != nil || rotated.User.ID != admin.ID || nextAccess == "" || nextRefresh == "" { t.Fatalf("rotate: %#v %v", rotated, err) }
 	if _, _, _, err = database.RotateRefreshToken(ctx, refresh, client.ID); err == nil { t.Fatal("refresh token was reusable") }
+	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "sub", "username", "", ""); err == nil { t.Fatal("reserved claim accepted") }
+	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "department", "static", "physics", ""); err != nil { t.Fatal(err) }
+	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "roles", "groups", "", ""); err != nil { t.Fatal(err) }
+	if err = database.CreateGroup(ctx, admin.ID, "staff", "", ""); err != nil { t.Fatal(err) }
+	groupList, err := database.ListGroups(ctx)
+	if err != nil || len(groupList) == 0 { t.Fatalf("groups: %v", err) }
+	if err = database.AddGroupMember(ctx, admin.ID, groupList[0].ID, admin.ID, ""); err != nil { t.Fatal(err) }
+	extra, err := database.ResolveClaims(ctx, admin, client.ID, "openid groups")
+	if err != nil || extra["department"] != "physics" { t.Fatalf("claims: %#v %v", extra, err) }
+	if names, _ := extra["roles"].([]string); len(names) != 1 || names[0] != "staff" { t.Fatalf("groups claim: %#v", extra["roles"]) }
+	if names, _ := extra["groups"].([]string); len(names) != 1 { t.Fatalf("groups scope claim: %#v", extra["groups"]) }
+	if got, err := database.AccessTokenClient(ctx, nextAccess); err != nil || got != client.ID { t.Fatalf("access token client %q %v", got, err) }
 	if err = database.RevokeOIDCToken(ctx, nextAccess, "other-client", ""); err != nil { t.Fatal(err) }
 	if _, _, err = database.UserByAccessToken(ctx, nextAccess); err != nil { t.Fatal("another client revoked the token") }
 	if err = database.RevokeOIDCToken(ctx, nextRefresh, client.ID, "refresh_token"); err != nil { t.Fatal(err) }

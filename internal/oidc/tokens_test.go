@@ -17,7 +17,7 @@ func TestIDTokenSignatureAndClaims(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil { t.Fatal(err) }
 	now := time.Unix(1_800_000_000, 0).UTC()
-	token, err := SignIDToken(key, "key-1", "https://sso.example.com", "client-1", "nonce-1", domain.User{ID: "user-1", Username: "alice", DisplayName: "Alice", Email: "alice@example.com"}, now)
+	token, err := SignIDToken(key, "key-1", "https://sso.example.com", "client-1", "nonce-1", domain.User{ID: "user-1", Username: "alice", DisplayName: "Alice", Email: "alice@example.com"}, now, map[string]any{"groups": []string{"staff"}, "sub": "evil"})
 	if err != nil { t.Fatal(err) }
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 { t.Fatalf("invalid JWT %q", token) }

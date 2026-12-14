@@ -221,3 +221,10 @@ CREATE TABLE IF NOT EXISTS authentication_policies (
 );
 CREATE INDEX IF NOT EXISTS authentication_policy_eval_idx ON authentication_policies(active,context,priority);
 INSERT INTO nativesso_schema(version) VALUES (13) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_claim_mappings (
+    client_id TEXT NOT NULL REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    claim TEXT NOT NULL, source TEXT NOT NULL, value TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (client_id, claim)
+);
+INSERT INTO nativesso_schema(version) VALUES (14) ON CONFLICT (version) DO NOTHING;

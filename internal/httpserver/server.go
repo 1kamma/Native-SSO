@@ -52,6 +52,10 @@ type Backend interface {
 	ConsumeAuthorizationCode(context.Context, string, string, string, string) (domain.AuthorizationGrant, error)
 	IssueOIDCTokens(context.Context, string, string, string) (string, string, error)
 	RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error)
+	ResolveClaims(context.Context, domain.User, string, string) (map[string]any, error)
+	AccessTokenClient(context.Context, string) (string, error)
+	SetClaimMapping(context.Context, string, string, string, string, string, string) error
+	DeleteClaimMapping(context.Context, string, string, string, string) error
 	RevokeOIDCToken(context.Context, string, string, string) error
 	UserByAccessToken(context.Context, string) (domain.User, string, error)
 	SigningKey(context.Context) (*rsa.PrivateKey, string, error)
@@ -221,6 +225,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
+	h.mux.HandleFunc("POST /admin/applications/claims", h.setClaimMapping)
 	return securityHeaders(h.loadSession(h.enforceAuthenticationPolicies(h)))
 }
 

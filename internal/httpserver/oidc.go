@@ -27,10 +27,10 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 		"grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"subject_types_supported": []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
-		"scopes_supported": []string{"openid", "profile", "email", "offline_access"},
+		"scopes_supported": []string{"openid", "profile", "email", "groups", "offline_access"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported": []string{"S256"},
-		"claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "nonce", "preferred_username", "name", "email", "email_verified"},
+		"claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "nonce", "preferred_username", "name", "email", "email_verified", "groups"},
 	})
 }
 
@@ -137,7 +137,9 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 func (h *handler) writeTokenSet(w http.ResponseWriter, r *http.Request, clientID string, user domain.User, scope, nonce, access, refresh string) {
 	key, kid, err := h.backend.SigningKey(r.Context())
 	if err != nil { h.internalError(w, err); return }
-	idToken, err := protocol.SignIDToken(key, kid, h.config.Issuer, clientID, nonce, user, time.Now().UTC())
+	extra, err := h.backend.ResolveClaims(r.Context(), user, clientID, scope)
+	if err != nil { h.internalError(w, err); return }
+	idToken, err := protocol.SignIDToken(key, kid, h.config.Issuer, clientID, nonce, user, time.Now().UTC(), extra)
 	if err != nil { h.internalError(w, err); return }
 	response := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "scope": scope, "id_token": idToken}
 	if refresh != "" { response["refresh_token"] = refresh }
@@ -150,9 +152,13 @@ func (h *handler) userinfo(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(value, "Bearer ") { oauthError(w, http.StatusUnauthorized, "invalid_token", "bearer token is required"); return }
 	user, scope, err := h.backend.UserByAccessToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
 	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_token", "token is invalid or expired"); return }
-	claims := map[string]any{"sub": user.ID}
+	claims := map[string]any{}
+	if clientID, err := h.backend.AccessTokenClient(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))); err == nil {
+		if extra, err := h.backend.ResolveClaims(r.Context(), user, clientID, scope); err == nil { for k, v := range extra { claims[k] = v } } else { h.internalError(w, err); return }
+	}
 	if protocol.ContainsScope(scope, "profile") { claims["preferred_username"] = user.Username; claims["name"] = user.DisplayName }
 	if protocol.ContainsScope(scope, "email") && user.Email != "" { claims["email"] = user.Email; claims["email_verified"] = false }
+	claims["sub"] = user.ID
 	writeObject(w, http.StatusOK, claims)
 }
 
@@ -176,6 +182,26 @@ func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
 	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
 	if err != nil { data.Error = err.Error() } else { data.Client, data.ClientSecret = &client, secret }
 	h.render(w, "applications.html", data)
+}
+
+func (h *handler) setClaimMapping(w http.ResponseWriter, r *http.Request) {
+	session, allowed, permissionErr := h.permission(r, "applications.write")
+	if permissionErr != nil { h.internalError(w, permissionErr); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	var err error
+	if r.FormValue("action") == "delete" {
+		err = h.backend.DeleteClaimMapping(r.Context(), session.User.ID, r.FormValue("client_id"), r.FormValue("claim"), r.RemoteAddr)
+	} else {
+		err = h.backend.SetClaimMapping(r.Context(), session.User.ID, r.FormValue("client_id"), r.FormValue("claim"), r.FormValue("source"), r.FormValue("value"), r.RemoteAddr)
+	}
+	if err != nil {
+		clients, listErr := h.backend.ListOIDCClients(r.Context())
+		if listErr != nil { h.internalError(w, listErr); return }
+		w.WriteHeader(http.StatusBadRequest)
+		h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken, Error: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/admin/applications", http.StatusSeeOther)
 }
 
 func writeObject(w http.ResponseWriter, status int, value any) {

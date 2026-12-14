@@ -196,6 +196,17 @@ type OIDCClient struct {
 	RedirectURIs []string
 	Confidential bool
 	CreatedAt    time.Time
+	ClaimMappings []ClaimMapping
+}
+
+// ClaimMapping adds a custom claim to ID tokens and userinfo for one client.
+// Source is one of user_id, username, email, display_name, is_admin, groups
+// or static (which emits Value).
+type ClaimMapping struct {
+	ClientID string
+	Claim    string
+	Source   string
+	Value    string
 }
 
 type AuthorizationGrant struct {

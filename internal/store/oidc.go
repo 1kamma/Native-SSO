@@ -64,7 +64,11 @@ func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error
 		if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil { return nil, err }
 		clients = append(clients, client)
 	}
-	return clients, rows.Err()
+	if err = rows.Err(); err != nil { return nil, err }
+	mappings, err := s.listClaimMappings(ctx)
+	if err != nil { return nil, err }
+	for i := range clients { clients[i].ClaimMappings = mappings[clients[i].ID] }
+	return clients, nil
 }
 
 func (s *Store) OIDCClient(ctx context.Context, id string) (domain.OIDCClient, error) {
@@ -264,4 +268,98 @@ func verifyPKCE(verifier, challenge string) bool {
 func hasScope(scopes, wanted string) bool {
 	for _, scope := range strings.Fields(scopes) { if scope == wanted { return true } }
 	return false
+}
+
+var claimSources = map[string]bool{"user_id": true, "username": true, "email": true, "display_name": true, "is_admin": true, "groups": true, "static": true}
+
+// reservedClaims cannot be overridden because relying parties validate them.
+var reservedClaims = map[string]bool{"iss": true, "sub": true, "aud": true, "exp": true, "iat": true, "nbf": true, "nonce": true, "auth_time": true, "azp": true, "at_hash": true, "c_hash": true, "jti": true}
+
+func (s *Store) listClaimMappings(ctx context.Context) (map[string][]domain.ClaimMapping, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT client_id,claim,source,value FROM oidc_claim_mappings ORDER BY client_id,claim`)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	result := map[string][]domain.ClaimMapping{}
+	for rows.Next() {
+		var m domain.ClaimMapping
+		if err = rows.Scan(&m.ClientID, &m.Claim, &m.Source, &m.Value); err != nil { return nil, err }
+		result[m.ClientID] = append(result[m.ClientID], m)
+	}
+	return result, rows.Err()
+}
+
+// SetClaimMapping creates or replaces the mapping for claim on a client.
+func (s *Store) SetClaimMapping(ctx context.Context, actorID, clientID, claim, source, value, remote string) error {
+	claim, source = strings.TrimSpace(claim), strings.TrimSpace(source)
+	if claim == "" || len(claim) > 128 || strings.ContainsAny(claim, " \t\r\n") { return fmt.Errorf("claim name must be 1-128 characters without whitespace") }
+	if reservedClaims[claim] { return fmt.Errorf("claim %q is reserved", claim) }
+	if !claimSources[source] { return fmt.Errorf("unknown claim source %q", source) }
+	if source != "static" { value = "" } else if len(value) > 1024 { return fmt.Errorf("static value is too long") }
+	if _, err := s.OIDCClient(ctx, clientID); err != nil { return fmt.Errorf("application not found") }
+	_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_claim_mappings(client_id,claim,source,value) VALUES($1,$2,$3,$4)
+		ON CONFLICT (client_id,claim) DO UPDATE SET source=excluded.source, value=excluded.value`), clientID, claim, source, value)
+	if err == nil { _ = s.Audit(ctx, actorID, "oidc.claim_mapping_set", remote, map[string]any{"client_id": clientID, "claim": claim, "source": source}) }
+	return err
+}
+
+func (s *Store) DeleteClaimMapping(ctx context.Context, actorID, clientID, claim, remote string) error {
+	_, err := s.db.ExecContext(ctx, s.query(`DELETE FROM oidc_claim_mappings WHERE client_id=$1 AND claim=$2`), clientID, claim)
+	if err == nil { _ = s.Audit(ctx, actorID, "oidc.claim_mapping_deleted", remote, map[string]any{"client_id": clientID, "claim": claim}) }
+	return err
+}
+
+// ResolveClaims returns the extra claims configured for a client and user.
+// The groups claim and any mapping with the groups source list the names of
+// every direct and inherited group.
+func (s *Store) ResolveClaims(ctx context.Context, user domain.User, clientID, scope string) (map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT claim,source,value FROM oidc_claim_mappings WHERE client_id=$1`), clientID)
+	if err != nil { return nil, err }
+	var mappings []domain.ClaimMapping
+	for rows.Next() {
+		var m domain.ClaimMapping
+		if err = rows.Scan(&m.Claim, &m.Source, &m.Value); err != nil { rows.Close(); return nil, err }
+		mappings = append(mappings, m)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil { return nil, err }
+	claims := map[string]any{}
+	var groups []string
+	needGroups := hasScope(scope, "groups")
+	for _, m := range mappings { if m.Source == "groups" { needGroups = true } }
+	if needGroups {
+		if groups, err = s.userGroupNames(ctx, user.ID); err != nil { return nil, err }
+	}
+	if hasScope(scope, "groups") { claims["groups"] = groups }
+	for _, m := range mappings {
+		switch m.Source {
+		case "user_id": claims[m.Claim] = user.ID
+		case "username": claims[m.Claim] = user.Username
+		case "email": claims[m.Claim] = user.Email
+		case "display_name": claims[m.Claim] = user.DisplayName
+		case "is_admin": claims[m.Claim] = user.IsAdmin
+		case "groups": claims[m.Claim] = groups
+		case "static": claims[m.Claim] = m.Value
+		}
+	}
+	return claims, nil
+}
+
+func (s *Store) userGroupNames(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`WITH RECURSIVE effective_groups(id) AS (
+        SELECT group_id FROM group_memberships WHERE user_id=$1
+        UNION SELECT p.parent_group_id FROM group_parents p JOIN effective_groups g ON p.child_group_id=g.id
+    ) SELECT name FROM groups WHERE id IN (SELECT id FROM effective_groups) ORDER BY name`), userID)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() { var n string; if err = rows.Scan(&n); err != nil { return nil, err }; names = append(names, n) }
+	return names, rows.Err()
+}
+
+// AccessTokenClient returns the client an unexpired access token was issued to.
+func (s *Store) AccessTokenClient(ctx context.Context, token string) (string, error) {
+	digest := sha256.Sum256([]byte(token))
+	var clientID string
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT client_id FROM oidc_access_tokens WHERE token_hash=$1 AND expires_at>CURRENT_TIMESTAMP`), digest[:]).Scan(&clientID)
+	return clientID, err
 }
