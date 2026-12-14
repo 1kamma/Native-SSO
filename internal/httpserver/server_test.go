@@ -62,6 +62,10 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) BrandForHost(context.Context, string) (domain.Brand, error) { return domain.Brand{Name: "NativeSSO", Accent: "#776cff"}, nil }
+func (fakeBackend) ListBrands(context.Context) ([]domain.Brand, error) { return nil, nil }
+func (fakeBackend) SaveBrand(context.Context, string, domain.Brand, string) error { return nil }
+func (fakeBackend) DeleteBrand(context.Context, string, string, string) error { return nil }
 func (fakeBackend) ListRADIUSReplyAttributes(context.Context) ([]domain.RADIUSReplyAttribute, error) { return nil, nil }
 func (fakeBackend) CreateRADIUSReplyAttribute(context.Context, string, string, string, string, string, string) error { return nil }
 func (fakeBackend) DeleteRADIUSReplyAttribute(context.Context, string, string, string) error { return nil }

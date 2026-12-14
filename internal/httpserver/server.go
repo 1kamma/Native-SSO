@@ -41,6 +41,10 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	BrandForHost(context.Context, string) (domain.Brand, error)
+	ListBrands(context.Context) ([]domain.Brand, error)
+	SaveBrand(context.Context, string, domain.Brand, string) error
+	DeleteBrand(context.Context, string, string, string) error
 	ListRADIUSReplyAttributes(context.Context) ([]domain.RADIUSReplyAttribute, error)
 	CreateRADIUSReplyAttribute(context.Context, string, string, string, string, string, string) error
 	DeleteRADIUSReplyAttribute(context.Context, string, string, string) error
@@ -235,6 +239,8 @@ type page struct {
 	AttrNames []string
 	SocialIdentities []domain.SocialIdentity
 	Redirect string
+	Brand domain.Brand
+	Brands []domain.Brand
 	SCIMBase string
 	SCIMEnabled bool
 	Tasks []domain.ScheduledTask
@@ -297,7 +303,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/notifications/status", h.notificationsStatus)
 	h.mux.HandleFunc("POST /admin/notifications/delete", h.notificationsDelete)
 	h.mux.HandleFunc("GET /health/live", h.health)
-	h.mux.HandleFunc("GET /health/ready", h.health)
+	h.mux.HandleFunc("GET /health/ready", h.ready)
 	h.mux.HandleFunc("GET /.well-known/openid-configuration", h.discovery)
 	h.mux.HandleFunc("GET /oauth2/jwks", h.jwks)
 	h.mux.HandleFunc("GET /oauth2/authorize", h.authorizeGet)
@@ -382,7 +388,11 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/applications/claims", h.setClaimMapping)
 	h.mux.HandleFunc("POST /admin/applications/manage", h.manageApplication)
 	h.registerOutpost()
-	return h.proxyIntercept(securityHeaders(h.loadSession(h.enforceAuthenticationPolicies(h))))
+	h.mux.HandleFunc("GET /static/brand.css", h.brandCSS)
+	h.mux.HandleFunc("GET /admin/branding", h.brandingAdmin)
+	h.mux.HandleFunc("POST /admin/branding", h.brandingSave)
+	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
+	return h.proxyIntercept(securityHeaders(h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
@@ -561,10 +571,20 @@ func (h *handler) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ready reports whether this instance can serve traffic: the database must
+// answer. Load balancers should use it, so a node that lost the database is
+// taken out of rotation while /health/live keeps it from being restarted.
+func (h *handler) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := h.backend.Initialized(ctx); err != nil { writeJSON(w, http.StatusServiceUnavailable, `{"status":"unavailable"}`); return }
+	writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`)
+}
+
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
 func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); _, _ = w.Write(data) }
 func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/passkeys.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); _, _ = w.Write(data) }
-func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Recovery = h.config.SMTPHost != ""; w.Header().Set("Content-Type", "text/html; charset=utf-8"); if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
+func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Brand = brandOf(w); data.Recovery = h.config.SMTPHost != ""; w.Header().Set("Content-Type", "text/html; charset=utf-8"); if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
 func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
 func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }
 func validDoubleSubmit(r *http.Request, name string) bool { if err := r.ParseForm(); err != nil { return false }; cookie, err := r.Cookie(name); if err != nil { return false }; a, b := []byte(cookie.Value), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
@@ -580,7 +600,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
 		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
-		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"proxy.manage", "/admin/proxy"}, {"notifications.manage", "/admin/notifications"},
+		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"proxy.manage", "/admin/proxy"}, {"branding.manage", "/admin/branding"}, {"notifications.manage", "/admin/notifications"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
 	}

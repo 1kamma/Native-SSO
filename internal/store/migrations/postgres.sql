@@ -373,3 +373,9 @@ CREATE TABLE IF NOT EXISTS saml_sp_security (
 INSERT INTO nativesso_schema(version) VALUES (26) ON CONFLICT (version) DO NOTHING;
 INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('key-rotation','Rotate the OIDC signing key when the newest one is older than the given number of days (retired keys stay published for 24 hours)',1440,false,90) ON CONFLICT (name) DO NOTHING;
 INSERT INTO nativesso_schema(version) VALUES (27) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS brand_profiles (
+    id text PRIMARY KEY, host text NOT NULL UNIQUE, product_name text NOT NULL,
+    accent_color text NOT NULL DEFAULT '#776cff', tagline text NOT NULL DEFAULT '', footer text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO nativesso_schema(version) VALUES (28) ON CONFLICT (version) DO NOTHING;

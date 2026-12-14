@@ -325,7 +325,7 @@ func TestAdminPagesRender(t *testing.T) {
 	if err := f.db.SetClaimMapping(ctx, admin.ID, f.clientID, "dept", "static", "x", ""); err != nil { t.Fatal(err) }
 	if err := f.db.CreateProxyApp(ctx, admin.ID, domain.ProxyApp{Name: "Wiki", ExternalURL: "https://wiki.example.com", Mode: "proxy", UpstreamURL: "http://10.0.0.5:8080"}, f.issuer, ""); err != nil { t.Fatal(err) }
 	f.login()
-	for _, path := range []string{"/admin", "/admin/groups", "/admin/roles", "/admin/service-accounts", "/admin/applications", "/admin/audit", "/admin/policies", "/admin/sources", "/admin/saml", "/admin/scim", "/admin/social", "/admin/proxy", "/admin/radius/policy", "/admin/radius/sessions", "/admin/tasks", "/admin/notifications"} {
+	for _, path := range []string{"/admin", "/admin/groups", "/admin/roles", "/admin/service-accounts", "/admin/applications", "/admin/audit", "/admin/policies", "/admin/sources", "/admin/saml", "/admin/scim", "/admin/social", "/admin/proxy", "/admin/radius/policy", "/admin/radius/sessions", "/admin/branding", "/admin/tasks", "/admin/notifications"} {
 		req, _ := http.NewRequest("GET", f.issuer+path, nil)
 		resp, body := f.do(req)
 		if resp.StatusCode != http.StatusOK || strings.Contains(body, "internal server error") { t.Errorf("%s: status %d", path, resp.StatusCode) }

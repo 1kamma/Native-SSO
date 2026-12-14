@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type User struct {
 	ID          string
@@ -382,4 +385,17 @@ type RADIUSSession struct {
 	StoppedAt                                                           *time.Time
 	InputOctets, OutputOctets                                           uint64
 	SessionTime                                                         int64
+}
+
+// Brand customizes the product name, accent colour and texts shown to users.
+// Host "" is the default profile; any other host applies to requests that
+// arrive on that custom domain.
+type Brand struct {
+	ID, Host, Name, Accent, Tagline, Footer string
+}
+
+// Initial is the letter shown in the logo mark.
+func (b Brand) Initial() string {
+	for _, r := range b.Name { return strings.ToUpper(string(r)) }
+	return "N"
 }
