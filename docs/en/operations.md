@@ -20,7 +20,7 @@ Run at least `server` and `worker`. `ldap` and `radius` are optional.
    environment file, installs the binary and writes hardened systemd units. Open the printed
    loopback URL, apply, then open `/setup` of the real service to create the first administrator.
 3. For PostgreSQL create the role and database first; SQLite needs nothing.
-4. Put a TLS-terminating reverse proxy in front of `server` (or use your own certificates).
+4. Put a TLS-terminating reverse proxy in front of `server` (or use your own certificates). Keep the original `Host` header and do not let the proxy rewrite redirects (nginx `proxy_redirect off`, Apache no `ProxyPassReverse`); see [reverse-proxy.md](reverse-proxy.md) section 6.
 
 ## 3. Configuration (environment variables)
 

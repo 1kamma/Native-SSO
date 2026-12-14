@@ -12,6 +12,7 @@ Docker, an extracted runtime, Python or a Linux root filesystem bundle.
 | Overview and quick start | [docs/en/README.md](docs/en/README.md) | [docs/he/README.md](docs/he/README.md) |
 | Administration guide | [docs/en/administration.md](docs/en/administration.md) | [docs/he/administration.md](docs/he/administration.md) |
 | Operations guide | [docs/en/operations.md](docs/en/operations.md) | [docs/he/operations.md](docs/he/operations.md) |
+| Reverse proxies and the outpost (nginx, Traefik, Caddy, Apache, Envoy, …) | [docs/en/reverse-proxy.md](docs/en/reverse-proxy.md) | [docs/he/reverse-proxy.md](docs/he/reverse-proxy.md) |
 | Security model and limitations | [docs/en/security-and-limits.md](docs/en/security-and-limits.md) | [docs/he/security-and-limits.md](docs/he/security-and-limits.md) |
 | **Human review checklist and evaluation sheet** | [docs/en/REVIEW-CHECKLIST.md](docs/en/REVIEW-CHECKLIST.md) | [docs/he/REVIEW-CHECKLIST.md](docs/he/REVIEW-CHECKLIST.md) |
 
@@ -454,49 +455,163 @@ way in.
 
 ## Forward-auth and reverse-proxy outpost
 
-Protect web applications that have no sign-in of their own. Register each at
-`/admin/proxy` (permission `proxy.manage`) with its external URL, an optional
-required group (checked on **every** request, so removing a user from the group
-cuts access immediately) and a session length. Two modes:
+Protect web applications that have **no sign-in of their own**. NativeSSO decides who may reach an
+application (optionally only members of a group, re-checked on every request) and hands the verified
+identity to it in HTTP headers. It works with any reverse proxy.
 
-* **Forward** — your reverse proxy asks NativeSSO whether to let a request through.
-* **Proxy** — NativeSSO is the reverse proxy: point the application's hostname at
-  NativeSSO and it forwards authenticated requests to the upstream URL, stripping
-  any client-supplied identity headers and the session cookie.
+| | Forward auth | Proxy mode |
+| --- | --- | --- |
+| Traffic carried by | your reverse proxy, which asks NativeSSO *"may it pass?"* | NativeSSO, which forwards to the upstream |
+| Proxy needs | an auth-subrequest feature | host-based routing only (works with **every** proxy) |
+| Use with | nginx, Traefik, Caddy, Envoy, ingress-nginx | Apache, HAProxy, anything else |
 
-Either way, route `/outpost.nativesso/` on the application's host to NativeSSO; it
-runs the sign-in handshake there so the application gets its own host-only
-session cookie. NativeSSO adds `X-NativeSSO-User`, `-Email`, `-Name`, `-Uid`,
-`-Groups` and the `Remote-User/Email/Name/Groups` equivalents to authenticated
-requests. Unknown hosts are denied. Pausing an application ends its sessions;
-configuration changes reach other server processes within five seconds.
+**Setup in three steps**
 
-nginx (`auth_request` needs a 401, so use the `/auth/nginx` variant):
+1. Register the application at `/admin/proxy` (permission `proxy.manage`): external URL exactly as users
+   type it, mode, optional required group, session length.
+2. On the application's host, route **`/outpost.nativesso/`** to NativeSSO (keep the original `Host`
+   header, no authentication on that route). This is where sign-in starts and where the session cookie is set.
+3. Add the proxy configuration below.
+
+> **Two traps found while verifying against real proxies:** never let the proxy rewrite NativeSSO's
+> redirects (nginx: `proxy_redirect off;`, Apache: no `ProxyPassReverse`), and never trust identity
+> headers from the client (the examples overwrite them).
+
+**Identity headers** added to authenticated requests: `X-NativeSSO-User`, `-Email`, `-Name`, `-Uid`,
+`-Groups` and the `Remote-User/Email/Name/Groups` equivalents. **Check endpoints:**
+`/outpost.nativesso/auth` (200 / 302 for browsers / 401 / 403), `/outpost.nativesso/auth/nginx` (never a
+redirect), `/outpost.nativesso/auth/<path>` (Envoy). **Sign out:** `/outpost.nativesso/sign_out`.
+
+<details open><summary><b>nginx</b> — forward auth (verified, nginx 1.30)</summary>
 
 ```nginx
-location = /_auth { internal; proxy_pass http://nativesso:8080/outpost.nativesso/auth/nginx;
-  proxy_pass_request_body off; proxy_set_header Content-Length "";
-  proxy_set_header X-Forwarded-Host $host; proxy_set_header X-Forwarded-Uri $request_uri; }
-location /outpost.nativesso/ { proxy_pass http://nativesso:8080; proxy_set_header Host $host; }
-location / {
-  auth_request /_auth;
-  auth_request_set $user $upstream_http_x_nativesso_user;
-  proxy_set_header X-NativeSSO-User $user;   # overwrite anything the client sent
-  error_page 401 = @signin;
-  proxy_pass http://app:3000;
+upstream nativesso { server 127.0.0.1:8080; }
+upstream app       { server 127.0.0.1:3000; }
+
+server {
+    listen 443 ssl;
+    server_name app.example.com;
+
+    location /outpost.nativesso/ {                    # handshake: served by NativeSSO
+        proxy_pass http://nativesso;
+        proxy_redirect off;
+        proxy_set_header Host              $http_host;
+        proxy_set_header X-Forwarded-Host  $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /_nativesso_auth {                     # internal check
+        internal;
+        proxy_pass http://nativesso/outpost.nativesso/auth/nginx;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length   "";
+        proxy_set_header Host             $http_host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Uri  $request_uri;
+    }
+
+    location / {                                      # the protected application
+        auth_request /_nativesso_auth;
+        error_page 401 = @nativesso_signin;
+        auth_request_set $nsso_user   $upstream_http_x_nativesso_user;
+        auth_request_set $nsso_email  $upstream_http_x_nativesso_email;
+        auth_request_set $nsso_name   $upstream_http_x_nativesso_name;
+        auth_request_set $nsso_groups $upstream_http_x_nativesso_groups;
+        proxy_set_header X-NativeSSO-User   $nsso_user;
+        proxy_set_header X-NativeSSO-Email  $nsso_email;
+        proxy_set_header X-NativeSSO-Name   $nsso_name;
+        proxy_set_header X-NativeSSO-Groups $nsso_groups;
+        proxy_set_header X-NativeSSO-Uid    "";
+        proxy_set_header Remote-User        "";
+        proxy_set_header Remote-Email       "";
+        proxy_set_header Remote-Name        "";
+        proxy_set_header Remote-Groups      "";
+        proxy_set_header Host $http_host;
+        proxy_pass http://app;
+    }
+
+    location @nativesso_signin {
+        return 302 $scheme://$http_host/outpost.nativesso/start?rd_raw=$request_uri;
+    }
 }
-location @signin { return 302 /outpost.nativesso/start?rd=$request_uri; }
 ```
+</details>
 
-Traefik: a `forwardAuth` middleware with
-`address: http://nativesso:8080/outpost.nativesso/auth` and
-`authResponseHeaders: [X-NativeSSO-User, X-NativeSSO-Email, X-NativeSSO-Groups]`,
-plus a router for `PathPrefix(`/outpost.nativesso/`)` to NativeSSO. Caddy:
-`forward_auth nativesso:8080 { uri /outpost.nativesso/auth copy_headers X-NativeSSO-User X-NativeSSO-Email X-NativeSSO-Groups }`
-and `handle /outpost.nativesso/* { reverse_proxy nativesso:8080 }`.
+<details open><summary><b>Traefik v3</b> — forward auth (verified, Traefik 3.8)</summary>
 
-Not yet supported: per-path policies, multiple hostnames per application, header
-or basic-auth injection for legacy apps, and single logout from the application.
+```yaml
+http:
+  middlewares:
+    nativesso-auth:
+      forwardAuth:
+        address: "http://127.0.0.1:8080/outpost.nativesso/auth"
+        trustForwardHeader: false
+        maxResponseBodySize: 65536
+        authResponseHeaders: [X-NativeSSO-User, X-NativeSSO-Email, X-NativeSSO-Name, X-NativeSSO-Uid, X-NativeSSO-Groups, Remote-User, Remote-Email, Remote-Name, Remote-Groups]
+  routers:
+    app-outpost:                 # handshake: NativeSSO itself, no middleware, higher priority
+      rule: "Host(`app.example.com`) && PathPrefix(`/outpost.nativesso/`)"
+      entryPoints: [websecure]
+      priority: 100
+      service: nativesso
+      tls: {}
+    app:
+      rule: "Host(`app.example.com`)"
+      entryPoints: [websecure]
+      priority: 10
+      middlewares: [nativesso-auth]
+      service: app
+      tls: {}
+  services:
+    nativesso: { loadBalancer: { servers: [ { url: "http://127.0.0.1:8080" } ] } }
+    app:       { loadBalancer: { servers: [ { url: "http://127.0.0.1:3000" } ] } }
+```
+</details>
+
+<details open><summary><b>Caddy v2</b> — forward auth (verified, Caddy 2.11)</summary>
+
+```caddyfile
+app.example.com {
+	handle /outpost.nativesso/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+	handle {
+		forward_auth 127.0.0.1:8080 {
+			uri /outpost.nativesso/auth
+			copy_headers X-NativeSSO-User X-NativeSSO-Email X-NativeSSO-Name X-NativeSSO-Uid X-NativeSSO-Groups Remote-User Remote-Email Remote-Name Remote-Groups
+		}
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+```
+</details>
+
+<details><summary><b>Apache httpd</b> and any other proxy — proxy mode (Apache verified, 2.4.72)</summary>
+
+Set the application to *Proxy* mode with its upstream URL, then route the whole host to NativeSSO:
+
+```apache
+<VirtualHost *:443>
+    ServerName app.example.com
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} =websocket [NC]
+    RewriteRule ^/(.*)$ ws://127.0.0.1:8080/$1 [P,L]
+    ProxyPass / http://127.0.0.1:8080/
+    # no ProxyPassReverse!
+</VirtualHost>
+```
+nginx proxy mode (with WebSockets), Caddy, Traefik and HAProxy equivalents are in the guide.
+</details>
+
+**Full guide** (concepts, sign-in sequence, every proxy including Envoy and ingress-nginx, WebSockets,
+troubleshooting, what was verified): [docs/en/reverse-proxy.md](docs/en/reverse-proxy.md) ·
+[docs/he/reverse-proxy.md](docs/he/reverse-proxy.md). Ready-to-use files and a smoke-test script:
+[`deploy/proxy/`](deploy/proxy/).
+
+Not supported yet: per-path policies, several hostnames per application, header or basic-auth injection
+for legacy apps, and single logout from the application.
 
 ## RADIUS policy, challenges and sessions
 

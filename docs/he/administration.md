@@ -100,7 +100,7 @@
 מצב *Forward*: ה-reverse proxy שלכם קורא ל-`/outpost.nativesso/auth` (או `/auth/nginx`).
 מצב *Proxy*: NativeSSO מעבירה אל ה-upstream. יש לנתב את `/outpost.nativesso/` של מארח האפליקציה אל NativeSSO.
 חברות בקבוצה נבדקת מחדש בכל בקשה. כותרות זהות: `X-NativeSSO-User/Email/Name/Uid/Groups` ו-`Remote-*`.
-דוגמאות ל-nginx, Traefik ו-Caddy נמצאות ב-README של המאגר.
+הגדרות מאומתות ל-nginx, ‏Traefik, ‏Caddy, ‏Apache ו-Envoy (והערות ל-ingress-nginx ול-HAProxy) נמצאות ב-[reverse-proxy.md](reverse-proxy.md).
 
 ## 6. אוטומציה והודעות
 

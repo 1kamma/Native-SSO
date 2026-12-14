@@ -124,8 +124,8 @@ Register an application (external URL, mode, optional required group, session le
 *Forward* mode: your reverse proxy calls `/outpost.nativesso/auth` (or `/auth/nginx`).
 *Proxy* mode: NativeSSO forwards to the upstream. Route `/outpost.nativesso/` on the application's
 host to NativeSSO. Group membership is re-checked on every request. Identity headers:
-`X-NativeSSO-User/Email/Name/Uid/Groups` and `Remote-*`. Snippets for nginx, Traefik and Caddy are in
-the repository README.
+`X-NativeSSO-User/Email/Name/Uid/Groups` and `Remote-*`. Verified configurations for nginx, Traefik, Caddy, Apache and Envoy (and notes for ingress-nginx and
+HAProxy) are in [reverse-proxy.md](reverse-proxy.md).
 
 ## 6. Automation and messaging
 

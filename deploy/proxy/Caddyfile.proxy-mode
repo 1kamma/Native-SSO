@@ -1,0 +1,6 @@
+# Caddy v2 in front of NativeSSO "proxy mode". NOT run as a whole; it is the same route that is
+# verified for the handshake endpoints in Caddyfile.forward-auth. WebSockets work out of the box.
+
+app.example.com {
+	reverse_proxy 127.0.0.1:8080
+}

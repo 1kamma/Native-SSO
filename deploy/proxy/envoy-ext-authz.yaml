@@ -1,0 +1,66 @@
+# Envoy forward auth through the HTTP ext_authz filter. Verified with Envoy 1.32.
+# Envoy appends the original path (and query) to path_prefix and keeps the original Host and method;
+# NativeSSO understands that form at /outpost.nativesso/auth/<original path>.
+# Add TLS (transport_socket) to the listener for production.
+
+static_resources:
+  listeners:
+  - name: app_listener
+    address: { socket_address: { address: 0.0.0.0, port_value: 8443 } }
+    filter_chains:
+    - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: app
+          route_config:
+            name: app
+            virtual_hosts:
+            - name: app
+              domains: ["app.example.com"]
+              routes:
+              # Handshake endpoints go straight to NativeSSO, without the authorization filter.
+              - match: { prefix: "/outpost.nativesso/" }
+                route: { cluster: nativesso }
+                typed_per_filter_config:
+                  envoy.filters.http.ext_authz:
+                    "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                    disabled: true
+              - match: { prefix: "/" }
+                route: { cluster: app }
+          http_filters:
+          - name: envoy.filters.http.ext_authz
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+              transport_api_version: V3
+              allowed_headers:                      # request headers sent to NativeSSO (Host/Method/Path always are)
+                patterns:
+                - { exact: cookie }
+                - { exact: accept }
+              http_service:
+                server_uri: { uri: "http://127.0.0.1:8080", cluster: nativesso, timeout: 2s }
+                path_prefix: /outpost.nativesso/auth
+                authorization_response:
+                  allowed_upstream_headers:         # identity copied to the application request
+                    patterns:
+                    - { prefix: x-nativesso- }
+                    - { prefix: remote- }
+                  allowed_client_headers:           # the sign-in redirect for browsers
+                    patterns:
+                    - { exact: location }
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+  - name: nativesso
+    type: STATIC
+    connect_timeout: 2s
+    load_assignment:
+      cluster_name: nativesso
+      endpoints: [ { lb_endpoints: [ { endpoint: { address: { socket_address: { address: 127.0.0.1, port_value: 8080 } } } } ] } ]
+  - name: app
+    type: STATIC
+    connect_timeout: 2s
+    load_assignment:
+      cluster_name: app
+      endpoints: [ { lb_endpoints: [ { endpoint: { address: { socket_address: { address: 127.0.0.1, port_value: 3000 } } } } ] } ]

@@ -1,0 +1,45 @@
+# Traefik v3 dynamic configuration (file provider), forward auth. Verified with Traefik 3.8.
+# The static configuration needs an entry point named "websecure" and the file provider.
+
+http:
+  middlewares:
+    nativesso-auth:
+      forwardAuth:
+        address: "http://127.0.0.1:8080/outpost.nativesso/auth"
+        trustForwardHeader: false      # Traefik writes X-Forwarded-Host/Uri itself from the real request
+        maxResponseBodySize: 65536
+        authResponseHeaders:
+          - X-NativeSSO-User
+          - X-NativeSSO-Email
+          - X-NativeSSO-Name
+          - X-NativeSSO-Uid
+          - X-NativeSSO-Groups
+          - Remote-User
+          - Remote-Email
+          - Remote-Name
+          - Remote-Groups
+
+  routers:
+    # Handshake endpoints: NativeSSO itself. Higher priority than the catch-all below.
+    app-outpost:
+      rule: "Host(`app.example.com`) && PathPrefix(`/outpost.nativesso/`)"
+      entryPoints: [websecure]
+      priority: 100
+      service: nativesso
+      tls: {}
+    # Everything else needs a NativeSSO session.
+    app:
+      rule: "Host(`app.example.com`)"
+      entryPoints: [websecure]
+      priority: 10
+      middlewares: [nativesso-auth]
+      service: app
+      tls: {}
+
+  services:
+    nativesso:
+      loadBalancer:
+        servers: [ { url: "http://127.0.0.1:8080" } ]
+    app:
+      loadBalancer:
+        servers: [ { url: "http://127.0.0.1:3000" } ]

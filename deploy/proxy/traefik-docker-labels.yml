@@ -1,0 +1,30 @@
+# Traefik v3 with the Docker provider: the same configuration as traefik-forward-auth.yml as labels.
+# NOT run by us; the label keys mirror the verified file configuration.
+services:
+  nativesso:
+    image: your-registry/nativesso
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.nativesso.loadbalancer.server.port=8080
+
+  app:
+    image: your-app
+    labels:
+      - traefik.enable=true
+      # protected application
+      - traefik.http.routers.app.rule=Host(`app.example.com`)
+      - traefik.http.routers.app.entrypoints=websecure
+      - traefik.http.routers.app.tls=true
+      - traefik.http.routers.app.priority=10
+      - traefik.http.routers.app.middlewares=nativesso-auth
+      - traefik.http.services.app.loadbalancer.server.port=3000
+      # handshake endpoints go to NativeSSO
+      - traefik.http.routers.app-outpost.rule=Host(`app.example.com`) && PathPrefix(`/outpost.nativesso/`)
+      - traefik.http.routers.app-outpost.entrypoints=websecure
+      - traefik.http.routers.app-outpost.tls=true
+      - traefik.http.routers.app-outpost.priority=100
+      - traefik.http.routers.app-outpost.service=nativesso
+      # the middleware
+      - traefik.http.middlewares.nativesso-auth.forwardauth.address=http://nativesso:8080/outpost.nativesso/auth
+      - traefik.http.middlewares.nativesso-auth.forwardauth.trustForwardHeader=false
+      - traefik.http.middlewares.nativesso-auth.forwardauth.authResponseHeaders=X-NativeSSO-User,X-NativeSSO-Email,X-NativeSSO-Name,X-NativeSSO-Uid,X-NativeSSO-Groups,Remote-User,Remote-Email,Remote-Name,Remote-Groups

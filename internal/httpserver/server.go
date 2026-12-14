@@ -695,7 +695,14 @@ func validSessionCSRF(r *http.Request, session domain.Session) bool { if err := 
 func randomToken() (string, error) { b := make([]byte, 32); if _, err := rand.Read(b); err != nil { return "", err }; return base64.RawURLEncoding.EncodeToString(b), nil }
 func securityHeaders(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"); w.Header().Set("Referrer-Policy", "no-referrer"); w.Header().Set("X-Content-Type-Options", "nosniff"); w.Header().Set("X-Frame-Options", "DENY"); next.ServeHTTP(w, r) }) }
 func writeJSON(w http.ResponseWriter, status int, value string) { w.Header().Set("Content-Type", "application/json"); w.WriteHeader(status); _, _ = w.Write([]byte(value)) }
-func safeNext(value string) string { if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") { return value }; return "" }
+// safeNext accepts only same-site paths for post-login redirects. Besides
+// requiring a single leading slash it rejects backslashes (browsers read "/\evil.example"
+// as "//evil.example", a protocol-relative URL) and control characters (header injection).
+func safeNext(value string) string {
+	if !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.ContainsRune(value, '\\') { return "" }
+	for _, r := range value { if r < 0x20 || r == 0x7f { return "" } }
+	return value
+}
 
 func (h *handler) adminLanding(ctx context.Context, userID string) string {
 	for _, target := range []struct{ permission, path string }{

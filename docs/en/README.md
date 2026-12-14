@@ -12,6 +12,7 @@ Python or extracted runtime are needed.
 | --- | --- | --- |
 | [README.md](README.md) (this file) | everyone | What the product does, architecture, quick start, status |
 | [administration.md](administration.md) | administrators | Every feature, where to find it, how to use it |
+| [reverse-proxy.md](reverse-proxy.md) | administrators, network engineers | Protecting applications with the outpost; verified configurations for nginx, Traefik, Caddy, Apache, Envoy, plus ingress-nginx and HAProxy notes; troubleshooting |
 | [operations.md](operations.md) | operators / SRE | Installation, configuration, CLI, backup, rotation, updates, HA, troubleshooting |
 | [security-and-limits.md](security-and-limits.md) | security reviewers, decision makers | Security model, what is and is not implemented, known limitations |
 | [REVIEW-CHECKLIST.md](REVIEW-CHECKLIST.md) | human reviewers | Step-by-step checks and an evaluation sheet before adopting the system |

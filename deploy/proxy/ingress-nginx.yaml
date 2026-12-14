@@ -1,0 +1,35 @@
+# Kubernetes ingress-nginx forward auth. NOT run by us; written from the ingress-nginx documentation
+# and NativeSSO's X-Original-URL support. Test it before relying on it.
+#
+# Two Ingress objects for the same host: the application (protected) and the handshake path (open).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app
+  annotations:
+    nginx.ingress.kubernetes.io/auth-url: "http://nativesso.nativesso.svc.cluster.local:8080/outpost.nativesso/auth/nginx"
+    nginx.ingress.kubernetes.io/auth-signin: "https://$host/outpost.nativesso/start?rd=$escaped_request_uri"
+    nginx.ingress.kubernetes.io/auth-response-headers: "X-NativeSSO-User, X-NativeSSO-Email, X-NativeSSO-Name, X-NativeSSO-Uid, X-NativeSSO-Groups"
+spec:
+  ingressClassName: nginx
+  tls: [ { hosts: [app.example.com], secretName: app-tls } ]
+  rules:
+  - host: app.example.com
+    http:
+      paths:
+      - { path: /, pathType: Prefix, backend: { service: { name: app, port: { number: 3000 } } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-nativesso-handshake
+spec:
+  ingressClassName: nginx
+  tls: [ { hosts: [app.example.com], secretName: app-tls } ]
+  rules:
+  - host: app.example.com
+    http:
+      paths:
+      - { path: /outpost.nativesso/, pathType: Prefix, backend: { service: { name: nativesso, port: { number: 8080 } } } }
+# ingress-nginx sends the original request in X-Original-URL, which NativeSSO reads when X-Forwarded-Host
+# is absent. If sign-in returns to "/" instead of the page you asked for, your version does not send it.

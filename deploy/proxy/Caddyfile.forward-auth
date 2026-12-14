@@ -1,0 +1,18 @@
+# Caddy v2 forward auth. Verified with Caddy 2.11 (Caddy 2.5+ is needed for forward_auth).
+# Caddy obtains the certificate for app.example.com automatically.
+
+app.example.com {
+	# Handshake endpoints: NativeSSO itself. Caddy keeps the original Host header, which is what NativeSSO needs.
+	handle /outpost.nativesso/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	# Everything else needs a NativeSSO session.
+	handle {
+		forward_auth 127.0.0.1:8080 {
+			uri /outpost.nativesso/auth
+			copy_headers X-NativeSSO-User X-NativeSSO-Email X-NativeSSO-Name X-NativeSSO-Uid X-NativeSSO-Groups Remote-User Remote-Email Remote-Name Remote-Groups
+		}
+		reverse_proxy 127.0.0.1:3000
+	}
+}

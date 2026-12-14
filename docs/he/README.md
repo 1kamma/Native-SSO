@@ -11,6 +11,7 @@ English: [../en/README.md](../en/README.md)
 | --- | --- | --- |
 | [README.md](README.md) (קובץ זה) | כולם | מה המוצר עושה, ארכיטקטורה, התחלה מהירה, בגרות |
 | [administration.md](administration.md) | מנהלי מערכת | כל יכולת, איפה למצוא אותה ואיך להשתמש בה |
+| [reverse-proxy.md](reverse-proxy.md) | מנהלי מערכת, מהנדסי רשת | הגנה על אפליקציות באמצעות ה-outpost; הגדרות מאומתות ל-nginx, ‏Traefik, ‏Caddy, ‏Apache, ‏Envoy, והערות ל-ingress-nginx ול-HAProxy; פתרון תקלות |
 | [operations.md](operations.md) | אחראי תפעול / SRE | התקנה, הגדרות, שורת פקודה, גיבוי, החלפת מפתחות, עדכונים, זמינות גבוהה, פתרון תקלות |
 | [security-and-limits.md](security-and-limits.md) | בוחני אבטחה ומקבלי החלטות | מודל האבטחה, מה ממומש ומה לא, מגבלות ידועות |
 | [REVIEW-CHECKLIST.md](REVIEW-CHECKLIST.md) | בוחנים אנושיים | בדיקות שלב-אחר-שלב ודף הערכה לפני אימוץ המערכת |

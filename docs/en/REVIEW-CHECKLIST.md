@@ -133,7 +133,7 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 ## G. Outpost (protecting applications)
 | ☐ | Check | Expected | Notes |
 | --- | --- | --- | --- |
-| ☐ | **[INTEROP]** nginx / Traefik / Caddy snippet from the README protects a real app | Anonymous → sign-in; signed-in → app with identity headers | |
+| ☐ | **[INTEROP]** Your reverse proxy with the configuration from `docs/en/reverse-proxy.md` protects a real app (run `deploy/proxy/smoke-test.sh`). Already verified by us: nginx 1.30, Traefik 3.8, Caddy 2.11, Apache 2.4.72, Envoy 1.32 over plain HTTP; **not** verified: TLS/HTTP2 in your setup, ingress-nginx, HAProxy | Anonymous → sign-in; signed-in → app with identity headers; spoofed headers replaced | |
 | ☐ | Required group; remove user from group | Access lost on the next request | |
 | ☐ | Client-supplied `X-NativeSSO-User` header | Overwritten/stripped | |
 | ☐ | Session cookie not forwarded to the upstream (proxy mode) | Confirmed in upstream logs | |

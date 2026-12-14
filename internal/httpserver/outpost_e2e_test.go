@@ -220,3 +220,46 @@ func TestProxyAppValidation(t *testing.T) {
 	apps, _ := f.db.ListProxyApps(ctx)
 	if apps[0].Host != "app.example.com" || apps[0].ExternalURL != "https://App.Example.com" || apps[0].SessionHours != 8 { t.Errorf("normalization: %#v", apps[0]) }
 }
+
+func TestSafeNextRejectsOpenRedirects(t *testing.T) {
+	for _, bad := range []string{"", "https://evil.example/", "//evil.example/", "/\\evil.example", "/a\\b", "/ok\r\nSet-Cookie: x=1", "/ok\x00", "evil", "javascript:alert(1)"} {
+		if got := safeNext(bad); got != "" { t.Errorf("safeNext(%q) = %q, want it rejected", bad, got) }
+	}
+	for _, good := range []string{"/", "/wiki/page?x=1&y=2", "/a%20b", "/outpost.nativesso/start?rd=%2Fx"} {
+		if got := safeNext(good); got != good { t.Errorf("safeNext(%q) = %q", good, got) }
+	}
+}
+
+func TestOutpostStartRawReturnPath(t *testing.T) {
+	e := newOutpostEnv(t, "forward", "")
+	ctx := context.Background()
+	admin, _ := e.f.db.UserByUsername(ctx, "admin")
+	_ = e.f.db.AddGroupMember(ctx, admin.ID, e.groupID, admin.ID, "")
+	// nginx cannot URL-encode $request_uri, so the target arrives unencoded and contains '&'
+	resp, _ := e.get(e.appURL+"/outpost.nativesso/start?rd_raw=/report?year=2026&format=pdf", nil)
+	resp, _ = e.get(resp.Header.Get("Location"), nil)
+	resp, _ = e.get(resp.Header.Get("Location"), nil)
+	if resp.Header.Get("Location") != "/report?year=2026&format=pdf" { t.Errorf("the raw return path was cut or altered: %q", resp.Header.Get("Location")) }
+	// hostile values fall back to the root
+	resp, _ = e.get(e.appURL+"/outpost.nativesso/start?rd_raw=//evil.example/x", nil)
+	resp, _ = e.get(resp.Header.Get("Location"), nil)
+	if resp, _ = e.get(resp.Header.Get("Location"), nil); resp.Header.Get("Location") != "/" { t.Errorf("hostile rd_raw honoured: %q", resp.Header.Get("Location")) }
+}
+
+func TestForwardAuthAcceptsOtherProxyConventions(t *testing.T) {
+	e := newOutpostEnv(t, "forward", "")
+	ctx := context.Background()
+	admin, _ := e.f.db.UserByUsername(ctx, "admin")
+	_ = e.f.db.AddGroupMember(ctx, admin.ID, e.groupID, admin.ID, "")
+	// ingress-nginx style: the original URL in X-Original-URL, no X-Forwarded-Host
+	resp, _ := e.authCall("/outpost.nativesso/auth", false, map[string]string{"X-Forwarded-Host": "", "X-Forwarded-Uri": "", "X-Original-Url": e.appURL + "/deep/page?x=1&y=2"})
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != e.appURL+"/outpost.nativesso/start?rd=%2Fdeep%2Fpage%3Fx%3D1%26y%3D2" { t.Errorf("X-Original-URL: %d %q", resp.StatusCode, resp.Header.Get("Location")) }
+	// Envoy style: the original path is appended to the check URL and any method may be used
+	resp, _ = e.authCall("/outpost.nativesso/auth/some/original/path?k=v&z=1", false, map[string]string{"X-Forwarded-Uri": ""})
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != e.appURL+"/outpost.nativesso/start?rd=%2Fsome%2Foriginal%2Fpath%3Fk%3Dv%26z%3D1" { t.Errorf("appended path: %d %q", resp.StatusCode, resp.Header.Get("Location")) }
+	req, _ := http.NewRequest("POST", e.f.issuer+"/outpost.nativesso/auth/api/items", nil)
+	req.Header.Set("X-Forwarded-Host", e.appHost)
+	if r2, err := http.DefaultClient.Do(req); err != nil || r2.StatusCode != http.StatusUnauthorized { t.Errorf("POST subrequest: %v", r2) }
+	// the nginx variant keeps its exact meaning
+	if resp, _ = e.authCall("/outpost.nativesso/auth/nginx", false, nil); resp.StatusCode != http.StatusUnauthorized { t.Errorf("nginx variant: %d", resp.StatusCode) }
+}

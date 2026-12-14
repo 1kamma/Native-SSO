@@ -46,7 +46,16 @@ func (h *handler) clearProxyCache() { h.proxyMu.Lock(); h.proxyHosts = map[strin
 // forwardedHost is the host the browser asked for, as reported by the proxy.
 func forwardedHost(r *http.Request) string {
 	if v := r.Header.Get("X-Forwarded-Host"); v != "" { return strings.TrimSpace(strings.Split(v, ",")[0]) }
+	// ingress-nginx and some others describe the original request in X-Original-URL instead
+	if v := r.Header.Get("X-Original-Url"); v != "" { if u, err := url.Parse(v); err == nil && u.Host != "" { return u.Host } }
 	return r.Host
+}
+
+// originalPath is where the browser was heading, as reported by the proxy.
+func originalPath(r *http.Request) string {
+	for _, name := range []string{"X-Forwarded-Uri", "X-Original-Uri"} { if v := safeNext(r.Header.Get(name)); v != "" { return v } }
+	if v := r.Header.Get("X-Original-Url"); v != "" { if u, err := url.Parse(v); err == nil { if p := safeNext(u.RequestURI()); p != "" { return p } } }
+	return ""
 }
 
 func cleanHeader(v string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(v) }
@@ -89,6 +98,19 @@ func wantsHTML(r *http.Request) bool { return r.Method == http.MethodGet && stri
 func (h *handler) registerOutpost() {
 	h.mux.HandleFunc("GET "+outpostPrefix+"auth", func(w http.ResponseWriter, r *http.Request) { h.forwardAuth(w, r, false) })
 	h.mux.HandleFunc("GET "+outpostPrefix+"auth/nginx", func(w http.ResponseWriter, r *http.Request) { h.forwardAuth(w, r, true) })
+	// Proxies that append the original path and method to the check URL (Envoy ext_authz)
+	// land here; the answer is the same as for /auth.
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		h.mux.HandleFunc(method+" "+outpostPrefix+"auth/{rest...}", func(w http.ResponseWriter, r *http.Request) {
+			// the proxy appended the path (and query) the browser asked for
+			if originalPath(r) == "" {
+				target := "/" + r.PathValue("rest")
+				if r.URL.RawQuery != "" { target += "?" + r.URL.RawQuery }
+				r.Header.Set("X-Forwarded-Uri", target)
+			}
+			h.forwardAuth(w, r, false)
+		})
+	}
 	h.mux.HandleFunc("GET "+outpostPrefix+"start", h.outpostStart)
 	h.mux.HandleFunc("GET "+outpostPrefix+"authorize", h.outpostAuthorize)
 	h.mux.HandleFunc("GET "+outpostPrefix+"callback", h.outpostCallback)
@@ -109,9 +131,8 @@ func (h *handler) forwardAuth(w http.ResponseWriter, r *http.Request, nginx bool
 	user, signedIn := h.proxySession(r, app)
 	if !signedIn {
 		if !nginx && wantsHTML(r) {
-			uri := r.Header.Get("X-Forwarded-Uri")
-			if uri == "" { uri = r.Header.Get("X-Original-Uri") }
-			if uri = safeNext(uri); uri == "" { uri = "/" }
+			uri := originalPath(r)
+			if uri == "" { uri = "/" }
 			http.Redirect(w, r, startURL(app, uri), http.StatusFound)
 			return
 		}
@@ -131,6 +152,9 @@ func (h *handler) outpostStart(w http.ResponseWriter, r *http.Request) {
 	app, ok := h.proxyAppForHost(r, forwardedHost(r))
 	if !ok { http.NotFound(w, r); return }
 	rd := safeNext(r.URL.Query().Get("rd"))
+	// rd_raw takes the rest of the query verbatim. It exists for proxies (plain nginx) that cannot
+	// URL-encode $request_uri: "start?rd_raw=/a?b=1&c=2" must keep "&c=2" as part of the target.
+	if raw := r.URL.RawQuery; strings.HasPrefix(raw, "rd_raw=") { rd = safeNext(raw[len("rd_raw="):]) }
 	if rd == "" || len(rd) > 2048 { rd = "/" }
 	state, err := h.backend.CreateProxyLogin(r.Context(), app.ID, rd)
 	if err != nil { h.internalError(w, err); return }
