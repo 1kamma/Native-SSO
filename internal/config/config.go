@@ -26,6 +26,7 @@ type Config struct {
 	RADIUSSecret string
 	RADIUSAllowedNetwork string
 	EncryptionKey []byte
+	SMTPHost, SMTPPort, SMTPUsername, SMTPPassword, SMTPFrom, SMTPTLSMode string
 }
 
 func Load() (Config, error) {
@@ -74,6 +75,15 @@ func Load() (Config, error) {
 		}
 		if err != nil || len(decoded) != 32 { return Config{}, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY must be a base64-encoded 32-byte key") }
 		cfg.EncryptionKey = decoded
+	}
+	cfg.SMTPHost, cfg.SMTPPort = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_HOST")), getenv("NATIVESSO_SMTP_PORT", "587")
+	cfg.SMTPUsername, cfg.SMTPPassword = os.Getenv("NATIVESSO_SMTP_USERNAME"), os.Getenv("NATIVESSO_SMTP_PASSWORD")
+	cfg.SMTPFrom, cfg.SMTPTLSMode = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_FROM")), strings.ToLower(getenv("NATIVESSO_SMTP_TLS", "starttls"))
+	if cfg.SMTPHost != "" {
+		if port, perr := strconv.Atoi(cfg.SMTPPort); perr != nil || port < 1 || port > 65535 { return Config{}, fmt.Errorf("NATIVESSO_SMTP_PORT must be a valid port") }
+		if cfg.SMTPFrom == "" { return Config{}, fmt.Errorf("NATIVESSO_SMTP_FROM is required when NATIVESSO_SMTP_HOST is set") }
+		if cfg.SMTPTLSMode != "starttls" && cfg.SMTPTLSMode != "tls" && cfg.SMTPTLSMode != "none" { return Config{}, fmt.Errorf("NATIVESSO_SMTP_TLS must be starttls, tls or none") }
+		if (cfg.SMTPUsername == "") != (cfg.SMTPPassword == "") { return Config{}, fmt.Errorf("NATIVESSO_SMTP_USERNAME and NATIVESSO_SMTP_PASSWORD must be set together") }
 	}
 	if cfg.LDAPBaseDN == "" || !strings.Contains(cfg.LDAPBaseDN, "=") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_BASE_DN must be a distinguished name") }
 	if (cfg.LDAPTLSCert == "") != (cfg.LDAPTLSKey == "") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_TLS_CERT and NATIVESSO_LDAP_TLS_KEY must be configured together") }

@@ -339,3 +339,14 @@ nativesso admin enable --username alice
 Password resets and disabling a user revoke their sessions and OIDC tokens. The
 last active administrator cannot be disabled. Administrators with `users.write`
 can also disable, enable and reset passwords from `/admin`.
+
+## Email
+
+Set `NATIVESSO_SMTP_HOST` and `NATIVESSO_SMTP_FROM` (see
+`deploy/nativesso.env.example`) to enable email. Messages are written to a
+durable database queue and delivered by the `worker` role, so they survive
+restarts and relay outages. Failed deliveries retry with exponential backoff
+(1 minute doubling to 6 hours) and are marked failed after 8 attempts. Several
+workers can share one database safely. STARTTLS or implicit TLS is required
+unless the relay is on loopback. Check the setup with
+`nativesso admin test-email --to you@example.com` while the worker runs.

@@ -240,3 +240,12 @@ CREATE TABLE IF NOT EXISTS oidc_code_auth_time (
     auth_time TIMESTAMP NOT NULL
 );
 INSERT INTO nativesso_schema(version) VALUES (16) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS email_outbox (
+    id TEXT PRIMARY KEY, to_address TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    lease_owner TEXT NOT NULL DEFAULT '', lease_until TIMESTAMP, last_error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, sent_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS email_outbox_due_idx ON email_outbox(status,next_attempt_at);
+INSERT INTO nativesso_schema(version) VALUES (17) ON CONFLICT (version) DO NOTHING;

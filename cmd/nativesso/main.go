@@ -16,6 +16,7 @@ import (
 	"nativesso/internal/httpserver"
 	"nativesso/internal/ldapserver"
 	"nativesso/internal/ldapsource"
+	"nativesso/internal/mailer"
 	"nativesso/internal/radiusserver"
 	"nativesso/internal/setupwizard"
 	"nativesso/internal/store"
@@ -105,6 +106,9 @@ func runWorker() error {
 	defer database.Close()
 	hostname, _ := os.Hostname()
 	owner := fmt.Sprintf("%s:%d", hostname, os.Getpid())
+	mailSender, err := mailer.New(mailer.Config{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom, TLSMode: cfg.SMTPTLSMode})
+	if err != nil { return fmt.Errorf("email configuration: %w", err) }
+	if mailSender == nil { slog.Info("email delivery disabled; set NATIVESSO_SMTP_HOST to enable") }
 	slog.Info("worker started", "worker_id", owner)
 	ticker := time.NewTicker(15 * time.Second); defer ticker.Stop()
 	for {
@@ -118,7 +122,20 @@ func runWorker() error {
 			if syncErr != nil { status = syncErr.Error(); slog.Error("scheduled LDAP synchronization failed", "source", source.Name, "error", syncErr) }
 			if finishErr := database.FinishLDAPSourceSync(ctx, owner, source.ID, syncErr == nil, len(snapshot.Users), len(snapshot.Groups), status); finishErr != nil { slog.Error("finish scheduled LDAP synchronization", "source", source.Name, "error", finishErr); _ = database.ReleaseLDAPSourceLease(context.Background(), owner, source.ID) }
 		}
+		if mailSender != nil { deliverEmails(ctx, database, mailSender, owner) }
 		select { case <-ctx.Done(): slog.Info("worker stopped"); return nil; case <-ticker.C: }
+	}
+}
+
+// deliverEmails drains the due part of the durable outbox.
+func deliverEmails(ctx context.Context, database *store.Store, sender *mailer.Sender, owner string) {
+	for ctx.Err() == nil {
+		message, err := database.ClaimDueEmail(ctx, owner, 5*time.Minute)
+		if errors.Is(err, sql.ErrNoRows) { return }
+		if err != nil { slog.Error("claim email", "error", err); return }
+		sendErr := sender.Send(ctx, mailer.Message{To: message.To, Subject: message.Subject, Body: message.Body})
+		if sendErr != nil { slog.Error("email delivery failed", "attempt", message.Attempts+1, "error", sendErr) }
+		if err = database.FinishEmail(ctx, owner, message.ID, sendErr); err != nil { slog.Error("record email result", "error", err); return }
 	}
 }
 

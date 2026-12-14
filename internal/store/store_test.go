@@ -470,3 +470,38 @@ func TestSQLiteRemovalsAndServiceAccountControls(t *testing.T) {
 	if _, perms, _ := database.ServiceAccountByToken(ctx, next); len(perms) != 0 { t.Fatalf("deleted role still grants %v", perms) }
 	if err = database.DeleteRole(ctx, admin.ID, roles[0].ID, ""); err == nil { t.Fatal("deleted a role twice") }
 }
+
+func TestSQLiteEmailOutboxRetriesAndLeases(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "mail.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if _, err = database.EnqueueEmail(ctx, "not an address", "s", "b"); err == nil { t.Fatal("queued an invalid recipient") }
+	if _, err = database.EnqueueEmail(ctx, "a@example.com", "bad\r\nsubject", "b"); err == nil { t.Fatal("queued a multi-line subject") }
+	id, err := database.EnqueueEmail(ctx, "a@example.com", "Hello", "Body")
+	if err != nil { t.Fatal(err) }
+	first, err := database.ClaimDueEmail(ctx, "w1", time.Minute)
+	if err != nil || first.ID != id { t.Fatalf("claim: %#v %v", first, err) }
+	if _, err = database.ClaimDueEmail(ctx, "w2", time.Minute); err == nil { t.Fatal("a leased message was claimed twice") }
+	if err = database.FinishEmail(ctx, "w2", id, nil); err == nil { t.Fatal("a non-owner finished the message") }
+	if err = database.FinishEmail(ctx, "w1", id, context.DeadlineExceeded); err != nil { t.Fatal(err) }
+	if _, err = database.ClaimDueEmail(ctx, "w1", time.Minute); err == nil { t.Fatal("failed message retried without backoff") }
+	pending, failed, _ := database.EmailQueueStats(ctx)
+	if pending != 1 || failed != 0 { t.Fatalf("stats pending=%d failed=%d", pending, failed) }
+	// make it due again and let it succeed
+	if _, err = database.db.ExecContext(ctx, `UPDATE email_outbox SET next_attempt_at=?`, time.Now().Add(-time.Second).UTC()); err != nil { t.Fatal(err) }
+	again, err := database.ClaimDueEmail(ctx, "w1", time.Minute)
+	if err != nil || again.Attempts != 1 { t.Fatalf("reclaim: %#v %v", again, err) }
+	if err = database.FinishEmail(ctx, "w1", id, nil); err != nil { t.Fatal(err) }
+	if _, err = database.ClaimDueEmail(ctx, "w1", time.Minute); err == nil { t.Fatal("sent message was claimed") }
+	// permanent failure after the attempt limit
+	id2, _ := database.EnqueueEmail(ctx, "b@example.com", "Again", "Body")
+	for i := 0; i < maxEmailAttempts; i++ {
+		if _, err = database.db.ExecContext(ctx, `UPDATE email_outbox SET next_attempt_at=? WHERE id=?`, time.Now().Add(-time.Second).UTC(), id2); err != nil { t.Fatal(err) }
+		m, err := database.ClaimDueEmail(ctx, "w1", time.Minute)
+		if err != nil { t.Fatalf("attempt %d: %v", i, err) }
+		if err = database.FinishEmail(ctx, "w1", m.ID, context.Canceled); err != nil { t.Fatal(err) }
+	}
+	if _, failed, _ = database.EmailQueueStats(ctx); failed != 1 { t.Fatalf("failed count %d", failed) }
+}

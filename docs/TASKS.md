@@ -31,7 +31,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 ## Milestone 2 — finish
 
 - [ ] LDAP incremental change tracking (e.g. USN / modifyTimestamp / syncrepl)
-- [ ] Email delivery (SMTP, templates)
+- [x] Email delivery: SMTP (STARTTLS/TLS), durable outbox with retry, worker delivery, `admin test-email`. Templates and per-event emails still open
 - [ ] Scheduled tasks framework (user-facing)
 - [ ] Event notifications (webhooks / email rules)
 
