@@ -196,6 +196,9 @@ func TestOIDCAuthorizationCodeFlowEndToEnd(t *testing.T) {
 	refresh := tokens["refresh_token"].(string)
 	resp, body = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, true)
 	if resp.StatusCode != http.StatusOK { t.Fatalf("refresh status %d: %s", resp.StatusCode, body) }
+	var refreshed map[string]any
+	_ = json.Unmarshal([]byte(body), &refreshed)
+	if rc := f.verifyIDToken(refreshed["id_token"].(string), f.jwksKey()); rc["auth_time"] != claims["auth_time"] { t.Errorf("a refreshed ID token must keep the original auth_time: %v vs %v", rc["auth_time"], claims["auth_time"]) }
 	resp, _ = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, true)
 	if resp.StatusCode != http.StatusBadRequest { t.Errorf("rotated refresh token reusable: %d", resp.StatusCode) }
 }
@@ -270,6 +273,8 @@ func TestOIDCErrorsAfterRedirectValidationReturnToClient(t *testing.T) {
 		"implicit response": {func(v url.Values) { v.Set("response_type", "token") }, "unsupported_response_type"},
 		"no openid scope":   {func(v url.Values) { v.Set("scope", "profile") }, "invalid_scope"},
 		"unknown scope":     {func(v url.Values) { v.Set("scope", "openid admin") }, "invalid_scope"},
+		"request object":    {func(v url.Values) { v.Set("request", "eyJhbGciOiJub25lIn0.e30.") }, "request_not_supported"},
+		"request_uri":       {func(v url.Values) { v.Set("request_uri", "https://client.example/req") }, "request_uri_not_supported"},
 		"bad prompt":        {func(v url.Values) { v.Set("prompt", "bogus") }, "invalid_request"},
 		"bad max_age":       {func(v url.Values) { v.Set("max_age", "-1") }, "invalid_request"},
 		"none with login":   {func(v url.Values) { v.Set("prompt", "none login") }, "invalid_request"},

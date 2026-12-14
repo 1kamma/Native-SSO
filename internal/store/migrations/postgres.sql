@@ -446,3 +446,7 @@ CREATE TABLE IF NOT EXISTS saml_login_states (
     request_id text NOT NULL, link_user_id text NOT NULL DEFAULT '', next text NOT NULL DEFAULT '', expires_at timestamptz NOT NULL
 );
 INSERT INTO nativesso_schema(version) VALUES (34) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_refresh_auth_time (token_hash bytea PRIMARY KEY REFERENCES oidc_refresh_tokens(token_hash) ON DELETE CASCADE, auth_time timestamptz NOT NULL);
+INSERT INTO nativesso_schema(version) VALUES (35) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_access_policy (id integer PRIMARY KEY CHECK (id = 1), bind_group_id text NOT NULL DEFAULT '', anon_attributes text NOT NULL DEFAULT '');
+INSERT INTO nativesso_schema(version) VALUES (36) ON CONFLICT (version) DO NOTHING;

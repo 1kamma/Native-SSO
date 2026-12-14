@@ -20,6 +20,7 @@ import (
 type fakeBackend struct{}
 func (fakeBackend) Authenticate(_ context.Context, username, password string) (domain.User, error) { if username == "alice" && password == "secret" { return domain.User{ID: "u1", Username: username, Active: true}, nil }; return domain.User{}, context.Canceled }
 func (fakeBackend) DirectorySnapshot(context.Context) (domain.DirectorySnapshot, error) { return domain.DirectorySnapshot{}, nil }
+func (fakeBackend) LDAPBindAllowed(context.Context, string, string) (bool, error) { return true, nil }
 func (fakeBackend) Audit(context.Context, string, string, string, map[string]any) error { return nil }
 
 func TestSimpleBind(t *testing.T) {

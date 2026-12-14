@@ -78,3 +78,29 @@ func TestRADIUSPolicyAttributesChallengesAndSessions(t *testing.T) {
 	all2, _ := database.ListRADIUSSessions(ctx, false, 10)
 	if len(all2) != 1 || all2[0].Status != "stopped" || all2[0].StoppedAt == nil || all2[0].FramedIP != "10.0.0.5" || all2[0].TerminateCause != "user-request" { t.Errorf("history: %#v", all2) }
 }
+
+func TestLDAPAccessPolicyStorageAndBindGroup(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "ldappolicy.db")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	database.CreateGroup(ctx, admin.ID, "LDAP users", "", "")
+	groups, _ := database.ListGroups(ctx)
+	gid := groups[0].ID
+	database.CreateUser(ctx, admin.ID, "gus", "g@example.com", "Gus", "gus original password", "")
+	gus, _ := database.UserByUsername(ctx, "gus")
+
+	defaults := domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=x,dc=y", SearchLimit: 100}
+	saved := defaults
+	saved.BindGroupID, saved.AnonAttributes = "missing", "UID, cn"
+	if err := database.UpdateLDAPSettings(ctx, admin.ID, saved, ""); err == nil { t.Fatal("accepted a bind group that does not exist") }
+	saved.BindGroupID = gid
+	if err := database.UpdateLDAPSettings(ctx, admin.ID, saved, ""); err != nil { t.Fatal(err) }
+	loaded, err := database.LDAPSettings(ctx, defaults)
+	if err != nil || loaded.BindGroupID != gid || loaded.AnonAttributes != "uid,cn" { t.Fatalf("policy round trip: %#v %v", loaded, err) }
+
+	if ok, _ := database.LDAPBindAllowed(ctx, gus.ID, ""); !ok { t.Error("no group set must allow everyone") }
+	if ok, _ := database.LDAPBindAllowed(ctx, gus.ID, gid); ok { t.Error("a non-member was allowed") }
+	database.AddGroupMember(ctx, admin.ID, gid, gus.ID, "")
+	if ok, _ := database.LDAPBindAllowed(ctx, gus.ID, gid); !ok { t.Error("a member was refused") }
+	if ok, _ := database.LDAPBindAllowed(ctx, gus.ID, "deleted-group"); ok { t.Error("a missing group must deny everyone") }
+}

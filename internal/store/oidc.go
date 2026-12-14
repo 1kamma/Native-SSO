@@ -137,7 +137,7 @@ func (s *Store) ConsumeAuthorizationCode(ctx context.Context, code, clientID, re
 	return grant, nil
 }
 
-func (s *Store) IssueOIDCTokens(ctx context.Context, userID, clientID, scope string) (string, string, error) {
+func (s *Store) IssueOIDCTokens(ctx context.Context, userID, clientID, scope string, authTime time.Time) (string, string, error) {
 	access, err := randomToken(32)
 	if err != nil { return "", "", err }
 	refresh := ""
@@ -153,6 +153,9 @@ func (s *Store) IssueOIDCTokens(ctx context.Context, userID, clientID, scope str
 	if refresh != "" {
 		r := sha256.Sum256([]byte(refresh))
 		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_refresh_tokens(token_hash,user_id,client_id,scope,expires_at) VALUES($1,$2,$3,$4,$5)`), r[:], userID, clientID, scope, time.Now().UTC().Add(30*24*time.Hour)); err != nil { return "", "", err }
+		if !authTime.IsZero() {
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_refresh_auth_time(token_hash,auth_time) VALUES($1,$2)`), r[:], authTime.UTC()); err != nil { return "", "", err }
+		}
 	}
 	if err = tx.Commit(); err != nil { return "", "", err }
 	return access, refresh, nil
@@ -172,12 +175,17 @@ func (s *Store) RotateRefreshToken(ctx context.Context, token, clientID string) 
 	err = tx.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,t.client_id,t.scope,t.expires_at FROM oidc_refresh_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1`), digest[:]).
 		Scan(&grant.User.ID, &grant.User.Username, &grant.User.Email, &grant.User.DisplayName, &grant.User.IsAdmin, &grant.User.Active, &grant.User.CreatedAt, &grant.ClientID, &grant.Scope, &grant.ExpiresAt)
 	if err != nil || grant.ClientID != clientID || !grant.ExpiresAt.After(time.Now().UTC()) || !grant.User.Active { return domain.RefreshGrant{}, "", "", fmt.Errorf("invalid refresh token") }
+	var at time.Time
+	if qerr := tx.QueryRowContext(ctx, s.query(`SELECT auth_time FROM oidc_refresh_auth_time WHERE token_hash=$1`), digest[:]).Scan(&at); qerr == nil { grant.AuthTime = at } else if qerr != sql.ErrNoRows { return domain.RefreshGrant{}, "", "", qerr }
 	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM oidc_refresh_tokens WHERE token_hash=$1`), digest[:])
 	if err != nil { return domain.RefreshGrant{}, "", "", err }
 	changed, err := result.RowsAffected()
 	if err != nil || changed != 1 { return domain.RefreshGrant{}, "", "", fmt.Errorf("refresh token was already consumed") }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_access_tokens(token_hash,user_id,client_id,scope,expires_at) VALUES($1,$2,$3,$4,$5)`), a[:], grant.User.ID, clientID, grant.Scope, time.Now().UTC().Add(time.Hour)); err != nil { return domain.RefreshGrant{}, "", "", err }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_refresh_tokens(token_hash,user_id,client_id,scope,expires_at) VALUES($1,$2,$3,$4,$5)`), r[:], grant.User.ID, clientID, grant.Scope, time.Now().UTC().Add(30*24*time.Hour)); err != nil { return domain.RefreshGrant{}, "", "", err }
+	if !grant.AuthTime.IsZero() {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_refresh_auth_time(token_hash,auth_time) VALUES($1,$2)`), r[:], grant.AuthTime.UTC()); err != nil { return domain.RefreshGrant{}, "", "", err }
+	}
 	if err = tx.Commit(); err != nil { return domain.RefreshGrant{}, "", "", err }
 	return grant, newAccess, newRefresh, nil
 }

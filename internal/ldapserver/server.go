@@ -21,6 +21,7 @@ type Backend interface {
 	Authenticate(context.Context, string, string) (domain.User, error)
 	DirectorySnapshot(context.Context) (domain.DirectorySnapshot, error)
 	Audit(context.Context, string, string, string, map[string]any) error
+	LDAPBindAllowed(ctx context.Context, userID, groupID string) (bool, error)
 }
 
 type Config struct {
@@ -33,6 +34,10 @@ type Config struct {
 	SearchResultLimit int
 	// Compat "ad" adds Active Directory style attributes (sAMAccountName, userPrincipalName, memberOf).
 	Compat string
+	// BindGroupID restricts binding to members of that group; AnonAttributes
+	// (lower-case) limits what unauthenticated searches can see.
+	BindGroupID    string
+	AnonAttributes []string
 }
 
 type Server struct { config Config; backend Backend; listener net.Listener; tlsConfig *tls.Config }
@@ -95,7 +100,7 @@ func (s *Server) handleConnection(connection net.Conn) {
 			if boundDN == "" && !s.config.AllowAnonymous && base != "" { if writeMessage(connection, messageID, resultResponse(0x65, 50, "bind required")) != nil { return }; continue }
 			var controls []element
 			if len(parts) > 2 && parts[2].tag == 0xa0 { controls, _ = children(parts[2].value) }
-			if err = s.search(context.Background(), connection, messageID, operation, controls); err != nil { if writeMessage(connection, messageID, resultResponse(0x65, 80, "search failed")) != nil { return } }
+			if err = s.search(context.Background(), connection, messageID, operation, controls, boundDN == "" || boundDN == "anonymous"); err != nil { if writeMessage(connection, messageID, resultResponse(0x65, 80, "search failed")) != nil { return } }
 		case 0x77:
 			oid, requestErr := extendedRequestOID(operation)
 			if requestErr != nil { if writeMessage(connection, messageID, resultResponse(0x78, 2, "malformed extended request")) != nil { return }; continue }
@@ -132,6 +137,7 @@ func (s *Server) bind(ctx context.Context, operation element, remote string, sec
 	if !ok { return "", "", 49 }
 	user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil { _ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username}); return "", "", 49 }
+	if !s.bindPermitted(ctx, user.ID, remote) { return "", "", 49 }
 	_ = s.backend.Audit(ctx, user.ID, "ldap.bind_succeeded", remote, map[string]any{})
 	return user.ID, dn, 0
 }
@@ -153,8 +159,19 @@ func (s *Server) saslBind(ctx context.Context, credentials element, remote strin
 	if authzid != "" && !strings.EqualFold(strings.TrimPrefix(authzid, "u:"), username) { return "", "", 49 } // no impersonation
 	user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil { _ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username, "mechanism": "PLAIN"}); return "", "", 49 }
+	if !s.bindPermitted(ctx, user.ID, remote) { return "", "", 49 }
 	_ = s.backend.Audit(ctx, user.ID, "ldap.bind_succeeded", remote, map[string]any{"mechanism": "PLAIN"})
 	return user.ID, "uid=" + escapeDN(user.Username) + ",ou=users," + s.config.BaseDN, 0
+}
+
+// bindPermitted applies the group policy after the password was verified. A
+// refusal looks like bad credentials so group membership is not revealed.
+func (s *Server) bindPermitted(ctx context.Context, userID, remote string) bool {
+	if s.config.BindGroupID == "" { return true }
+	ok, err := s.backend.LDAPBindAllowed(ctx, userID, s.config.BindGroupID)
+	if err == nil && ok { return true }
+	_ = s.backend.Audit(ctx, userID, "ldap.bind_denied_by_policy", remote, map[string]any{})
+	return false
 }
 
 func (s *Server) usernameFromDN(dn string) (string, bool) {
@@ -167,7 +184,7 @@ func (s *Server) usernameFromDN(dn string) (string, bool) {
 	return username, username != ""
 }
 
-func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element, controls []element) error {
+func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element, controls []element, anonymous bool) error {
 	parts, err := children(operation.value)
 	if err != nil || len(parts) < 8 { return fmt.Errorf("malformed search") }
 	baseDN := strings.ToLower(strings.TrimSpace(string(parts[0].value)))
@@ -186,6 +203,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	snapshot, err := s.backend.DirectorySnapshot(ctx)
 	if err != nil { return err }
 	entries := s.entries(snapshot)
+	if anonymous && len(s.config.AnonAttributes) > 0 { entries = restrictAttributes(entries, s.config.AnonAttributes) }
 	selected := directoryEntry{}
 	for dn, attributes := range entries { if inScope(strings.ToLower(dn), baseDN, scope) { selected[dn] = attributes } }
 	paged, pageSize, offset, pagedErr := parsePagedControl(controls)
@@ -458,4 +476,19 @@ func effectiveMemberOf(snapshot domain.DirectorySnapshot, base string) map[strin
 	}
 	for u := range result { sort.Strings(result[u]) }
 	return result
+}
+
+// restrictAttributes keeps only the allowed attributes of every entry. It runs
+// before filtering, so an anonymous client cannot probe hidden attributes with a
+// search filter either.
+func restrictAttributes(entries directoryEntry, allowed []string) directoryEntry {
+	keep := map[string]bool{}
+	for _, a := range allowed { keep[strings.ToLower(a)] = true }
+	out := directoryEntry{}
+	for dn, values := range entries {
+		limited := attributes{}
+		for name, v := range values { if keep[strings.ToLower(name)] { limited[name] = v } }
+		out[dn] = limited
+	}
+	return out
 }

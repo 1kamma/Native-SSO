@@ -46,7 +46,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [x] LDAP server: paged results, SASL PLAIN, substring filters, AD-style attributes and nested memberOf (still open: richer access policies)
 - [x] RADIUS server: Access-Challenge MFA, per-client group policy, group-mapped reply attributes. CHAP/MS-CHAPv2/EAP not possible with Argon2id-only storage
 - [x] RADIUS admin: reply attributes and session inspection
-- [ ] External RADIUS source: proxy routing, Access-Challenge, EAP
+- [ ] External RADIUS source: proxy routing, Access-Challenge, EAP (not started)
 
 ## Milestone 4 — parity and operations (not started)
 
@@ -96,11 +96,24 @@ notices; blueprints; signed air-gapped updates; private PKI core.
 Not done (deliberately or for lack of a sound design):
 
 - Milestone 3: external RADIUS source proxy routing/Access-Challenge/EAP;
-  RADIUS CHAP/MS-CHAPv2/EAP (impossible with Argon2id-only storage); LDAP richer
-  access policies.
+  RADIUS CHAP/MS-CHAPv2/EAP (impossible with Argon2id-only storage); 
 - Milestone 4: visual flows/stages; Terraform provider; device posture; enterprise
   connectors; PostgreSQL failover tooling. (SAML certificate rotation is now done.)
 - Milestone 6: PKCS#11 and external-signer key backends; ACME/SCEP/EST enrollment;
-  expiry monitoring.
+
 - Not yet run: the official OpenID conformance suite (so OIDC is still "experimental"),
   and any test against a real PostgreSQL (all migrations after v13 are SQLite-tested only).
+
+### Update (latest round)
+
+Also done: PostgreSQL verified (the whole store, HTTP and blueprint suites and an
+upgrade-from-every-version test run against PostgreSQL 16 when
+`NATIVESSO_TEST_POSTGRES_URL` is set; CI already provides it); SAML source; SAML signing
+certificate rotation; external-signer CA keys; PKI expiry monitoring; LDAP bind-group and
+anonymous-attribute policy; OIDC `request`/`request_uri` errors and `auth_time` on refresh;
+`docs/HA.md`; `docs/CONFORMANCE.md`.
+
+Still not done: the official OpenID conformance run; external RADIUS source (proxy routing,
+Access-Challenge, EAP); visual flows/stages; Terraform provider; device posture;
+enterprise connectors; native PKCS#11 (cgo); ACME/SCEP/EST; PostgreSQL failover tooling
+(documented, not provided); `pg_dump`/`pg_restore` backup paths (untested).

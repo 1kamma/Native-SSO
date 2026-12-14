@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,7 +16,8 @@ func (h *handler) ldapSettings(w http.ResponseWriter, r *http.Request) {
 	if !allowed { h.rejectAdmin(w, r, session); return }
 	settings, err := h.backend.LDAPSettings(r.Context(), h.config.DefaultLDAPSettings())
 	if err != nil { h.internalError(w, err); return }
-	h.render(w, "ldap.html", page{Title: "LDAP server", User: &session.User, CSRF: session.CSRFToken, LDAPSettings: &settings, Saved: r.URL.Query().Get("saved") == "1"})
+	groups, _ := h.backend.ListGroups(r.Context())
+	h.render(w, "ldap.html", page{Title: "LDAP server", User: &session.User, CSRF: session.CSRFToken, LDAPSettings: &settings, Saved: r.URL.Query().Get("saved") == "1", Groups: groups})
 }
 
 func (h *handler) updateLDAPSettings(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +35,8 @@ func (h *handler) updateLDAPSettings(w http.ResponseWriter, r *http.Request) {
 		TLSMode: tlsMode,
 		SearchLimit: limit,
 		Compat: r.FormValue("compat"),
+		BindGroupID: r.FormValue("bind_group_id"),
+		AnonAttributes: r.FormValue("anon_attributes"),
 	}
 	if parseErr != nil { h.renderLDAPError(w, session, settings, "search limit must be a number"); return }
 	if err = config.ValidateLDAPSettings(settings); err != nil { h.renderLDAPError(w, session, settings, err.Error()); return }
@@ -41,5 +45,6 @@ func (h *handler) updateLDAPSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) renderLDAPError(w http.ResponseWriter, session domain.Session, settings domain.LDAPSettings, problem string) {
-	h.render(w, "ldap.html", page{Title: "LDAP server", User: &session.User, CSRF: session.CSRFToken, LDAPSettings: &settings, Error: problem})
+	groups, _ := h.backend.ListGroups(context.Background())
+	h.render(w, "ldap.html", page{Title: "LDAP server", User: &session.User, CSRF: session.CSRFToken, LDAPSettings: &settings, Error: problem, Groups: groups})
 }

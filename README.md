@@ -664,3 +664,19 @@ the identity provider returns the user with a cross-site POST); over plain HTTP,
 is for development only, `Lax` is used and the browser binding is weaker. Not
 supported: IdP-initiated login, signed AuthnRequests, encrypted assertions, SAML
 logout from the source.
+
+## LDAP access policy
+
+At `/admin/ldap` you can restrict **who may bind** to members of a group (nested groups
+count; refusals look like bad credentials and are audited as
+`ldap.bind_denied_by_policy`) and limit **which attributes anonymous searches can see**.
+The attribute limit is applied before filtering, so an anonymous client cannot learn a
+hidden value by probing with filters such as `(mail=a*)`. Restart the LDAP service after
+changing settings.
+
+## OpenID Connect notes
+
+Authorization requests carrying `request` or `request_uri` are answered with
+`request_not_supported` / `request_uri_not_supported`, as the specification requires.
+Refreshed ID tokens keep the original `auth_time`. See `docs/CONFORMANCE.md` for what
+has and has not been verified, and `docs/HA.md` for running several nodes.

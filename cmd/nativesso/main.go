@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"os/signal"
 	"syscall"
 	"time"
@@ -183,7 +184,7 @@ func runLDAP() error {
 	settings, err := database.LDAPSettings(ctx, cfg.DefaultLDAPSettings())
 	if err != nil { return fmt.Errorf("load LDAP settings: %w", err) }
 	if err = config.ValidateLDAPSettings(settings); err != nil { return fmt.Errorf("invalid LDAP settings: %w", err) }
-	server := ldapserver.New(ldapserver.Config{ListenAddress: settings.ListenAddress, BaseDN: settings.BaseDN, AllowAnonymous: settings.AllowAnonymous, TLSCertFile: settings.TLSCertFile, TLSKeyFile: settings.TLSKeyFile, TLSMode: settings.TLSMode, Compat: settings.Compat, SearchResultLimit: settings.SearchLimit}, database)
+	server := ldapserver.New(ldapserver.Config{ListenAddress: settings.ListenAddress, BaseDN: settings.BaseDN, AllowAnonymous: settings.AllowAnonymous, TLSCertFile: settings.TLSCertFile, TLSKeyFile: settings.TLSKeyFile, TLSMode: settings.TLSMode, Compat: settings.Compat, BindGroupID: settings.BindGroupID, AnonAttributes: splitCSV(settings.AnonAttributes), SearchResultLimit: settings.SearchLimit}, database)
 	done := make(chan error, 1)
 	go func() { slog.Info("LDAP server listening", "address", settings.ListenAddress, "base_dn", settings.BaseDN, "tls_mode", settings.TLSMode); done <- server.ListenAndServe() }()
 	select {
@@ -217,4 +218,10 @@ func runRADIUS() error {
 	case <-ctx.Done(): return server.Shutdown()
 	case err = <-done: return err
 	}
+}
+
+func splitCSV(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") { if p = strings.TrimSpace(p); p != "" { out = append(out, p) } }
+	return out
 }

@@ -25,6 +25,10 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 		"userinfo_endpoint": issuer + "/oauth2/userinfo",
 		"jwks_uri": issuer + "/oauth2/jwks",
 		"authorization_response_iss_parameter_supported": true,
+		"request_parameter_supported": false,
+		"request_uri_parameter_supported": false,
+		"claims_parameter_supported": false,
+		"response_modes_supported": []string{"query"},
 		"response_types_supported": []string{"code"},
 		"grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"subject_types_supported": []string{"public"},
@@ -130,6 +134,9 @@ func (h *handler) validAuthorizationRequest(r *http.Request) (domain.OIDCClient,
 	fail := func(code, description string) (domain.OIDCClient, map[string]string, *authError) {
 		return domain.OIDCClient{}, nil, &authError{code: code, description: description, redirectURI: params["redirect_uri"], state: params["state"]}
 	}
+	// Request objects are not supported; OpenID Connect Core 6.1/6.2 requires saying so with these errors.
+	if r.FormValue("request") != "" { return fail("request_not_supported", "the request parameter is not supported") }
+	if r.FormValue("request_uri") != "" { return fail("request_uri_not_supported", "the request_uri parameter is not supported") }
 	if r.FormValue("response_type") != "code" { return fail("unsupported_response_type", "response_type must be code") }
 	if params["state"] == "" { return fail("invalid_request", "state is required") }
 	if params["code_challenge_method"] != "S256" || len(params["code_challenge"]) != 43 { return fail("invalid_request", "S256 PKCE is required") }
@@ -166,13 +173,13 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 	case "authorization_code":
 		grant, err := h.backend.ConsumeAuthorizationCode(r.Context(), r.FormValue("code"), client.ID, r.FormValue("redirect_uri"), r.FormValue("code_verifier"))
 		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "authorization code or verifier is invalid"); return }
-		access, refresh, err := h.backend.IssueOIDCTokens(r.Context(), grant.User.ID, client.ID, grant.Scope)
+		access, refresh, err := h.backend.IssueOIDCTokens(r.Context(), grant.User.ID, client.ID, grant.Scope, grant.AuthTime)
 		if err != nil { h.internalError(w, err); return }
 		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, grant.Nonce, access, refresh, grant.AuthTime)
 	case "refresh_token":
 		grant, access, refresh, err := h.backend.RotateRefreshToken(r.Context(), r.FormValue("refresh_token"), client.ID)
 		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid"); return }
-		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, "", access, refresh, time.Time{})
+		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, "", access, refresh, grant.AuthTime)
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant type is not supported")
 	}

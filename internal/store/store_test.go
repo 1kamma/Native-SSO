@@ -244,12 +244,13 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	if err != nil || grant.User.ID != admin.ID { t.Fatalf("consume code: %#v %v", grant, err) }
 	if grant.AuthTime.Unix() != 1_700_000_000 { t.Fatalf("auth_time not preserved: %v", grant.AuthTime) }
 	if _, err = database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier); err == nil { t.Fatal("authorization code was reusable") }
-	access, refresh, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope)
+	access, refresh, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope, time.Unix(1_700_000_000, 0))
 	if err != nil { t.Fatal(err) }
 	user, scope, err := database.UserByAccessToken(ctx, access)
 	if err != nil || user.ID != admin.ID || scope != "openid profile offline_access" { t.Fatalf("access token: %#v %q %v", user, scope, err) }
 	rotated, nextAccess, nextRefresh, err := database.RotateRefreshToken(ctx, refresh, client.ID)
 	if err != nil || rotated.User.ID != admin.ID || nextAccess == "" || nextRefresh == "" { t.Fatalf("rotate: %#v %v", rotated, err) }
+	if rotated.AuthTime.Unix() != 1_700_000_000 { t.Errorf("auth_time lost on refresh: %v", rotated.AuthTime) }
 	if _, _, _, err = database.RotateRefreshToken(ctx, refresh, client.ID); err == nil { t.Fatal("refresh token was reusable") }
 	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "sub", "username", "", ""); err == nil { t.Fatal("reserved claim accepted") }
 	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "department", "static", "physics", ""); err != nil { t.Fatal(err) }

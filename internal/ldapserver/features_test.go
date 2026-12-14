@@ -12,7 +12,12 @@ import (
 	"nativesso/internal/domain"
 )
 
-type directoryBackend struct{ snapshot domain.DirectorySnapshot }
+type directoryBackend struct {
+	snapshot domain.DirectorySnapshot
+	allowed  map[string]bool // userID -> may bind under the policy
+}
+
+func (b directoryBackend) LDAPBindAllowed(_ context.Context, userID, groupID string) (bool, error) { return b.allowed[userID], nil }
 
 func (directoryBackend) Authenticate(_ context.Context, username, password string) (domain.User, error) {
 	if username == "alice" && password == "secret" { return domain.User{ID: "u1", Username: "alice", Active: true}, nil }
@@ -195,4 +200,42 @@ func TestSubstringFilterADCompatAndNestedMemberOf(t *testing.T) {
 	if err := writeMessageRaw(conn2, searchRequest("ou=users,dc=example,dc=com", 1, equality("uid", "alice"), 0, "")); err != nil { t.Fatal(err) }
 	_, e2, _, _ := readSearch(t, r2)
 	for _, a := range e2 { if _, ok := a["sAMAccountName"]; ok { t.Error("standard mode exposes sAMAccountName") }; if _, ok := a["memberOf"]; ok { t.Error("standard mode exposes memberOf") } }
+}
+
+func TestBindGroupPolicyAndAnonymousAttributeLimits(t *testing.T) {
+	snapshot := domain.DirectorySnapshot{Users: []domain.User{{ID: "u1", Username: "alice", DisplayName: "Alice", Email: "alice@example.com", Active: true}}}
+	// alice authenticates fine but is not in the bind group
+	conn, r := dial(t, Config{BaseDN: "dc=example,dc=com", BindGroupID: "g-ldap"}, directoryBackend{snapshot: snapshot, allowed: map[string]bool{}})
+	bind := func(c net.Conn) []byte {
+		body := append(append(encodeElement(0x02, encodeInteger(3)), encodeElement(0x04, []byte("uid=alice,ou=users,dc=example,dc=com"))...), encodeElement(0x80, []byte("secret"))...)
+		return encodeElement(0x60, body)
+	}
+	if err := writeMessage(conn, 1, bind(conn)); err != nil { t.Fatal(err) }
+	if got := bindResult(t, r); got != 49 { t.Errorf("a non-member bound: %d", got) }
+	if err := writeMessage(conn, 2, saslBindRequest("PLAIN", "\x00alice\x00secret")); err != nil { t.Fatal(err) }
+	if got := bindResult(t, r); got != 49 { t.Errorf("a non-member bound with SASL PLAIN: %d", got) }
+
+	conn2, r2 := dial(t, Config{BaseDN: "dc=example,dc=com", BindGroupID: "g-ldap"}, directoryBackend{snapshot: snapshot, allowed: map[string]bool{"u1": true}})
+	if err := writeMessage(conn2, 1, bind(conn2)); err != nil { t.Fatal(err) }
+	if got := bindResult(t, r2); got != 0 { t.Errorf("a member could not bind: %d", got) }
+
+	// anonymous searches see only the permitted attributes, and cannot probe the hidden ones through filters
+	conn3, r3 := dial(t, Config{BaseDN: "dc=example,dc=com", AllowAnonymous: true, AnonAttributes: []string{"uid", "objectclass"}, SearchResultLimit: 100}, directoryBackend{snapshot: snapshot})
+	if err := writeMessageRaw(conn3, searchRequest("ou=users,dc=example,dc=com", 1, equality("uid", "alice"), 0, "")); err != nil { t.Fatal(err) }
+	_, entries, _, _ := readSearch(t, r3)
+	for _, attrs := range entries {
+		if _, leaked := attrs["mail"]; leaked { t.Error("mail visible to an anonymous client") }
+		if _, leaked := attrs["cn"]; leaked { t.Error("cn visible to an anonymous client") }
+		if attrs["uid"][0] != "alice" { t.Errorf("uid missing: %v", attrs) }
+	}
+	if err := writeMessageRaw(conn3, searchRequest("ou=users,dc=example,dc=com", 1, equality("mail", "alice@example.com"), 0, "")); err != nil { t.Fatal(err) }
+	if dns, _, _, _ := readSearch(t, r3); len(dns) != 0 { t.Errorf("an anonymous filter on a hidden attribute matched: %v", dns) }
+
+	// a bound user sees everything
+	conn4, r4 := dial(t, Config{BaseDN: "dc=example,dc=com", AnonAttributes: []string{"uid"}, SearchResultLimit: 100}, directoryBackend{snapshot: snapshot, allowed: map[string]bool{"u1": true}})
+	if err := writeMessage(conn4, 1, bind(conn4)); err != nil { t.Fatal(err) }
+	bindResult(t, r4)
+	if err := writeMessageRaw(conn4, searchRequest("ou=users,dc=example,dc=com", 1, equality("uid", "alice"), 0, "")); err != nil { t.Fatal(err) }
+	_, e4, _, _ := readSearch(t, r4)
+	for _, attrs := range e4 { if _, ok := attrs["mail"]; !ok { t.Error("a bound user lost attributes to the anonymous limit") } }
 }

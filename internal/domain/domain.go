@@ -80,6 +80,8 @@ type LDAPSettings struct {
 	TLSMode        string
 	SearchLimit    int
 	Compat         string
+	BindGroupID    string // only members may bind; empty = every active user
+	AnonAttributes string // comma-separated attributes anonymous searches may see; empty = all
 }
 
 type RADIUSSettings struct {
@@ -238,6 +240,7 @@ type RefreshGrant struct {
 	ClientID  string
 	Scope     string
 	ExpiresAt time.Time
+	AuthTime  time.Time
 }
 
 // Scope describes which resources of one kind a user may act on.
