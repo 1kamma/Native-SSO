@@ -13,6 +13,7 @@ import (
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
 	"nativesso/internal/saml"
+	"nativesso/internal/socialoidc"
 )
 
 type fakeBackend struct{}
@@ -59,6 +60,18 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) ListSocialSources(context.Context, bool) ([]domain.SocialSource, error) { return nil, nil }
+func (fakeBackend) SocialSource(context.Context, string) (domain.SocialSource, error) { return domain.SocialSource{}, context.Canceled }
+func (fakeBackend) CreateSocialSource(context.Context, string, domain.SocialSource, string) error { return nil }
+func (fakeBackend) SetSocialSourceActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) DeleteSocialSource(context.Context, string, string, string) error { return nil }
+func (fakeBackend) TestSocialSource(context.Context, string) error { return nil }
+func (fakeBackend) CreateSocialLoginState(context.Context, string, string, string) (string, string, string, error) { return "", "", "", context.Canceled }
+func (fakeBackend) ConsumeSocialLoginState(context.Context, string) (domain.SocialLoginState, error) { return domain.SocialLoginState{}, context.Canceled }
+func (fakeBackend) SocialSignIn(context.Context, domain.SocialSource, socialoidc.Claims, string) (domain.User, error) { return domain.User{}, context.Canceled }
+func (fakeBackend) LinkSocialIdentity(context.Context, string, domain.SocialSource, socialoidc.Claims, string) error { return nil }
+func (fakeBackend) ListSocialIdentities(context.Context, string) ([]domain.SocialIdentity, error) { return nil, nil }
+func (fakeBackend) UnlinkSocialIdentity(context.Context, string, string, string) error { return nil }
 func (fakeBackend) CreateSCIMSource(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) ListSCIMSources(context.Context) ([]domain.SCIMSource, error) { return nil, nil }
 func (fakeBackend) SetSCIMSourceActive(context.Context, string, string, bool, string) error { return nil }
@@ -238,3 +251,5 @@ func TestLDAPSettingsPageAndUpdate(t *testing.T) {
 func configWithoutSAML(issuer string) config.Config { return config.Config{Issuer: issuer} }
 func newRecorder() *httptest.ResponseRecorder       { return httptest.NewRecorder() }
 func newGet(path string) *http.Request              { return httptest.NewRequest("GET", path, nil) }
+
+func mustURL(raw string) *url.URL { u, _ := url.Parse(raw); return u }

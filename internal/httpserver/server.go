@@ -16,6 +16,7 @@ import (
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
 	"nativesso/internal/saml"
+	"nativesso/internal/socialoidc"
 	"nativesso/internal/version"
 )
 
@@ -38,6 +39,18 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	ListSocialSources(context.Context, bool) ([]domain.SocialSource, error)
+	SocialSource(context.Context, string) (domain.SocialSource, error)
+	CreateSocialSource(context.Context, string, domain.SocialSource, string) error
+	SetSocialSourceActive(context.Context, string, string, bool, string) error
+	DeleteSocialSource(context.Context, string, string, string) error
+	TestSocialSource(context.Context, string) error
+	CreateSocialLoginState(context.Context, string, string, string) (string, string, string, error)
+	ConsumeSocialLoginState(context.Context, string) (domain.SocialLoginState, error)
+	SocialSignIn(context.Context, domain.SocialSource, socialoidc.Claims, string) (domain.User, error)
+	LinkSocialIdentity(context.Context, string, domain.SocialSource, socialoidc.Claims, string) error
+	ListSocialIdentities(context.Context, string) ([]domain.SocialIdentity, error)
+	UnlinkSocialIdentity(context.Context, string, string, string) error
 	CreateSCIMSource(context.Context, string, string, string, string, string) error
 	ListSCIMSources(context.Context) ([]domain.SCIMSource, error)
 	SetSCIMSourceActive(context.Context, string, string, bool, string) error
@@ -190,6 +203,9 @@ type page struct {
 	Version string
 	SAMLProviders []domain.SAMLServiceProvider
 	SCIMSources []domain.SCIMSource
+	SocialSources []domain.SocialSource
+	SocialIdentities []domain.SocialIdentity
+	Redirect string
 	SCIMBase string
 	SCIMEnabled bool
 	Tasks []domain.ScheduledTask
@@ -222,6 +238,15 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /saml/sso", h.samlSSO)
 	h.mux.HandleFunc("POST /saml/sso", h.samlSSO)
 	h.registerSCIM()
+	h.mux.HandleFunc("GET /login/social/callback", h.socialCallback)
+	h.mux.HandleFunc("GET /login/social/{id}", h.socialStart)
+	h.mux.HandleFunc("POST /account/security/social/link", h.socialLink)
+	h.mux.HandleFunc("POST /account/security/social/unlink", h.socialUnlink)
+	h.mux.HandleFunc("GET /admin/social", h.socialAdmin)
+	h.mux.HandleFunc("POST /admin/social", h.socialCreate)
+	h.mux.HandleFunc("POST /admin/social/status", h.socialStatus)
+	h.mux.HandleFunc("POST /admin/social/delete", h.socialDelete)
+	h.mux.HandleFunc("POST /admin/social/test", h.socialTest)
 	h.mux.HandleFunc("GET /admin/scim", h.scimAdmin)
 	h.mux.HandleFunc("POST /admin/scim/sources", h.scimSourceCreate)
 	h.mux.HandleFunc("POST /admin/scim/sources/status", h.scimSourceStatus)
@@ -381,16 +406,26 @@ func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
 	token, err := randomToken()
 	if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_login_csrf", token, 20*time.Minute, true)
-	notice := ""
+	notice, problem := "", ""
 	if r.URL.Query().Get("reset") == "1" { notice = "Your password was changed. Sign in with the new password." }
-	h.render(w, "login.html", page{Title: "Sign in", CSRF: token, Next: safeNext(r.URL.Query().Get("next")), Notice: notice})
+	problem = socialErrorMessages[r.URL.Query().Get("error")]
+	h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: token, Next: safeNext(r.URL.Query().Get("next")), Notice: notice, Error: problem}))
 }
 
 func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	if !validDoubleSubmit(r, "nativesso_login_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
 	user, err := h.backend.Authenticate(r.Context(), r.FormValue("username"), r.FormValue("password"))
 	next := safeNext(r.FormValue("next"))
-	if err != nil { h.render(w, "login.html", page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}); return }
+	if err != nil { h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."})); return }
+	h.finishLogin(w, r, user, next, func(message string) {
+		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: message}))
+	})
+}
+
+// finishLogin applies MFA and authentication policy to a user whose primary
+// credential was already accepted (a password or a social sign-in), then opens
+// the session. fail reports a message on the sign-in page.
+func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domain.User, next string, fail func(message string)) {
 	status, err := h.backend.MFAStatus(r.Context(), user.ID)
 	if err != nil { h.internalError(w, err); return }
 	if status.Enabled {
@@ -403,8 +438,9 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	decision, err := h.backend.EvaluateAuthenticationPolicy(r.Context(), user.ID, "login")
 	if err != nil { h.internalError(w, err); return }
 	if decision.RequireMFA {
-		if status.Passkeys > 0 { h.render(w, "login.html", page{Title:"Sign in",CSRF:r.FormValue("csrf"),Next:next,Error:"This account requires multifactor authentication. Use Sign in with a passkey."});return }
-		h.render(w,"login.html",page{Title:"Sign in",CSRF:r.FormValue("csrf"),Next:next,Error:"This account requires multifactor authentication, but no usable factor is enrolled. Contact an administrator."});return
+		if status.Passkeys > 0 { fail("This account requires multifactor authentication. Use Sign in with a passkey."); return }
+		fail("This account requires multifactor authentication, but no usable factor is enrolled. Contact an administrator.")
+		return
 	}
 	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr)
 	if err != nil { h.internalError(w, err); return }
@@ -506,7 +542,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"applications.read", "/admin/applications"}, {"roles.manage", "/admin/roles"},
 		{"service-accounts.read", "/admin/service-accounts"}, {"ldap.manage", "/admin/ldap"},
 		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
-		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"notifications.manage", "/admin/notifications"},
+		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"notifications.manage", "/admin/notifications"},
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
 	}

@@ -9,10 +9,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"syscall"
 	"time"
+
+	"nativesso/internal/safehttp"
 )
 
 // Sign returns the X-NativeSSO-Signature value for body.
@@ -22,20 +22,7 @@ func Sign(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// client never follows redirects and refuses to connect to link-local
-// addresses (cloud metadata endpoints) even if a hostname resolves to one.
-var client = &http.Client{
-	Timeout:       10 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	Transport: &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil { return err }
-			if ip := net.ParseIP(host); ip != nil && (ip.IsLinkLocalUnicast() || ip.IsUnspecified()) { return fmt.Errorf("refusing to connect to %s", ip) }
-			return nil
-		}}).DialContext,
-	},
-}
+var client = safehttp.New(10 * time.Second)
 
 // Send POSTs body. A 2xx status is success; anything else is an error.
 func Send(ctx context.Context, url, secret string, body []byte) error {

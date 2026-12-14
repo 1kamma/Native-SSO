@@ -331,3 +331,21 @@ type SCIMRemoteGroup struct {
 	ID, DisplayName string
 	MemberIDs       []string
 }
+
+// SocialSource is an external OpenID Connect provider users can sign in with.
+type SocialSource struct {
+	ID, Name, Issuer, ClientID, ClientSecret, Scopes, AllowedDomains string
+	AllowCreate, Active                                              bool
+}
+
+// SocialIdentity links a local user to an account at a social source.
+type SocialIdentity struct {
+	SourceID, SourceName, Subject, Email string
+	Provisioned                          bool
+	LinkedAt                             time.Time
+}
+
+// SocialLoginState is what the callback needs to finish a flow.
+type SocialLoginState struct {
+	SourceID, Nonce, CodeVerifier, LinkUserID, Next string
+}

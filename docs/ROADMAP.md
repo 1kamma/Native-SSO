@@ -62,7 +62,8 @@
 - RADIUS administration now manages the listener, CIDR clients, per-client
   secrets, PAP/accounting permissions, status and audited authentication
   events; reply attributes and detailed session inspection remain
-- Social OIDC sources and account linking
+- Social OIDC sources and account linking are implemented (generic OpenID Connect
+  providers, explicit linking, optional account creation); OAuth-only providers remain
 - External RADIUS sources now support PAP authentication, response-authenticator
   verification, connection testing, editing and optional JIT users; proxy
   routing, Access-Challenge and EAP remain

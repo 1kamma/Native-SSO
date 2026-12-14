@@ -310,3 +310,21 @@ CREATE TABLE IF NOT EXISTS external_scim_groups (
 );
 INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('scim-sync','Synchronize users and groups from active SCIM sources (retention is unused)',60,true,1) ON CONFLICT (name) DO NOTHING;
 INSERT INTO nativesso_schema(version) VALUES (21) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS social_sources (
+    id text PRIMARY KEY, name text NOT NULL UNIQUE, issuer text NOT NULL, client_id text NOT NULL,
+    client_secret text NOT NULL DEFAULT '', scopes text NOT NULL DEFAULT 'openid email profile',
+    allow_create boolean NOT NULL DEFAULT false, allowed_domains text NOT NULL DEFAULT '', active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS social_identities (
+    source_id text NOT NULL REFERENCES social_sources(id) ON DELETE CASCADE, subject text NOT NULL,
+    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, email text NOT NULL DEFAULT '',
+    provisioned boolean NOT NULL DEFAULT false, linked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, subject), UNIQUE (source_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS social_login_states (
+    state_hash bytea PRIMARY KEY, source_id text NOT NULL REFERENCES social_sources(id) ON DELETE CASCADE,
+    nonce text NOT NULL, code_verifier text NOT NULL, link_user_id text NOT NULL DEFAULT '', next text NOT NULL DEFAULT '',
+    expires_at timestamptz NOT NULL
+);
+INSERT INTO nativesso_schema(version) VALUES (22) ON CONFLICT (version) DO NOTHING;

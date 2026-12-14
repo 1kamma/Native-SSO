@@ -412,3 +412,25 @@ client never follows redirects or connects to link-local addresses. The
 Imported users cannot sign in locally. A user or group whose name clashes with an
 existing unlinked one is skipped, never taken over. Users that disappear from the
 source are disabled; deleting a source disables everything it imported.
+
+## Social sign-in (external OpenID Connect providers)
+
+At `/admin/social` (permission `social.manage`) add any OpenID Connect provider
+that publishes discovery metadata (Google, Microsoft, Keycloak, another
+NativeSSO...). Register the shown redirect URI (`<issuer>/login/social/callback`)
+at the provider, then enter its issuer URL, client ID and secret. Active sources
+appear as buttons on the sign-in page. The client uses the authorization-code flow
+with S256 PKCE, a per-flow nonce and a state bound to the browser by a cookie, and
+accepts only RS256 or ES256 ID tokens whose signature, issuer, audience, expiry and
+nonce all check out. Providers that do not speak OpenID Connect (for example plain
+GitHub OAuth) are not supported.
+
+**Linking is explicit.** A social identity is never attached to an existing local
+account by matching a username or email; that would let anyone who controls such
+an identity take the account over. Signed-in users link and unlink providers from
+Account security. If a source allows account creation, an unknown identity gets a
+new non-administrator account with no password (username collisions get a numeric
+suffix). Restricting creation to email domains requires the provider to report the
+email as verified. Local MFA and authentication policies still apply after a social
+sign-in. A created account cannot unlink its only provider, since it has no other
+way in.
