@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 
 	"nativesso/internal/domain"
 )
@@ -38,7 +39,11 @@ type Config struct {
 	Secret, AllowedNetwork string
 }
 type runtimeClient struct { Client; network *net.IPNet }
-type Server struct { config Config; backend Backend; clients []runtimeClient; connection net.PacketConn }
+type Server struct {
+	config Config; backend Backend; clients []runtimeClient
+	mu sync.Mutex
+	connection net.PacketConn
+}
 
 func New(config Config, backend Backend) (*Server, error) {
 	if len(config.Clients) == 0 && (config.Secret != "" || config.AllowedNetwork != "") { config.Clients = []Client{{Name: "legacy", Network: config.AllowedNetwork, Secret: config.Secret, AllowPAP: true, AllowAccounting: true}} }
@@ -57,7 +62,9 @@ func New(config Config, backend Backend) (*Server, error) {
 func (s *Server) ListenAndServe() error {
 	connection, err := net.ListenPacket("udp", s.config.ListenAddress)
 	if err != nil { return err }
+	s.mu.Lock()
 	s.connection = connection
+	s.mu.Unlock()
 	buffer := make([]byte, 4096)
 	for {
 		length, remote, readErr := connection.ReadFrom(buffer)
@@ -67,7 +74,12 @@ func (s *Server) ListenAndServe() error {
 	}
 }
 
-func (s *Server) Shutdown() error { if s.connection == nil { return nil }; return s.connection.Close() }
+func (s *Server) Shutdown() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.connection == nil { return nil }
+	return s.connection.Close()
+}
 
 func (s *Server) handle(packet []byte, remote net.Addr) {
 	ip := remoteIP(remote)

@@ -84,3 +84,23 @@ Status is taken from the roadmap text only; verify against code before starting 
 2. Email + notifications (M2); account recovery depends on email.
 3. SAML IdP and SCIM (most requested protocol breadth), then social OIDC sources and forward-auth.
 4. LDAP/RADIUS follow-ups, then M4–M6.
+
+## Status after the latest round
+
+Done in this round: LDAP paging/SASL PLAIN/substring/AD attributes; RADIUS MFA
+challenge, client group policy, reply attributes, sessions; SAML single logout and
+signed-request verification; backup/restore; OIDC signing-key and encryption-key
+rotation; per-host branding; readiness probe; login throttling and new-location
+notices; blueprints; signed air-gapped updates; private PKI core.
+
+Not done (deliberately or for lack of a sound design):
+
+- Milestone 3: SAML 2.0 source; external RADIUS source proxy routing/Access-Challenge/EAP;
+  RADIUS CHAP/MS-CHAPv2/EAP (impossible with Argon2id-only storage); LDAP richer
+  access policies.
+- Milestone 4: visual flows/stages; Terraform provider; device posture; enterprise
+  connectors; SAML certificate rotation; PostgreSQL failover tooling.
+- Milestone 6: PKCS#11 and external-signer key backends; ACME/SCEP/EST enrollment;
+  expiry monitoring.
+- Not yet run: the official OpenID conformance suite (so OIDC is still "experimental"),
+  and any test against a real PostgreSQL (all migrations after v13 are SQLite-tested only).
