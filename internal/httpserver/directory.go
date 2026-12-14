@@ -167,3 +167,64 @@ func (h *handler) rejectAdmin(w http.ResponseWriter, r *http.Request, session do
 	if session.User.ID == "" { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
 	http.Error(w, "forbidden", http.StatusForbidden)
 }
+
+func (h *handler) removeGroupMember(w http.ResponseWriter, r *http.Request) {
+	session, scope, err := h.scoped(r, "groups.write", "group")
+	if err != nil { h.internalError(w, err); return }
+	if !scope.Allows(r.FormValue("group_id")) || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err = h.backend.RemoveGroupMember(r.Context(), session.User.ID, r.FormValue("group_id"), r.FormValue("user_id"), r.RemoteAddr); err != nil { h.renderGroupsError(w, r, session, err); return }
+	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
+}
+
+func (h *handler) removeGroupChild(w http.ResponseWriter, r *http.Request) {
+	session, scope, err := h.scoped(r, "groups.write", "group")
+	if err != nil { h.internalError(w, err); return }
+	if !(scope.Allows(r.FormValue("parent_group_id")) && scope.Allows(r.FormValue("child_group_id"))) || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err = h.backend.RemoveGroupChild(r.Context(), session.User.ID, r.FormValue("parent_group_id"), r.FormValue("child_group_id"), r.RemoteAddr); err != nil { h.renderGroupsError(w, r, session, err); return }
+	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
+}
+
+func (h *handler) roleAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
+	session, allowed, err := h.permission(r, "roles.manage")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err = run(session); err != nil { data, _ := h.rolePage(r, session); data.Error = err.Error(); w.WriteHeader(http.StatusBadRequest); h.render(w, "roles.html", data); return }
+	http.Redirect(w, r, "/admin/roles", http.StatusSeeOther)
+}
+
+func (h *handler) deleteRole(w http.ResponseWriter, r *http.Request) {
+	h.roleAction(w, r, func(session domain.Session) error { return h.backend.DeleteRole(r.Context(), session.User.ID, r.FormValue("role_id"), r.RemoteAddr) })
+}
+
+func (h *handler) unassignRole(w http.ResponseWriter, r *http.Request) {
+	h.roleAction(w, r, func(session domain.Session) error {
+		return h.backend.UnassignRole(r.Context(), session.User.ID, r.FormValue("role_id"), r.FormValue("subject_type"), r.FormValue("subject_id"), r.RemoteAddr)
+	})
+}
+
+func (h *handler) serviceAccountAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) (string, error)) {
+	session, allowed, err := h.permission(r, "service-accounts.write")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	token, runErr := run(session)
+	if runErr == nil && token == "" { http.Redirect(w, r, "/admin/service-accounts", http.StatusSeeOther); return }
+	data, pageErr := h.serviceAccountPage(r, session)
+	if pageErr != nil { h.internalError(w, pageErr); return }
+	if runErr != nil { w.WriteHeader(http.StatusBadRequest); data.Error = runErr.Error() } else {
+		for i := range data.ServiceAccounts { if data.ServiceAccounts[i].ID == r.FormValue("service_account_id") { data.ServiceAccount = &data.ServiceAccounts[i] } }
+		data.ServiceToken = token
+	}
+	h.render(w, "service_accounts.html", data)
+}
+
+func (h *handler) setServiceAccountStatus(w http.ResponseWriter, r *http.Request) {
+	h.serviceAccountAction(w, r, func(session domain.Session) (string, error) {
+		return "", h.backend.SetServiceAccountActive(r.Context(), session.User.ID, r.FormValue("service_account_id"), r.FormValue("active") == "true", r.RemoteAddr)
+	})
+}
+
+func (h *handler) rotateServiceAccountToken(w http.ResponseWriter, r *http.Request) {
+	h.serviceAccountAction(w, r, func(session domain.Session) (string, error) {
+		return h.backend.RotateServiceAccountToken(r.Context(), session.User.ID, r.FormValue("service_account_id"), r.RemoteAddr)
+	})
+}

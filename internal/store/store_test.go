@@ -424,3 +424,49 @@ func TestSQLiteManageOIDCClients(t *testing.T) {
 	for _, r := range roles { for _, p := range r.Permissions { if strings.Contains(p, client.ID) { t.Fatalf("dangling scoped grant %q", p) } } }
 	if err = database.DeleteOIDCClient(ctx, admin.ID, client.ID, ""); err == nil { t.Fatal("deleted twice") }
 }
+
+func TestSQLiteRemovalsAndServiceAccountControls(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "removals.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "a@example.com", "Admin", "correct horse battery staple", ""); err != nil { t.Fatal(err) }
+	admin, _ := database.Authenticate(ctx, "admin", "correct horse battery staple")
+	for _, name := range []string{"Parent", "Child"} { if err = database.CreateGroup(ctx, admin.ID, name, "", ""); err != nil { t.Fatal(err) } }
+	groups, _ := database.ListGroups(ctx)
+	ids := map[string]string{}
+	for _, g := range groups { ids[g.Name] = g.ID }
+	if err = database.AddGroupMember(ctx, admin.ID, ids["Parent"], admin.ID, ""); err != nil { t.Fatal(err) }
+	if err = database.AddGroupChild(ctx, admin.ID, ids["Parent"], ids["Child"], ""); err != nil { t.Fatal(err) }
+	groups, _ = database.ListGroups(ctx)
+	for _, g := range groups { if g.Name == "Parent" && (len(g.Members) != 1 || len(g.Children) != 1 || g.Children[0].Name != "Child") { t.Fatalf("group refs: %#v", g) } }
+	if err = database.RemoveGroupMember(ctx, admin.ID, ids["Parent"], admin.ID, ""); err != nil { t.Fatal(err) }
+	if err = database.RemoveGroupMember(ctx, admin.ID, ids["Parent"], admin.ID, ""); err == nil { t.Fatal("removed a missing membership") }
+	if err = database.RemoveGroupChild(ctx, admin.ID, ids["Parent"], ids["Child"], ""); err != nil { t.Fatal(err) }
+	if err = database.AddGroupChild(ctx, admin.ID, ids["Child"], ids["Parent"], ""); err != nil { t.Fatal("link reversal should be allowed once the old link is gone: ", err) }
+
+	if err = database.CreateRole(ctx, admin.ID, "Reader", "", []string{"groups.read"}, ""); err != nil { t.Fatal(err) }
+	roles, _ := database.ListRoles(ctx)
+	account, token, err := database.CreateServiceAccount(ctx, admin.ID, "ci", roles[0].ID, "")
+	if err != nil { t.Fatal(err) }
+	if err = database.AssignRole(ctx, admin.ID, roles[0].ID, "group", ids["Parent"], ""); err != nil { t.Fatal(err) }
+	roles, _ = database.ListRoles(ctx)
+	if len(roles[0].Assignments) != 2 { t.Fatalf("assignments: %#v", roles[0].Assignments) }
+	if err = database.UnassignRole(ctx, admin.ID, roles[0].ID, "group", ids["Parent"], ""); err != nil { t.Fatal(err) }
+	if err = database.UnassignRole(ctx, admin.ID, roles[0].ID, "group", ids["Parent"], ""); err == nil { t.Fatal("unassigned twice") }
+	if err = database.UnassignRole(ctx, admin.ID, roles[0].ID, "bogus", ids["Parent"], ""); err == nil { t.Fatal("accepted bogus subject") }
+
+	if _, _, err = database.ServiceAccountByToken(ctx, token); err != nil { t.Fatal(err) }
+	if err = database.SetServiceAccountActive(ctx, admin.ID, account.ID, false, ""); err != nil { t.Fatal(err) }
+	if _, _, err = database.ServiceAccountByToken(ctx, token); err == nil { t.Fatal("disabled account token worked") }
+	if err = database.SetServiceAccountActive(ctx, admin.ID, account.ID, true, ""); err != nil { t.Fatal(err) }
+	next, err := database.RotateServiceAccountToken(ctx, admin.ID, account.ID, "")
+	if err != nil || next == token { t.Fatalf("rotate: %v", err) }
+	if _, _, err = database.ServiceAccountByToken(ctx, token); err == nil { t.Fatal("old token survived rotation") }
+	if _, _, err = database.ServiceAccountByToken(ctx, next); err != nil { t.Fatal(err) }
+
+	if err = database.DeleteRole(ctx, admin.ID, roles[0].ID, ""); err != nil { t.Fatal(err) }
+	if _, perms, _ := database.ServiceAccountByToken(ctx, next); len(perms) != 0 { t.Fatalf("deleted role still grants %v", perms) }
+	if err = database.DeleteRole(ctx, admin.ID, roles[0].ID, ""); err == nil { t.Fatal("deleted a role twice") }
+}

@@ -19,7 +19,8 @@ Status is taken from the roadmap text only; verify against code before starting 
   - [x] Headless `nativesso admin create|reset-password|enable|disable`
   - [x] Users: disable/enable and admin password reset (editing profile still open)
   - [x] Applications: edit name/redirect URIs, rotate secret, delete (scoped to applications.write on that app)
-  - [ ] Groups: remove member / child; roles: delete, unassign; service accounts: disable / revoke token
+  - [x] Groups: remove member / child; roles: delete, unassign; service accounts: disable / rotate token
+  - [ ] Still open: edit user profile (name, email); the "embedded admin UI" has no browser-level test
 - [ ] OpenID conformance test suite. In-repo end-to-end flow tests done (`internal/httpserver/oidc_e2e_test.go`); the official OpenID Foundation suite is not yet run. Known gaps to close first:
   - [x] Validation errors after a valid redirect_uri redirect with `error`, `state` and `iss`
   - [x] ID token has `auth_time` (code flow) and `at_hash`; `prompt` (none/login) and `max_age` handled

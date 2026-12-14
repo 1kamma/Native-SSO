@@ -30,7 +30,83 @@ func (s *Store) ListGroups(ctx context.Context) ([]domain.Group, error) {
 		if err = rows.Scan(&group.ID, &group.Name, &group.Description, &group.CreatedAt, &group.MemberCount, &group.ChildCount); err != nil { return nil, err }
 		groups = append(groups, group)
 	}
-	return groups, rows.Err()
+	if err = rows.Err(); err != nil { return nil, err }
+	rows.Close()
+	for i := range groups {
+		if groups[i].Members, err = s.refs(ctx, `SELECT u.id,u.username FROM group_memberships m JOIN users u ON u.id=m.user_id WHERE m.group_id=$1 ORDER BY lower(u.username)`, groups[i].ID); err != nil { return nil, err }
+		if groups[i].Children, err = s.refs(ctx, `SELECT g.id,g.name FROM group_parents p JOIN groups g ON g.id=p.child_group_id WHERE p.parent_group_id=$1 ORDER BY lower(g.name)`, groups[i].ID); err != nil { return nil, err }
+	}
+	return groups, nil
+}
+
+func (s *Store) refs(ctx context.Context, statement, arg string) ([]domain.Ref, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(statement), arg)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var out []domain.Ref
+	for rows.Next() { var r domain.Ref; if err = rows.Scan(&r.ID, &r.Name); err != nil { return nil, err }; out = append(out, r) }
+	return out, rows.Err()
+}
+
+// RemoveGroupMember removes a direct membership.
+func (s *Store) RemoveGroupMember(ctx context.Context, actorID, groupID, userID, remote string) error {
+	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1 AND user_id=$2`), groupID, userID)
+	if err != nil { return err }
+	if n, _ := result.RowsAffected(); n == 0 { return fmt.Errorf("membership not found") }
+	return s.Audit(ctx, actorID, "group.member_removed", remote, map[string]any{"group_id": groupID, "user_id": userID})
+}
+
+// RemoveGroupChild removes a nesting link between two groups.
+func (s *Store) RemoveGroupChild(ctx context.Context, actorID, parentID, childID, remote string) error {
+	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM group_parents WHERE parent_group_id=$1 AND child_group_id=$2`), parentID, childID)
+	if err != nil { return err }
+	if n, _ := result.RowsAffected(); n == 0 { return fmt.Errorf("nesting link not found") }
+	return s.Audit(ctx, actorID, "group.child_removed", remote, map[string]any{"parent_group_id": parentID, "child_group_id": childID})
+}
+
+// DeleteRole removes a role; its permissions and assignments cascade.
+func (s *Store) DeleteRole(ctx context.Context, actorID, roleID, remote string) error {
+	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM roles WHERE id=$1`), roleID)
+	if err != nil { return err }
+	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("role not found") }
+	return s.Audit(ctx, actorID, "role.deleted", remote, map[string]any{"role_id": roleID})
+}
+
+// UnassignRole removes a role from a user, group or service account.
+func (s *Store) UnassignRole(ctx context.Context, actorID, roleID, subjectType, subjectID, remote string) error {
+	var statement string
+	switch subjectType {
+	case "user": statement = `DELETE FROM user_roles WHERE user_id=$1 AND role_id=$2`
+	case "group": statement = `DELETE FROM group_roles WHERE group_id=$1 AND role_id=$2`
+	case "service_account": statement = `DELETE FROM service_account_roles WHERE service_account_id=$1 AND role_id=$2`
+	default: return fmt.Errorf("invalid role subject")
+	}
+	result, err := s.db.ExecContext(ctx, s.query(statement), subjectID, roleID)
+	if err != nil { return err }
+	if n, _ := result.RowsAffected(); n == 0 { return fmt.Errorf("role assignment not found") }
+	return s.Audit(ctx, actorID, "role.unassigned", remote, map[string]any{"role_id": roleID, "subject_type": subjectType, "subject_id": subjectID})
+}
+
+// SetServiceAccountActive disables or re-enables a service account.
+func (s *Store) SetServiceAccountActive(ctx context.Context, actorID, id string, active bool, remote string) error {
+	result, err := s.db.ExecContext(ctx, s.query(`UPDATE service_accounts SET active=$1 WHERE id=$2`), active, id)
+	if err != nil { return err }
+	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("service account not found") }
+	event := "service_account.disabled"
+	if active { event = "service_account.enabled" }
+	return s.Audit(ctx, actorID, event, remote, map[string]any{"service_account_id": id})
+}
+
+// RotateServiceAccountToken replaces the token, which revokes the old one at once.
+func (s *Store) RotateServiceAccountToken(ctx context.Context, actorID, id, remote string) (string, error) {
+	token, err := randomToken(48)
+	if err != nil { return "", err }
+	digest := sha256.Sum256([]byte(token))
+	result, err := s.db.ExecContext(ctx, s.query(`UPDATE service_accounts SET token_hash=$1 WHERE id=$2`), digest[:], id)
+	if err != nil { return "", err }
+	if n, _ := result.RowsAffected(); n != 1 { return "", fmt.Errorf("service account not found") }
+	_ = s.Audit(ctx, actorID, "service_account.token_rotated", remote, map[string]any{"service_account_id": id})
+	return token, nil
 }
 
 func (s *Store) CreateGroup(ctx context.Context, actorID, name, description, remote string) error {
@@ -91,6 +167,14 @@ func (s *Store) ListRoles(ctx context.Context) ([]domain.Role, error) {
 		for permissionRows.Next() { var permission string; if queryErr = permissionRows.Scan(&permission); queryErr != nil { permissionRows.Close(); return nil, queryErr }; roles[index].Permissions = append(roles[index].Permissions, permission) }
 		queryErr = permissionRows.Err()
 		permissionRows.Close()
+		if queryErr != nil { return nil, queryErr }
+		assignRows, queryErr := s.db.QueryContext(ctx, s.query(`SELECT 'user',u.id,u.username FROM user_roles x JOIN users u ON u.id=x.user_id WHERE x.role_id=$1
+			UNION ALL SELECT 'group',g.id,g.name FROM group_roles x JOIN groups g ON g.id=x.group_id WHERE x.role_id=$1
+			UNION ALL SELECT 'service_account',a.id,a.name FROM service_account_roles x JOIN service_accounts a ON a.id=x.service_account_id WHERE x.role_id=$1`), roles[index].ID)
+		if queryErr != nil { return nil, queryErr }
+		for assignRows.Next() { var a domain.RoleAssignment; if queryErr = assignRows.Scan(&a.SubjectType, &a.SubjectID, &a.Name); queryErr != nil { assignRows.Close(); return nil, queryErr }; roles[index].Assignments = append(roles[index].Assignments, a) }
+		queryErr = assignRows.Err()
+		assignRows.Close()
 		if queryErr != nil { return nil, queryErr }
 		scopeRows, queryErr := s.db.QueryContext(ctx, s.query(`SELECT permission,resource_kind,resource_id FROM role_permission_scopes WHERE role_id=$1 ORDER BY permission,resource_kind,resource_id`), roles[index].ID)
 		if queryErr != nil { return nil, queryErr }

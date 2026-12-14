@@ -19,6 +19,14 @@ type Group struct {
 	MemberCount int
 	ChildCount int
 	CreatedAt time.Time
+	Members  []Ref
+	Children []Ref
+}
+
+// Ref names another object by ID.
+type Ref struct {
+	ID   string
+	Name string
 }
 
 type Role struct {
@@ -28,6 +36,7 @@ type Role struct {
 	Permissions []string
 	UserCount   int
 	GroupCount  int
+	Assignments []RoleAssignment
 	CreatedAt   time.Time
 }
 
@@ -235,3 +244,10 @@ type Scope struct {
 
 func (s Scope) Allows(id string) bool { return s.All || s.IDs[id] }
 func (s Scope) Any() bool             { return s.All || len(s.IDs) > 0 }
+
+// RoleAssignment records a role granted to a user, group or service account.
+type RoleAssignment struct {
+	SubjectType string
+	SubjectID   string
+	Name        string
+}

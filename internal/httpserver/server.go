@@ -31,6 +31,12 @@ type Backend interface {
 	MarkSessionMFA(context.Context, string, string, string) error
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)
+	RemoveGroupMember(context.Context, string, string, string, string) error
+	RemoveGroupChild(context.Context, string, string, string, string) error
+	DeleteRole(context.Context, string, string, string) error
+	UnassignRole(context.Context, string, string, string, string, string) error
+	SetServiceAccountActive(context.Context, string, string, bool, string) error
+	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
 	SetUserActive(context.Context, string, string, bool, string) error
 	SetUserPassword(context.Context, string, string, string, string) error
 	CreateUser(context.Context, string, string, string, string, string, string) error
@@ -204,6 +210,12 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/groups", h.createGroup)
 	h.mux.HandleFunc("POST /admin/groups/members", h.addGroupMember)
 	h.mux.HandleFunc("POST /admin/groups/children", h.addGroupChild)
+	h.mux.HandleFunc("POST /admin/groups/members/remove", h.removeGroupMember)
+	h.mux.HandleFunc("POST /admin/groups/children/remove", h.removeGroupChild)
+	h.mux.HandleFunc("POST /admin/roles/delete", h.deleteRole)
+	h.mux.HandleFunc("POST /admin/roles/unassign", h.unassignRole)
+	h.mux.HandleFunc("POST /admin/service-accounts/status", h.setServiceAccountStatus)
+	h.mux.HandleFunc("POST /admin/service-accounts/token", h.rotateServiceAccountToken)
 	h.mux.HandleFunc("GET /admin/roles", h.roles)
 	h.mux.HandleFunc("POST /admin/roles", h.createRole)
 	h.mux.HandleFunc("POST /admin/roles/assign", h.assignRole)

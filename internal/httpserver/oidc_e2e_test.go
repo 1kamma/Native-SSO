@@ -32,6 +32,7 @@ type oidcFixture struct {
 	redirect string
 	verifier string
 	issuer   string
+	db       *store.Store
 }
 
 // newOIDCFixture runs the real handler against a real SQLite store.
@@ -48,7 +49,7 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	f := &oidcFixture{t: t, redirect: "https://client.example/callback", verifier: strings.Repeat("v", 64)}
 	client, secret, err := database.CreateOIDCClient(ctx, admin.ID, "Example", []string{f.redirect}, true, "")
 	if err != nil { t.Fatal(err) }
-	f.clientID, f.secret = client.ID, secret
+	f.clientID, f.secret, f.db = client.ID, secret, database
 	var handler http.Handler
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(f.server.Close)
@@ -304,4 +305,34 @@ func TestOIDCPromptNoneAndMaxAge(t *testing.T) {
 	params = f.authorizeParams("openid")
 	params.Set("max_age", "0")
 	if _, loc = f.authorizeRedirect(params); loc.Path != "/login" || strings.Contains(loc.Query().Get("next"), "max_age") { t.Fatalf("max_age: %v", loc) }
+}
+
+// TestAdminPagesRender walks every admin page with real data so template
+// mistakes (for example in the management forms) fail here.
+func TestAdminPagesRender(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	for _, name := range []string{"Parent", "Child"} { if err := f.db.CreateGroup(ctx, admin.ID, name, "", ""); err != nil { t.Fatal(err) } }
+	groups, _ := f.db.ListGroups(ctx)
+	if err := f.db.AddGroupMember(ctx, admin.ID, groups[0].ID, admin.ID, ""); err != nil { t.Fatal(err) }
+	if err := f.db.AddGroupChild(ctx, admin.ID, groups[0].ID, groups[1].ID, ""); err != nil { t.Fatal(err) }
+	if err := f.db.CreateRole(ctx, admin.ID, "Reader", "", []string{"groups.read", "applications.read@application:" + f.clientID}, ""); err != nil { t.Fatal(err) }
+	roles, _ := f.db.ListRoles(ctx)
+	if err := f.db.AssignRole(ctx, admin.ID, roles[0].ID, "user", admin.ID, ""); err != nil { t.Fatal(err) }
+	if _, _, err := f.db.CreateServiceAccount(ctx, admin.ID, "ci", roles[0].ID, ""); err != nil { t.Fatal(err) }
+	if err := f.db.SetClaimMapping(ctx, admin.ID, f.clientID, "dept", "static", "x", ""); err != nil { t.Fatal(err) }
+	f.login()
+	for _, path := range []string{"/admin", "/admin/groups", "/admin/roles", "/admin/service-accounts", "/admin/applications", "/admin/audit", "/admin/policies", "/admin/sources"} {
+		req, _ := http.NewRequest("GET", f.issuer+path, nil)
+		resp, body := f.do(req)
+		if resp.StatusCode != http.StatusOK || strings.Contains(body, "internal server error") { t.Errorf("%s: status %d", path, resp.StatusCode) }
+		switch path {
+		case "/admin/groups": if !strings.Contains(body, "/admin/groups/members/remove") || !strings.Contains(body, "/admin/groups/children/remove") { t.Error("group removal forms missing") }
+		case "/admin/roles": if !strings.Contains(body, "/admin/roles/unassign") || !strings.Contains(body, "/admin/roles/delete") { t.Error("role forms missing") }
+		case "/admin/service-accounts": if !strings.Contains(body, "/admin/service-accounts/token") { t.Error("service account forms missing") }
+		case "/admin": if !strings.Contains(body, "/admin/users/password") { t.Error("user forms missing") }
+		case "/admin/applications": if !strings.Contains(body, "/admin/applications/manage") || !strings.Contains(body, "dept") { t.Error("application forms missing") }
+		}
+	}
 }
