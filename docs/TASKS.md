@@ -17,7 +17,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [ ] Account recovery (password reset flow)
 - [ ] Bootstrap CLI and embedded administrator UI (confirm completeness)
 - [ ] OpenID conformance test suite
-- [ ] Upgrade/rollback tests
+- [x] Upgrade/rollback tests (SQLite upgrade from every schema version, additive-only guard, dialect parity; PostgreSQL not exercised)
 - [ ] Remove the "experimental" gate on OIDC once conformance passes
 
 ## Milestone 2 — finish
