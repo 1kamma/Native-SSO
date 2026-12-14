@@ -237,7 +237,7 @@ func (s *Store) UnlinkSocialIdentity(ctx context.Context, userID, sourceID, remo
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT provisioned FROM social_identities WHERE source_id=$1 AND user_id=$2`), sourceID, userID).Scan(&provisioned); err != nil { return fmt.Errorf("that account is not linked") }
 	if provisioned {
 		var others int
-		if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM social_identities WHERE user_id=$1 AND source_id<>$2`), userID, sourceID).Scan(&others); err != nil { return err }
+		if err := s.db.QueryRowContext(ctx, s.query(`SELECT (SELECT COUNT(*) FROM social_identities WHERE user_id=$1 AND source_id<>$2)+(SELECT COUNT(*) FROM saml_identities WHERE user_id=$1)`), userID, sourceID).Scan(&others); err != nil { return err }
 		if others == 0 { return fmt.Errorf("this account was created by signing in with that provider and has no password, so it cannot be unlinked") }
 	}
 	if _, err := s.db.ExecContext(ctx, s.query(`DELETE FROM social_identities WHERE source_id=$1 AND user_id=$2`), sourceID, userID); err != nil { return err }

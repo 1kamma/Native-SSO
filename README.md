@@ -643,3 +643,24 @@ permissions so no single role can both request and approve:
   (ACME, SCEP, EST) are not implemented. The `pki-expiry` scheduled task (on by
   default, 30 days) raises `pki.certificate_expiring` and `pki.ca_expiring` audit
   events once per certificate, which notification rules can mail.
+
+## SAML 2.0 source (sign in with an external SAML identity provider)
+
+At `/admin/saml/sources` (permission `social.manage`) add an identity provider by
+entity ID, single sign-on URL and signing certificate (PEM), and tell it this server
+is the service provider: entity ID `<issuer>/saml/sp/<source id>`, ACS URL
+`<issuer>/saml/sp/<source id>/acs` (HTTP-POST), metadata at `/saml/sp/<source id>/metadata`.
+SP-initiated login only (the sign-in page shows a button per source). A response is
+accepted only if its signature verifies against the configured certificate, claims
+are read from the signed element (so signature-wrapping fails), `InResponseTo` matches
+a pending request of this browser, and issuer, audience, recipient, destination and
+validity window all check out; each login attempt works once. Linking and account
+creation follow the same rules as social sources: no automatic linking by name or
+email, optional creation with domain restriction, local MFA still applies, and
+creating accounts without a domain restriction trusts the identity provider to name
+only people you want. Attribute names for username, email and display name are
+configurable. Over HTTPS the state cookie is `SameSite=None; Secure` (required because
+the identity provider returns the user with a cross-site POST); over plain HTTP, which
+is for development only, `Lax` is used and the browser binding is weaker. Not
+supported: IdP-initiated login, signed AuthnRequests, encrypted assertions, SAML
+logout from the source.

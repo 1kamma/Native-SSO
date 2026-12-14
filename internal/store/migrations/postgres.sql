@@ -429,3 +429,20 @@ CREATE TABLE IF NOT EXISTS saml_idp_staged (
 );
 CREATE TABLE IF NOT EXISTS saml_idp_retired (certificate_pem text PRIMARY KEY, retired_at timestamptz NOT NULL DEFAULT now());
 INSERT INTO nativesso_schema(version) VALUES (33) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS saml_sources (
+    id text PRIMARY KEY, name text NOT NULL UNIQUE, idp_entity_id text NOT NULL, sso_url text NOT NULL, idp_cert_pem text NOT NULL,
+    username_attr text NOT NULL DEFAULT 'uid', email_attr text NOT NULL DEFAULT 'email', display_attr text NOT NULL DEFAULT 'displayName',
+    allow_create boolean NOT NULL DEFAULT false, allowed_domains text NOT NULL DEFAULT '', active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS saml_identities (
+    source_id text NOT NULL REFERENCES saml_sources(id) ON DELETE CASCADE, name_id text NOT NULL,
+    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, email text NOT NULL DEFAULT '',
+    provisioned boolean NOT NULL DEFAULT false, linked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_id, name_id), UNIQUE (source_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS saml_login_states (
+    state_hash bytea PRIMARY KEY, source_id text NOT NULL REFERENCES saml_sources(id) ON DELETE CASCADE,
+    request_id text NOT NULL, link_user_id text NOT NULL DEFAULT '', next text NOT NULL DEFAULT '', expires_at timestamptz NOT NULL
+);
+INSERT INTO nativesso_schema(version) VALUES (34) ON CONFLICT (version) DO NOTHING;

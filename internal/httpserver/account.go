@@ -52,7 +52,11 @@ func (h *handler) accountSecurityPage(r *http.Request, session domain.Session) (
 	identities, err := h.backend.ListSocialIdentities(r.Context(), session.User.ID)
 	if err != nil { return page{}, err }
 	sources, err := h.backend.ListSocialSources(r.Context(), true)
-	return page{Title: "Account security", User: &session.User, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources}, err
+	if err != nil { return page{}, err }
+	samlLinks, err := h.backend.ListSAMLLinks(r.Context(), session.User.ID)
+	if err != nil { return page{}, err }
+	samlSources, err := h.backend.ListSAMLSources(r.Context(), true)
+	return page{Title: "Account security", User: &session.User, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources}, err
 }
 
 func (h *handler) renderAccountSecurityError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {

@@ -95,6 +95,7 @@ func (s *Store) runCleanup(ctx context.Context, retentionDays int) (string, erro
 		{`DELETE FROM oidc_refresh_tokens WHERE expires_at<$1`, now},
 		{`DELETE FROM password_reset_tokens WHERE expires_at<$1`, now},
 		{`DELETE FROM social_login_states WHERE expires_at<$1`, now},
+		{`DELETE FROM saml_login_states WHERE expires_at<$1`, now},
 		{`DELETE FROM proxy_sessions WHERE expires_at<$1`, now},
 		{`DELETE FROM saml_idp_retired WHERE retired_at<$1`, now.AddDate(0, 0, -31)},
 		{`DELETE FROM login_attempts WHERE occurred_at<$1`, now.AddDate(0, 0, -91)},

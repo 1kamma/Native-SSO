@@ -88,6 +88,18 @@ type Backend interface {
 	ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error)
 	ProxySessionUser(context.Context, string, string) (domain.User, error)
 	DeleteProxySession(context.Context, string) error
+	CreateSAMLSource(context.Context, string, domain.SAMLSource, string) error
+	ListSAMLSources(context.Context, bool) ([]domain.SAMLSource, error)
+	SAMLSource(context.Context, string) (domain.SAMLSource, error)
+	SetSAMLSourceActive(context.Context, string, string, bool, string) error
+	DeleteSAMLSource(context.Context, string, string, string) error
+	SetSAMLLoginRequestID(context.Context, string, string) error
+	CreateSAMLLoginState(context.Context, string, string, string, string) (string, error)
+	ConsumeSAMLLoginState(context.Context, string) (store.SAMLLoginState, error)
+	SAMLSourceSignIn(context.Context, domain.SAMLSource, saml.Result, string) (domain.User, error)
+	LinkSAMLSourceIdentity(context.Context, string, domain.SAMLSource, saml.Result, string) error
+	ListSAMLLinks(context.Context, string) ([]domain.SAMLLink, error)
+	UnlinkSAMLSourceIdentity(context.Context, string, string, string) error
 	ListSocialSources(context.Context, bool) ([]domain.SocialSource, error)
 	SocialSource(context.Context, string) (domain.SocialSource, error)
 	CreateSocialSource(context.Context, string, domain.SocialSource, string) error
@@ -267,6 +279,9 @@ type page struct {
 	RequiredGroups map[string]string
 	AttrNames []string
 	SocialIdentities []domain.SocialIdentity
+	SAMLSources []domain.SAMLSource
+	SAMLLinks []domain.SAMLLink
+	SPInfo []string
 	Redirect string
 	Brand domain.Brand
 	Brands []domain.Brand
@@ -319,6 +334,15 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/saml/key/activate", h.samlKeyActivate)
 	h.registerSCIM()
 	h.mux.HandleFunc("GET /login/social/callback", h.socialCallback)
+	h.mux.HandleFunc("GET /login/saml/{id}", h.samlSourceStart)
+	h.mux.HandleFunc("GET /saml/sp/{id}/metadata", h.samlSPMetadata)
+	h.mux.HandleFunc("POST /saml/sp/{id}/acs", h.samlSPACS)
+	h.mux.HandleFunc("POST /account/security/saml/link", h.samlSourceLink)
+	h.mux.HandleFunc("POST /account/security/saml/unlink", h.samlSourceUnlink)
+	h.mux.HandleFunc("GET /admin/saml/sources", h.samlSourcesAdmin)
+	h.mux.HandleFunc("POST /admin/saml/sources", h.samlSourceCreate)
+	h.mux.HandleFunc("POST /admin/saml/sources/status", h.samlSourceStatus)
+	h.mux.HandleFunc("POST /admin/saml/sources/delete", h.samlSourceDelete)
 	h.mux.HandleFunc("GET /login/social/{id}", h.socialStart)
 	h.mux.HandleFunc("POST /account/security/social/link", h.socialLink)
 	h.mux.HandleFunc("POST /account/security/social/unlink", h.socialUnlink)

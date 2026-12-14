@@ -22,6 +22,7 @@ var socialErrorMessages = map[string]string{
 // withSocial adds the sign-in buttons for active social sources.
 func (h *handler) withSocial(r *http.Request, p page) page {
 	if sources, err := h.backend.ListSocialSources(r.Context(), true); err == nil { p.SocialSources = sources }
+	if sources, err := h.backend.ListSAMLSources(r.Context(), true); err == nil { p.SAMLSources = sources }
 	return p
 }
 

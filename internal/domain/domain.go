@@ -444,3 +444,16 @@ type PKICertificate struct {
 	RevokedAt                                                             *time.Time
 	RevocationReason                                                      int
 }
+
+// SAMLSource is an external SAML 2.0 identity provider users can sign in with.
+type SAMLSource struct {
+	ID, Name, IdPEntityID, SSOURL, IdPCertPEM, UsernameAttr, EmailAttr, DisplayAttr, AllowedDomains string
+	AllowCreate, Active                                                                           bool
+}
+
+// SAMLLink ties a local user to a NameID at a SAML source.
+type SAMLLink struct {
+	SourceID, SourceName, NameID, Email string
+	Provisioned                         bool
+	LinkedAt                            time.Time
+}

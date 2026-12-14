@@ -108,6 +108,18 @@ func (fakeBackend) AuthorizeProxyLogin(context.Context, string, string, string) 
 func (fakeBackend) ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error) { return "", "", context.Canceled }
 func (fakeBackend) ProxySessionUser(context.Context, string, string) (domain.User, error) { return domain.User{}, context.Canceled }
 func (fakeBackend) DeleteProxySession(context.Context, string) error { return nil }
+func (fakeBackend) CreateSAMLSource(context.Context, string, domain.SAMLSource, string) error { return nil }
+func (fakeBackend) ListSAMLSources(context.Context, bool) ([]domain.SAMLSource, error) { return nil, nil }
+func (fakeBackend) SAMLSource(context.Context, string) (domain.SAMLSource, error) { return domain.SAMLSource{}, context.Canceled }
+func (fakeBackend) SetSAMLSourceActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) DeleteSAMLSource(context.Context, string, string, string) error { return nil }
+func (fakeBackend) SetSAMLLoginRequestID(context.Context, string, string) error { return nil }
+func (fakeBackend) CreateSAMLLoginState(context.Context, string, string, string, string) (string, error) { return "", context.Canceled }
+func (fakeBackend) ConsumeSAMLLoginState(context.Context, string) (store.SAMLLoginState, error) { return store.SAMLLoginState{}, context.Canceled }
+func (fakeBackend) SAMLSourceSignIn(context.Context, domain.SAMLSource, saml.Result, string) (domain.User, error) { return domain.User{}, context.Canceled }
+func (fakeBackend) LinkSAMLSourceIdentity(context.Context, string, domain.SAMLSource, saml.Result, string) error { return nil }
+func (fakeBackend) ListSAMLLinks(context.Context, string) ([]domain.SAMLLink, error) { return nil, nil }
+func (fakeBackend) UnlinkSAMLSourceIdentity(context.Context, string, string, string) error { return nil }
 func (fakeBackend) ListSocialSources(context.Context, bool) ([]domain.SocialSource, error) { return nil, nil }
 func (fakeBackend) SocialSource(context.Context, string) (domain.SocialSource, error) { return domain.SocialSource{}, context.Canceled }
 func (fakeBackend) CreateSocialSource(context.Context, string, domain.SocialSource, string) error { return nil }

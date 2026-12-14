@@ -25,7 +25,7 @@ const (
 func (s *Store) RequestPasswordReset(ctx context.Context, identifier, baseURL, remote string) error {
 	identifier = strings.TrimSpace(identifier)
 	if identifier == "" || len(identifier) > 320 { return nil }
-	const local = `active=true AND email<>'' AND NOT EXISTS (SELECT 1 FROM external_ldap_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM external_radius_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM external_scim_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM social_identities x WHERE x.user_id=users.id AND x.provisioned=true) AND NOT EXISTS (SELECT 1 FROM scim_provisioned x WHERE x.kind='user' AND x.resource_id=users.id)`
+	const local = `active=true AND email<>'' AND NOT EXISTS (SELECT 1 FROM external_ldap_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM external_radius_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM external_scim_users x WHERE x.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM social_identities x WHERE x.user_id=users.id AND x.provisioned=true) AND NOT EXISTS (SELECT 1 FROM saml_identities x WHERE x.user_id=users.id AND x.provisioned=true) AND NOT EXISTS (SELECT 1 FROM scim_provisioned x WHERE x.kind='user' AND x.resource_id=users.id)`
 	var userID, email string
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,email FROM users WHERE lower(username)=lower($1) AND `+local), identifier).Scan(&userID, &email)
 	if err == sql.ErrNoRows {

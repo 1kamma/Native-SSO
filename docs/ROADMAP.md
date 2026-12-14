@@ -45,8 +45,8 @@
 
 ## Milestone 3 — protocol breadth (in progress)
 
-- SAML 2.0 identity provider is implemented (Web Browser SSO, signed assertions);
-  single logout, request signing and a SAML source remain
+- SAML 2.0 identity provider (Web Browser SSO, signed assertions, single logout)
+  and SAML source (SP-initiated) are implemented; encryption and IdP-initiated login remain
 - SCIM 2.0 provider and pull-based source are implemented (users and groups;
   bulk, compound filters and incremental sync remain)
 - Native LDAP/LDAPS server role now provides a read-only virtual directory,
