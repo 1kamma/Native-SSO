@@ -559,3 +559,40 @@ not used in 90 days is audited as `auth.new_location` and, when email is
 configured, the user is notified. Addresses come from the connection, so behind a
 reverse proxy all users share the proxy's address: terminate TLS at NativeSSO or
 treat these limits accordingly. LDAP, RADIUS and API logins are not yet throttled.
+
+## Blueprints (configuration as code)
+
+```sh
+nativesso blueprint validate platform.yaml
+nativesso blueprint apply --dry-run platform.yaml
+nativesso blueprint apply platform.yaml
+```
+
+A blueprint (YAML or JSON, `version: 1`) declares `groups` (with `members`
+and nested `children`), `roles` (with scoped permissions such as
+`applications.write@application:Wiki`, assigned to `groups`), OIDC
+`applications` (redirect URIs and claim mappings), `saml_providers`,
+`proxy_apps` and `notification_rules`. Unknown fields are errors, so typos fail
+instead of silently doing nothing. Applying is **idempotent and additive**: it
+creates what is missing, reconciles application redirect URIs and claim mappings,
+reports (but does not rewrite) existing roles whose permissions differ, and never
+deletes anything. Client secrets of newly created confidential applications are
+printed once. There is no Terraform provider yet; blueprints cover the
+declarative use case without a separate API.
+
+## Air-gapped updates
+
+```sh
+nativesso update keygen                                   # once, on a trusted machine
+nativesso update sign --binary nativesso --version 1.4.0 --key release.key
+# transfer nativesso, nativesso.manifest.json, nativesso.manifest.sig
+nativesso update verify --binary nativesso --pubkey release.pub
+nativesso update apply  --binary nativesso --pubkey release.pub --target /usr/local/bin/nativesso
+nativesso update rollback --target /usr/local/bin/nativesso
+```
+
+The manifest (version, OS, architecture, size, SHA-256) is signed with Ed25519; verification
+rejects a wrong key, an altered manifest or binary, and a foreign platform.
+`apply` refuses downgrades without `--allow-downgrade`, installs by atomic rename
+and keeps the old binary as `<target>.previous`. It does not restart services.
+Obtain the public key through a channel independent of the bundle.

@@ -51,13 +51,13 @@ Status is taken from the roadmap text only; verify against code before starting 
 ## Milestone 4 — parity and operations (not started)
 
 - [ ] Visual flows/stages
-- [ ] Declarative blueprints
+- [x] Declarative blueprints (`nativesso blueprint`)
 - [ ] Terraform provider
-- [ ] Multi-tenant branding and custom domains
-- [ ] High availability
-- [ ] Key rotation
-- [ ] Backup/restore
-- [ ] Air-gapped updates
+- [x] Branding per custom domain (appearance only; no data isolation)
+- [x] High availability groundwork (shared-DB statelessness, readiness probe; no failover tooling)
+- [x] Key rotation (OIDC signing key, encryption key; SAML certificate not yet)
+- [x] Backup/restore (SQLite online backup, PostgreSQL via pg_dump)
+- [x] Air-gapped updates (signed bundles, rollback)
 - [ ] Device posture, risk policies, enterprise connectors
 
 ## Milestone 5 — database portability and MySQL (not started)
