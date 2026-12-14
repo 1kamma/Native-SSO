@@ -98,6 +98,17 @@ func (s *Store) CreateInitialAdmin(ctx context.Context, username, email, display
 }
 
 func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) (domain.User, error) {
+	user, challenge, err := s.AuthenticateInteractive(ctx, username, rawPassword)
+	if err != nil { return domain.User{}, err }
+	// Non-interactive callers (LDAP and RADIUS server roles, APIs) cannot answer a challenge.
+	if challenge != nil { return domain.User{}, fmt.Errorf("invalid credentials") }
+	return user, nil
+}
+
+// AuthenticateInteractive is Authenticate for callers that can ask the user a
+// follow-up question: when an external RADIUS source answers with an
+// Access-Challenge it returns the challenge instead of a user.
+func (s *Store) AuthenticateInteractive(ctx context.Context, username, rawPassword string) (domain.User, *domain.RADIUSChallenge, error) {
 	var user domain.User
 	var hash string
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,username,email,display_name,is_admin,active,created_at,password_hash FROM users WHERE lower(username)=lower($1)`), username).
@@ -108,31 +119,37 @@ func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) 
 			sources, sourceErr := s.ActiveJITRADIUSSources(ctx)
 			if sourceErr == nil {
 				for _, source := range sources {
-					if radiussource.Authenticate(source, username, rawPassword) != nil { continue }
+					out, exErr := radiussource.Exchange(source, username, rawPassword, nil)
+					if exErr != nil || out.Code == radiussource.Reject { continue }
+					if out.Code == radiussource.Challenge { ch, cerr := s.storeRADIUSChallenge(ctx, source.ID, username, "", out, 1); if cerr == nil { return domain.User{}, ch, nil }; continue }
 					provisioned, provisionErr := s.ProvisionRADIUSUser(ctx, source.ID, username)
-					if provisionErr == nil { _ = s.Audit(ctx, provisioned.ID, "radius_source.user_provisioned", "", map[string]any{"source_id": source.ID}); return provisioned, nil }
+					if provisionErr == nil { _ = s.Audit(ctx, provisioned.ID, "radius_source.user_provisioned", "", map[string]any{"source_id": source.ID}); return provisioned, nil, nil }
 				}
 			}
 		}
-		return domain.User{}, fmt.Errorf("invalid credentials")
+		return domain.User{}, nil, fmt.Errorf("invalid credentials")
 	}
-	if !user.Active { password.Verify(s.dummyHash, rawPassword); return domain.User{}, fmt.Errorf("invalid credentials") }
+	if !user.Active { password.Verify(s.dummyHash, rawPassword); return domain.User{}, nil, fmt.Errorf("invalid credentials") }
 	source, sourceErr := s.ExternalLDAPSourceForUser(ctx, user.ID)
 	if sourceErr == nil {
 		password.Verify(s.dummyHash, rawPassword)
-		if source.Active && ldapsource.Authenticate(source, user.Username, rawPassword) == nil { return user, nil }
-		return domain.User{}, fmt.Errorf("invalid credentials")
+		if source.Active && ldapsource.Authenticate(source, user.Username, rawPassword) == nil { return user, nil, nil }
+		return domain.User{}, nil, fmt.Errorf("invalid credentials")
 	}
-	if !errors.Is(sourceErr, sql.ErrNoRows) { return domain.User{}, fmt.Errorf("invalid credentials") }
+	if !errors.Is(sourceErr, sql.ErrNoRows) { return domain.User{}, nil, fmt.Errorf("invalid credentials") }
 	radiusSource, radiusErr := s.ExternalRADIUSSourceForUser(ctx, user.ID)
 	if radiusErr == nil {
 		password.Verify(s.dummyHash, rawPassword)
-		if radiusSource.Active && radiussource.Authenticate(radiusSource, user.Username, rawPassword) == nil { return user, nil }
-		return domain.User{}, fmt.Errorf("invalid credentials")
+		if radiusSource.Active {
+			out, exErr := radiussource.Exchange(radiusSource, user.Username, rawPassword, nil)
+			if exErr == nil && out.Code == radiussource.Accept { return user, nil, nil }
+			if exErr == nil && out.Code == radiussource.Challenge { if ch, cerr := s.storeRADIUSChallenge(ctx, radiusSource.ID, user.Username, user.ID, out, 1); cerr == nil { return domain.User{}, ch, nil } }
+		}
+		return domain.User{}, nil, fmt.Errorf("invalid credentials")
 	}
-	if !errors.Is(radiusErr, sql.ErrNoRows) { return domain.User{}, fmt.Errorf("invalid credentials") }
-	if password.Verify(hash, rawPassword) { return user, nil }
-	return domain.User{}, fmt.Errorf("invalid credentials")
+	if !errors.Is(radiusErr, sql.ErrNoRows) { return domain.User{}, nil, fmt.Errorf("invalid credentials") }
+	if password.Verify(hash, rawPassword) { return user, nil, nil }
+	return domain.User{}, nil, fmt.Errorf("invalid credentials")
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID string, lifetime time.Duration, remote string) (string, string, error) {

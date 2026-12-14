@@ -680,3 +680,15 @@ Authorization requests carrying `request` or `request_uri` are answered with
 `request_not_supported` / `request_uri_not_supported`, as the specification requires.
 Refreshed ID tokens keep the original `auth_time`. See `docs/CONFORMANCE.md` for what
 has and has not been verified, and `docs/HA.md` for running several nodes.
+
+### External RADIUS sources and Access-Challenge
+
+When an external RADIUS source answers a password with an `Access-Challenge` (a token
+or push prompt), the web sign-in page shows its `Reply-Message` and asks for the answer,
+which is sent back with the server's `State`. Each challenge is held in the database,
+works once and expires after three minutes; a wrong answer ends the attempt and counts
+as a failed login for throttling; at most three challenge rounds are followed; an
+account is provisioned (for just-in-time sources) only after the final Access-Accept.
+Logins that cannot ask the user a question (LDAP and RADIUS server roles, APIs) fail
+closed for challenge-protected accounts. Proxy routing (forwarding your own RADIUS
+server's requests to an external one) and EAP are still not implemented.

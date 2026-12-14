@@ -46,7 +46,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [x] LDAP server: paged results, SASL PLAIN, substring filters, AD-style attributes and nested memberOf (still open: richer access policies)
 - [x] RADIUS server: Access-Challenge MFA, per-client group policy, group-mapped reply attributes. CHAP/MS-CHAPv2/EAP not possible with Argon2id-only storage
 - [x] RADIUS admin: reply attributes and session inspection
-- [ ] External RADIUS source: proxy routing, Access-Challenge, EAP (not started)
+- [x] External RADIUS source Access-Challenge on web login. Open: proxy routing, EAP
 
 ## Milestone 4 — parity and operations (not started)
 
@@ -113,7 +113,6 @@ certificate rotation; external-signer CA keys; PKI expiry monitoring; LDAP bind-
 anonymous-attribute policy; OIDC `request`/`request_uri` errors and `auth_time` on refresh;
 `docs/HA.md`; `docs/CONFORMANCE.md`.
 
-Still not done: the official OpenID conformance run; external RADIUS source (proxy routing,
-Access-Challenge, EAP); visual flows/stages; Terraform provider; device posture;
+Still not done: the official OpenID conformance run; external RADIUS source proxy routing and EAP; visual flows/stages; Terraform provider; device posture;
 enterprise connectors; native PKCS#11 (cgo); ACME/SCEP/EST; PostgreSQL failover tooling
 (documented, not provided); `pg_dump`/`pg_restore` backup paths (untested).

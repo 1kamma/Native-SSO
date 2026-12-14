@@ -62,6 +62,8 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error) { return domain.User{}, nil, context.Canceled }
+func (fakeBackend) ContinueRADIUSChallenge(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, string, error) { return domain.User{}, nil, "", context.Canceled }
 func (fakeBackend) LoginBlocked(context.Context, string, string) (time.Duration, error) { return 0, nil }
 func (fakeBackend) RecordLoginFailure(context.Context, string, string) error { return nil }
 func (fakeBackend) RecordLoginSuccess(context.Context, string, string, string, string, bool) error { return nil }
@@ -247,7 +249,7 @@ func TestOIDCIsDisabledByDefault(t *testing.T) {
 }
 
 type mfaLoginBackend struct{ fakeBackend }
-func (mfaLoginBackend) Authenticate(context.Context, string, string) (domain.User, error) { return domain.User{ID: "user-1", Username: "alice", Active: true}, nil }
+func (mfaLoginBackend) AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error) { return domain.User{ID: "user-1", Username: "alice", Active: true}, nil, nil }
 func (mfaLoginBackend) MFAStatus(context.Context, string) (domain.MFAStatus, error) { return domain.MFAStatus{Enabled: true}, nil }
 func (mfaLoginBackend) CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error) { return "opaque-challenge", nil }
 

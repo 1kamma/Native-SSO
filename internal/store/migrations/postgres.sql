@@ -450,3 +450,9 @@ CREATE TABLE IF NOT EXISTS oidc_refresh_auth_time (token_hash bytea PRIMARY KEY 
 INSERT INTO nativesso_schema(version) VALUES (35) ON CONFLICT (version) DO NOTHING;
 CREATE TABLE IF NOT EXISTS ldap_access_policy (id integer PRIMARY KEY CHECK (id = 1), bind_group_id text NOT NULL DEFAULT '', anon_attributes text NOT NULL DEFAULT '');
 INSERT INTO nativesso_schema(version) VALUES (36) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS radius_source_challenges (
+    token_hash bytea PRIMARY KEY, source_id text NOT NULL REFERENCES radius_sources(id) ON DELETE CASCADE,
+    username text NOT NULL, user_id text NOT NULL DEFAULT '', state text NOT NULL, message text NOT NULL DEFAULT '',
+    rounds integer NOT NULL DEFAULT 1, expires_at timestamptz NOT NULL
+);
+INSERT INTO nativesso_schema(version) VALUES (37) ON CONFLICT (version) DO NOTHING;

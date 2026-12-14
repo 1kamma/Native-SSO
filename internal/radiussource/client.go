@@ -22,30 +22,83 @@ func Validate(source domain.RADIUSSource) error {
 	return nil
 }
 
-func Authenticate(source domain.RADIUSSource, username, password string) error {
-	if err := Validate(source); err != nil { return err }
-	if strings.TrimSpace(username) == "" || password == "" { return fmt.Errorf("username and password are required") }
-	connection, err := net.DialTimeout("udp", source.Server, time.Duration(source.TimeoutSecs)*time.Second)
-	if err != nil { return fmt.Errorf("connect to RADIUS server: %w", err) }
-	defer connection.Close()
-	_ = connection.SetDeadline(time.Now().Add(time.Duration(source.TimeoutSecs) * time.Second))
-	packet, identifier, authenticator, err := accessRequest(username, password, []byte(source.Secret))
-	if err != nil { return err }
-	if _, err = connection.Write(packet); err != nil { return fmt.Errorf("send RADIUS Access-Request: %w", err) }
-	buffer := make([]byte, 4096)
-	length, err := connection.Read(buffer)
-	if err != nil { return fmt.Errorf("receive RADIUS response: %w", err) }
-	response := buffer[:length]
-	if err = validateResponse(response, identifier, authenticator, []byte(source.Secret)); err != nil { return err }
-	switch response[0] {
-	case 2: return nil
-	case 3: return fmt.Errorf("RADIUS Access-Reject")
-	case 11: return fmt.Errorf("RADIUS Access-Challenge is not supported for password login")
-	default: return fmt.Errorf("unexpected RADIUS response code %d", response[0])
-	}
+// Result codes of an exchange.
+const (
+	Accept    = 2
+	Reject    = 3
+	Challenge = 11
+)
+
+// Outcome is the answer to one Access-Request. For Challenge, Message is the
+// text to show the user and State must be echoed in the follow-up request.
+type Outcome struct {
+	Code    int
+	Message string
+	State   []byte
 }
 
-func accessRequest(username, password string, secret []byte) ([]byte, byte, [16]byte, error) {
+// ChallengeError is returned by Authenticate when the server wants a further
+// answer. Callers that cannot ask the user (LDAP binds, API logins) treat it as a failure.
+type ChallengeError struct{ Outcome }
+
+func (e *ChallengeError) Error() string { return "RADIUS Access-Challenge requires an interactive answer" }
+
+// Exchange sends one Access-Request. For the follow-up to a challenge, pass the
+// challenge's State and the user's answer as password.
+func Exchange(source domain.RADIUSSource, username, password string, state []byte) (Outcome, error) {
+	if err := Validate(source); err != nil { return Outcome{}, err }
+	if strings.TrimSpace(username) == "" || password == "" { return Outcome{}, fmt.Errorf("username and password are required") }
+	connection, err := net.DialTimeout("udp", source.Server, time.Duration(source.TimeoutSecs)*time.Second)
+	if err != nil { return Outcome{}, fmt.Errorf("connect to RADIUS server: %w", err) }
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(time.Duration(source.TimeoutSecs) * time.Second))
+	packet, identifier, authenticator, err := accessRequest(username, password, []byte(source.Secret), state)
+	if err != nil { return Outcome{}, err }
+	if _, err = connection.Write(packet); err != nil { return Outcome{}, fmt.Errorf("send RADIUS Access-Request: %w", err) }
+	buffer := make([]byte, 4096)
+	length, err := connection.Read(buffer)
+	if err != nil { return Outcome{}, fmt.Errorf("receive RADIUS response: %w", err) }
+	response := buffer[:length]
+	if err = validateResponse(response, identifier, authenticator, []byte(source.Secret)); err != nil { return Outcome{}, err }
+	out := Outcome{Code: int(response[0])}
+	for offset := 20; offset+2 <= len(response); {
+		l := int(response[offset+1])
+		if l < 2 || offset+l > len(response) { return Outcome{}, fmt.Errorf("invalid attribute in RADIUS response") }
+		switch response[offset] {
+		case 18: if out.Message == "" { out.Message = sanitizeMessage(response[offset+2 : offset+l]) }
+		case 24: out.State = append([]byte(nil), response[offset+2:offset+l]...)
+		}
+		offset += l
+	}
+	switch out.Code {
+	case Accept, Reject: return out, nil
+	case Challenge:
+		if len(out.State) == 0 { return Outcome{}, fmt.Errorf("RADIUS Access-Challenge without a State attribute") }
+		return out, nil
+	}
+	return Outcome{}, fmt.Errorf("unexpected RADIUS response code %d", response[0])
+}
+
+// sanitizeMessage keeps printable text from a server-supplied Reply-Message.
+func sanitizeMessage(b []byte) string {
+	out := make([]rune, 0, len(b))
+	for _, r := range string(b) { if r >= 32 && r != 127 { out = append(out, r) } }
+	if len(out) > 200 { out = out[:200] }
+	return strings.TrimSpace(string(out))
+}
+
+// Authenticate is the non-interactive check: nil only for Access-Accept.
+func Authenticate(source domain.RADIUSSource, username, password string) error {
+	out, err := Exchange(source, username, password, nil)
+	if err != nil { return err }
+	switch out.Code {
+	case Accept: return nil
+	case Challenge: return &ChallengeError{out}
+	}
+	return fmt.Errorf("RADIUS Access-Reject")
+}
+
+func accessRequest(username, password string, secret []byte, state []byte) ([]byte, byte, [16]byte, error) {
 	if len(username) > 253 { return nil, 0, [16]byte{}, fmt.Errorf("RADIUS username exceeds 253 bytes") }
 	if len(password) > 128 { return nil, 0, [16]byte{}, fmt.Errorf("RADIUS PAP password exceeds 128 bytes") }
 	var authenticator [16]byte
@@ -55,6 +108,7 @@ func accessRequest(username, password string, secret []byte) ([]byte, byte, [16]
 	encrypted := encryptPassword([]byte(password), secret, authenticator[:])
 	attributes := append([]byte{1, byte(len(username) + 2)}, []byte(username)...)
 	attributes = append(attributes, 2, byte(len(encrypted)+2)); attributes = append(attributes, encrypted...)
+	if len(state) > 0 { if len(state) > 253 { return nil, 0, authenticator, fmt.Errorf("RADIUS State exceeds 253 bytes") }; attributes = append(attributes, 24, byte(len(state)+2)); attributes = append(attributes, state...) }
 	messageOffset := 20 + len(attributes) + 2
 	attributes = append(attributes, 80, 18); attributes = append(attributes, make([]byte, 16)...)
 	packet := make([]byte, 20+len(attributes)); packet[0], packet[1] = 1, id[0]

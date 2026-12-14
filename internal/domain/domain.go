@@ -460,3 +460,9 @@ type SAMLLink struct {
 	Provisioned                         bool
 	LinkedAt                            time.Time
 }
+
+// RADIUSChallenge is an Access-Challenge from an external RADIUS source that
+// the user must answer (for example with a one-time code).
+type RADIUSChallenge struct {
+	Token, Message string
+}

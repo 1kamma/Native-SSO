@@ -2,9 +2,11 @@ package radiussource
 
 import (
 	"crypto/md5"
+	"errors"
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 
 	"nativesso/internal/domain"
@@ -37,4 +39,50 @@ func TestResponseAuthenticator(t *testing.T) {
 	digest := md5.Sum(append(append([]byte(nil), packet...), secret...)); copy(packet[4:20], digest[:])
 	if err := validateResponse(packet, 9, request, secret); err != nil { t.Fatal(err) }
 	packet[4] ^= 1; if err := validateResponse(packet, 9, request, secret); err == nil { t.Fatal("accepted invalid authenticator") }
+}
+
+func TestExchangeChallengeAndStateEcho(t *testing.T) {
+	server, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil { t.Fatal(err) }
+	defer server.Close()
+	secret := []byte("a-long-shared-secret")
+	gotState := make(chan []byte, 2)
+	reply := func(req []byte, code byte, attrs []byte) []byte {
+		r := make([]byte, 20, 20+len(attrs))
+		r[0], r[1] = code, req[1]
+		r = append(r, attrs...)
+		binary.BigEndian.PutUint16(r[2:4], uint16(len(r)))
+		copy(r[4:20], req[4:20])
+		d := md5.Sum(append(append([]byte{}, r...), secret...))
+		copy(r[4:20], d[:])
+		return r
+	}
+	go func() {
+		buf := make([]byte, 4096)
+		for i := 0; i < 3; i++ {
+			n, remote, err := server.ReadFrom(buf)
+			if err != nil { return }
+			req := append([]byte(nil), buf[:n]...)
+			var state []byte
+			for off := 20; off+2 <= n; { l := int(req[off+1]); if req[off] == 24 { state = req[off+2 : off+l] }; off += l }
+			gotState <- state
+			switch i {
+			case 0: server.WriteTo(reply(req, 11, append([]byte{18, 9, 'C', 'o', 'd', 'e', '\x00', '!', '?'}, 24, 4, 'x', 'y')), remote)
+			case 1: server.WriteTo(reply(req, 11, []byte{18, 5, 'h', 'i', '!'}), remote) // challenge without State is invalid
+			default: server.WriteTo(reply(req, 2, nil), remote)
+			}
+		}
+	}()
+	source := domain.RADIUSSource{Server: server.LocalAddr().String(), Secret: string(secret), TimeoutSecs: 2}
+	out, err := Exchange(source, "alice", "pw", nil)
+	if err != nil || out.Code != Challenge || string(out.State) != "xy" || out.Message != "Code!?" { t.Fatalf("challenge: %#v %v", out, err) }
+	if s := <-gotState; len(s) != 0 { t.Errorf("the first request carried a State: %q", s) }
+	if _, err = Exchange(source, "alice", "123456", out.State); err == nil || !strings.Contains(err.Error(), "State") { t.Errorf("a challenge without State must be refused: %v", err) }
+	if s := <-gotState; string(s) != "xy" { t.Errorf("the follow-up did not echo State: %q", s) }
+	if err = Authenticate(source, "alice", "pw"); err != nil { t.Errorf("the third response is an Accept: %v", err) }
+}
+
+func TestAuthenticateReportsChallengeAsTypedError(t *testing.T) {
+	var target *ChallengeError
+	if err := error(&ChallengeError{Outcome{Code: Challenge, State: []byte("s")}}); !errors.As(err, &target) || target.Code != Challenge { t.Error("ChallengeError does not unwrap") }
 }

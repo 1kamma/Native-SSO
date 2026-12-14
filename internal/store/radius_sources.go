@@ -3,10 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
+	"strings"
 	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/radiussource"
 )
 
 func (s *Store) ListRADIUSSources(ctx context.Context) ([]domain.RADIUSSource, error) {
@@ -80,4 +83,64 @@ func (s *Store) LinkRADIUSUser(ctx context.Context, actorID, sourceID, userID, r
 	if ldapLinks != 0 { return fmt.Errorf("an LDAP-synchronized user cannot also use a RADIUS source") }
 	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO external_radius_users(source_id,user_id) VALUES($1,$2)`), sourceID, userID); err != nil { return err }
 	return s.Audit(ctx, actorID, "radius_source.user_linked", remote, map[string]any{"source_id": sourceID, "user_id": userID})
+}
+
+const (
+	radiusSourceChallengeLifetime = 3 * time.Minute
+	maxRADIUSSourceRounds         = 3
+)
+
+// storeRADIUSChallenge remembers a pending challenge and returns its one-time token.
+func (s *Store) storeRADIUSChallenge(ctx context.Context, sourceID, username, userID string, out radiussource.Outcome, rounds int) (*domain.RADIUSChallenge, error) {
+	if rounds > maxRADIUSSourceRounds { return nil, fmt.Errorf("too many challenge rounds") }
+	token, err := randomToken(32)
+	if err != nil { return nil, err }
+	message := out.Message
+	if message == "" { message = "Enter your authentication code" }
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO radius_source_challenges(token_hash,source_id,username,user_id,state,message,rounds,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`),
+		hash(token), sourceID, username, userID, base64.StdEncoding.EncodeToString(out.State), message, rounds, time.Now().UTC().Add(radiusSourceChallengeLifetime)); err != nil { return nil, err }
+	return &domain.RADIUSChallenge{Token: token, Message: message}, nil
+}
+
+// ContinueRADIUSChallenge sends the user's answer to the external server with the
+// stored State. Each token works once, so a wrong answer ends the attempt and the
+// user must start again from the password. It returns the user (accept), a new
+// challenge (the server asked again) or an error (reject), plus the username for
+// failure accounting.
+func (s *Store) ContinueRADIUSChallenge(ctx context.Context, token, answer string) (domain.User, *domain.RADIUSChallenge, string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return domain.User{}, nil, "", err }
+	defer tx.Rollback()
+	var sourceID, username, userID, state string
+	var rounds int
+	var expires time.Time
+	if err = tx.QueryRowContext(ctx, s.query(`SELECT source_id,username,user_id,state,rounds,expires_at FROM radius_source_challenges WHERE token_hash=$1`), hash(token)).Scan(&sourceID, &username, &userID, &state, &rounds, &expires); err != nil { return domain.User{}, nil, "", fmt.Errorf("the verification request expired; sign in again") }
+	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM radius_source_challenges WHERE token_hash=$1`), hash(token))
+	if err != nil { return domain.User{}, nil, "", err }
+	if n, _ := result.RowsAffected(); n != 1 || !expires.After(time.Now().UTC()) { return domain.User{}, nil, "", fmt.Errorf("the verification request expired; sign in again") }
+	if err = tx.Commit(); err != nil { return domain.User{}, nil, "", err }
+
+	source, err := s.RADIUSSource(ctx, sourceID)
+	if err != nil || !source.Active { return domain.User{}, nil, username, fmt.Errorf("invalid credentials") }
+	raw, err := base64.StdEncoding.DecodeString(state)
+	if err != nil { return domain.User{}, nil, username, err }
+	out, err := radiussource.Exchange(source, username, strings.TrimSpace(answer), raw)
+	if err != nil { return domain.User{}, nil, username, fmt.Errorf("invalid credentials") }
+	switch out.Code {
+	case radiussource.Challenge:
+		ch, cerr := s.storeRADIUSChallenge(ctx, sourceID, username, userID, out, rounds+1)
+		if cerr != nil { return domain.User{}, nil, username, fmt.Errorf("invalid credentials") }
+		return domain.User{}, ch, username, nil
+	case radiussource.Accept:
+		if userID == "" {
+			provisioned, perr := s.ProvisionRADIUSUser(ctx, sourceID, username)
+			if perr != nil { return domain.User{}, nil, username, fmt.Errorf("invalid credentials") }
+			_ = s.Audit(ctx, provisioned.ID, "radius_source.user_provisioned", "", map[string]any{"source_id": sourceID})
+			return provisioned, nil, username, nil
+		}
+		var user domain.User
+		if err = s.db.QueryRowContext(ctx, s.query(`SELECT id,username,email,display_name,is_admin,active,created_at FROM users WHERE id=$1 AND active=true`), userID).Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt); err != nil { return domain.User{}, nil, username, fmt.Errorf("invalid credentials") }
+		return user, nil, username, nil
+	}
+	return domain.User{}, nil, username, fmt.Errorf("invalid credentials")
 }

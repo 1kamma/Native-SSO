@@ -42,6 +42,8 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error)
+	ContinueRADIUSChallenge(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, string, error)
 	LoginBlocked(context.Context, string, string) (time.Duration, error)
 	RecordLoginFailure(context.Context, string, string) error
 	RecordLoginSuccess(context.Context, string, string, string, string, bool) error
@@ -383,6 +385,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /setup", h.setupPost)
 	h.mux.HandleFunc("GET /login", h.loginGet)
 	h.mux.HandleFunc("POST /login", h.loginPost)
+	h.mux.HandleFunc("POST /login/challenge", h.loginChallengePost)
 	h.mux.HandleFunc("GET /login/forgot", h.forgotGet)
 	h.mux.HandleFunc("POST /login/forgot", h.forgotPost)
 	h.mux.HandleFunc("GET /login/reset", h.resetGet)
@@ -537,7 +540,8 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Too many failed attempts. Try again in " + wait.Round(time.Minute+time.Second).String() + "."}))
 		return
 	}
-	user, err := h.backend.Authenticate(r.Context(), r.FormValue("username"), r.FormValue("password"))
+	user, challenge, err := h.backend.AuthenticateInteractive(r.Context(), r.FormValue("username"), r.FormValue("password"))
+	if err == nil && challenge != nil { h.showRADIUSChallenge(w, r, challenge, next); return }
 	if err != nil {
 		_ = h.backend.RecordLoginFailure(r.Context(), r.FormValue("username"), r.RemoteAddr)
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
