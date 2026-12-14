@@ -229,3 +229,10 @@ CREATE TABLE IF NOT EXISTS oidc_claim_mappings (
     PRIMARY KEY (client_id, claim)
 );
 INSERT INTO nativesso_schema(version) VALUES (14) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS role_permission_scopes (
+    role_id text NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    permission text NOT NULL, resource_kind text NOT NULL, resource_id text NOT NULL,
+    PRIMARY KEY (role_id, permission, resource_kind, resource_id)
+);
+CREATE INDEX IF NOT EXISTS role_permission_scopes_lookup_idx ON role_permission_scopes(permission,resource_kind,resource_id);
+INSERT INTO nativesso_schema(version) VALUES (15) ON CONFLICT (version) DO NOTHING;

@@ -225,3 +225,12 @@ type RefreshGrant struct {
 	Scope     string
 	ExpiresAt time.Time
 }
+
+// Scope describes which resources of one kind a user may act on.
+type Scope struct {
+	All bool
+	IDs map[string]bool
+}
+
+func (s Scope) Allows(id string) bool { return s.All || s.IDs[id] }
+func (s Scope) Any() bool             { return s.All || len(s.IDs) > 0 }

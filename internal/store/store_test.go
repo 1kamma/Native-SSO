@@ -314,3 +314,47 @@ func TestSQLiteNestedGroupsRBACAndServiceAccounts(t *testing.T) {
 	events, err := database.ListAuditEvents(ctx, 100)
 	if err != nil || len(events) < 6 { t.Fatalf("audit events: %d %v", len(events), err) }
 }
+
+func TestSQLiteScopedPermissions(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "scoped.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if err = database.CreateInitialAdmin(ctx, "admin", "admin@example.com", "Administrator", "correct horse battery staple", "127.0.0.1:1"); err != nil { t.Fatal(err) }
+	admin, err := database.Authenticate(ctx, "admin", "correct horse battery staple")
+	if err != nil { t.Fatal(err) }
+	if err = database.CreateUser(ctx, admin.ID, "bob", "bob@example.com", "Bob", "another secure password", "127.0.0.1:1"); err != nil { t.Fatal(err) }
+	users, _ := database.ListUsers(ctx)
+	var bob domain.User
+	for _, u := range users { if u.Username == "bob" { bob = u } }
+	appA, _, err := database.CreateOIDCClient(ctx, admin.ID, "A", []string{"https://a.example/cb"}, true, "")
+	if err != nil { t.Fatal(err) }
+	appB, _, err := database.CreateOIDCClient(ctx, admin.ID, "B", []string{"https://b.example/cb"}, true, "")
+	if err != nil { t.Fatal(err) }
+	for _, name := range []string{"Parent", "Child", "Other"} { if err = database.CreateGroup(ctx, admin.ID, name, "", ""); err != nil { t.Fatal(err) } }
+	groups, _ := database.ListGroups(ctx)
+	ids := map[string]string{}
+	for _, g := range groups { ids[g.Name] = g.ID }
+	if err = database.AddGroupChild(ctx, admin.ID, ids["Parent"], ids["Child"], ""); err != nil { t.Fatal(err) }
+
+	if err = database.CreateRole(ctx, admin.ID, "bad", "", []string{"applications.read@application:missing"}, ""); err == nil { t.Fatal("accepted unknown resource") }
+	if err = database.CreateRole(ctx, admin.ID, "bad", "", []string{"users.read@group:" + ids["Parent"]}, ""); err == nil { t.Fatal("accepted unscopable permission") }
+	perms := []string{"applications.write@application:" + appA.ID, "groups.write@group:" + ids["Parent"]}
+	if err = database.CreateRole(ctx, admin.ID, "Scoped", "", perms, ""); err != nil { t.Fatal(err) }
+	roles, _ := database.ListRoles(ctx)
+	if len(roles) != 1 || len(roles[0].Permissions) != 2 { t.Fatalf("roles: %#v", roles) }
+	if err = database.AssignRole(ctx, admin.ID, roles[0].ID, "user", bob.ID, ""); err != nil { t.Fatal(err) }
+
+	if ok, _ := database.HasPermission(ctx, bob.ID, "applications.write"); ok { t.Fatal("scoped grant acted as global") }
+	if ok, err := database.HasPermissionOn(ctx, bob.ID, "applications.write", "application", appA.ID); err != nil || !ok { t.Fatalf("app A denied: %v", err) }
+	if ok, _ := database.HasPermissionOn(ctx, bob.ID, "applications.write", "application", appB.ID); ok { t.Fatal("app B allowed") }
+	if ok, _ := database.HasPermissionOn(ctx, bob.ID, "applications.read", "application", appA.ID); ok { t.Fatal("write grant implied read") }
+	for _, name := range []string{"Parent", "Child"} {
+		if ok, _ := database.HasPermissionOn(ctx, bob.ID, "groups.write", "group", ids[name]); !ok { t.Fatalf("%s denied", name) }
+	}
+	if ok, _ := database.HasPermissionOn(ctx, bob.ID, "groups.write", "group", ids["Other"]); ok { t.Fatal("unrelated group allowed") }
+	scope, err := database.ScopeFor(ctx, bob.ID, "groups.write", "group")
+	if err != nil || scope.All || len(scope.IDs) != 2 { t.Fatalf("scope: %#v %v", scope, err) }
+	if ok, _ := database.HasPermissionOn(ctx, admin.ID, "applications.write", "application", appB.ID); !ok { t.Fatal("administrator lost global access") }
+}

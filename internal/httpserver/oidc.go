@@ -163,12 +163,20 @@ func (h *handler) userinfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) applications(w http.ResponseWriter, r *http.Request) {
-	session, allowed, err := h.permission(r, "applications.read")
+	session, scope, err := h.scoped(r, "applications.read", "application")
 	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
-	clients, err := h.backend.ListOIDCClients(r.Context())
+	if !scope.Any() { h.rejectAdmin(w, r, session); return }
+	clients, err := h.visibleClients(r, scope)
 	if err != nil { h.internalError(w, err); return }
 	h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken})
+}
+
+func (h *handler) visibleClients(r *http.Request, scope domain.Scope) ([]domain.OIDCClient, error) {
+	clients, err := h.backend.ListOIDCClients(r.Context())
+	if err != nil || scope.All { return clients, err }
+	visible := clients[:0:0]
+	for _, client := range clients { if scope.Allows(client.ID) { visible = append(visible, client) } }
+	return visible, nil
 }
 
 func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
@@ -185,8 +193,9 @@ func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) setClaimMapping(w http.ResponseWriter, r *http.Request) {
-	session, allowed, permissionErr := h.permission(r, "applications.write")
+	session, scope, permissionErr := h.scoped(r, "applications.write", "application")
 	if permissionErr != nil { h.internalError(w, permissionErr); return }
+	allowed := scope.Allows(r.FormValue("client_id"))
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	var err error
 	if r.FormValue("action") == "delete" {
@@ -195,7 +204,8 @@ func (h *handler) setClaimMapping(w http.ResponseWriter, r *http.Request) {
 		err = h.backend.SetClaimMapping(r.Context(), session.User.ID, r.FormValue("client_id"), r.FormValue("claim"), r.FormValue("source"), r.FormValue("value"), r.RemoteAddr)
 	}
 	if err != nil {
-		clients, listErr := h.backend.ListOIDCClients(r.Context())
+		readScope, _ := h.backend.ScopeFor(r.Context(), session.User.ID, "applications.read", "application")
+		clients, listErr := h.visibleClients(r, readScope)
 		if listErr != nil { h.internalError(w, listErr); return }
 		w.WriteHeader(http.StatusBadRequest)
 		h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken, Error: err.Error()})

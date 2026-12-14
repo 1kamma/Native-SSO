@@ -14,13 +14,36 @@ func (h *handler) permission(r *http.Request, name string) (domain.Session, bool
 	return session, allowed, err
 }
 
-func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
-	session, allowed, err := h.permission(r, "groups.read")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+// scoped resolves the caller's scope for a permission on a resource kind.
+func (h *handler) scoped(r *http.Request, permission, kind string) (domain.Session, domain.Scope, error) {
+	session, ok := currentSession(r)
+	if !ok { return domain.Session{}, domain.Scope{}, nil }
+	scope, err := h.backend.ScopeFor(r.Context(), session.User.ID, permission, kind)
+	return session, scope, err
+}
+
+// visibleGroups lists the groups the caller may read.
+func (h *handler) visibleGroups(r *http.Request, scope domain.Scope) ([]domain.Group, []domain.User, error) {
 	groups, err := h.backend.ListGroups(r.Context())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil { return nil, nil, err }
+	if !scope.All {
+		visible := groups[:0:0]
+		for _, group := range groups { if scope.Allows(group.ID) { visible = append(visible, group) } }
+		groups = visible
+	}
+	// Users are listed for callers who can manage at least one group, so they can pick members.
+	session, _ := currentSession(r)
+	writable, err := h.backend.ScopeFor(r.Context(), session.User.ID, "groups.write", "group")
+	if err != nil || !writable.Any() { return groups, nil, err }
 	users, err := h.backend.ListUsers(r.Context())
+	return groups, users, err
+}
+
+func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
+	session, scope, err := h.scoped(r, "groups.read", "group")
+	if err != nil { h.internalError(w, err); return }
+	if !scope.Any() { h.rejectAdmin(w, r, session); return }
+	groups, users, err := h.visibleGroups(r, scope)
 	if err != nil { h.internalError(w, err); return }
 	h.render(w, "groups.html", page{Title: "Groups", User: &session.User, Groups: groups, Users: users, CSRF: session.CSRFToken})
 }
@@ -35,8 +58,9 @@ func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) addGroupMember(w http.ResponseWriter, r *http.Request) {
-	session, allowed, err := h.permission(r, "groups.write")
+	session, scope, err := h.scoped(r, "groups.write", "group")
 	if err != nil { h.internalError(w, err); return }
+	allowed := scope.Allows(r.FormValue("group_id"))
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	err = h.backend.AddGroupMember(r.Context(), session.User.ID, r.FormValue("group_id"), r.FormValue("user_id"), r.RemoteAddr)
 	if err != nil { h.renderGroupsError(w, r, session, err); return }
@@ -44,8 +68,10 @@ func (h *handler) addGroupMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) addGroupChild(w http.ResponseWriter, r *http.Request) {
-	session, allowed, err := h.permission(r, "groups.write")
+	session, scope, err := h.scoped(r, "groups.write", "group")
 	if err != nil { h.internalError(w, err); return }
+	// Both ends must be writable so a scoped admin cannot pull outside groups in or push groups out.
+	allowed := scope.Allows(r.FormValue("parent_group_id")) && scope.Allows(r.FormValue("child_group_id"))
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	err = h.backend.AddGroupChild(r.Context(), session.User.ID, r.FormValue("parent_group_id"), r.FormValue("child_group_id"), r.RemoteAddr)
 	if err != nil { h.renderGroupsError(w, r, session, err); return }
@@ -53,8 +79,8 @@ func (h *handler) addGroupChild(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) renderGroupsError(w http.ResponseWriter, r *http.Request, session domain.Session, problem error) {
-	groups, _ := h.backend.ListGroups(r.Context())
-	users, _ := h.backend.ListUsers(r.Context())
+	scope, _ := h.backend.ScopeFor(r.Context(), session.User.ID, "groups.read", "group")
+	groups, users, _ := h.visibleGroups(r, scope)
 	h.render(w, "groups.html", page{Title: "Groups", User: &session.User, Groups: groups, Users: users, CSRF: session.CSRFToken, Error: problem.Error()})
 }
 
@@ -90,7 +116,8 @@ func (h *handler) rolePage(r *http.Request, session domain.Session) (page, error
 	users, err := h.backend.ListUsers(r.Context()); if err != nil { return page{}, err }
 	groups, err := h.backend.ListGroups(r.Context()); if err != nil { return page{}, err }
 	accounts, err := h.backend.ListServiceAccounts(r.Context()); if err != nil { return page{}, err }
-	return page{Title: "Roles", User: &session.User, Roles: roles, Users: users, Groups: groups, ServiceAccounts: accounts, CSRF: session.CSRFToken}, nil
+	clients, err := h.backend.ListOIDCClients(r.Context()); if err != nil { return page{}, err }
+	return page{Title: "Roles", User: &session.User, Roles: roles, Users: users, Groups: groups, ServiceAccounts: accounts, Clients: clients, CSRF: session.CSRFToken}, nil
 }
 
 func (h *handler) serviceAccounts(w http.ResponseWriter, r *http.Request) {

@@ -92,6 +92,12 @@ func (s *Store) ListRoles(ctx context.Context) ([]domain.Role, error) {
 		queryErr = permissionRows.Err()
 		permissionRows.Close()
 		if queryErr != nil { return nil, queryErr }
+		scopeRows, queryErr := s.db.QueryContext(ctx, s.query(`SELECT permission,resource_kind,resource_id FROM role_permission_scopes WHERE role_id=$1 ORDER BY permission,resource_kind,resource_id`), roles[index].ID)
+		if queryErr != nil { return nil, queryErr }
+		for scopeRows.Next() { var g scopedPermission; if queryErr = scopeRows.Scan(&g.permission, &g.kind, &g.id); queryErr != nil { scopeRows.Close(); return nil, queryErr }; roles[index].Permissions = append(roles[index].Permissions, g.String()) }
+		queryErr = scopeRows.Err()
+		scopeRows.Close()
+		if queryErr != nil { return nil, queryErr }
 	}
 	return roles, nil
 }
@@ -99,8 +105,17 @@ func (s *Store) ListRoles(ctx context.Context) ([]domain.Role, error) {
 func (s *Store) CreateRole(ctx context.Context, actorID, name, description string, permissions []string, remote string) error {
 	name, description = strings.TrimSpace(name), strings.TrimSpace(description)
 	if name == "" { return fmt.Errorf("role name is required") }
-	permissions = uniquePermissions(permissions)
-	if len(permissions) == 0 { return fmt.Errorf("at least one permission is required") }
+	var scoped []scopedPermission
+	var global []string
+	for _, value := range permissions {
+		if strings.Contains(value, "@") {
+			grant, err := s.parseScopedPermission(ctx, value)
+			if err != nil { return err }
+			scoped = append(scoped, grant)
+		} else { global = append(global, value) }
+	}
+	permissions = uniquePermissions(global)
+	if len(permissions) == 0 && len(scoped) == 0 { return fmt.Errorf("at least one permission is required") }
 	id, err := randomUUID()
 	if err != nil { return err }
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -109,6 +124,10 @@ func (s *Store) CreateRole(ctx context.Context, actorID, name, description strin
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO roles(id,name,description) VALUES($1,$2,$3)`), id, name, description); err != nil { return err }
 	for _, permission := range permissions {
 		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO role_permissions(role_id,permission) VALUES($1,$2)`), id, permission); err != nil { return err }
+	}
+	for _, grant := range scoped {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO role_permission_scopes(role_id,permission,resource_kind,resource_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`), id, grant.permission, grant.kind, grant.id); err != nil { return err }
+		permissions = append(permissions, grant.String())
 	}
 	if err = tx.Commit(); err != nil { return err }
 	return s.Audit(ctx, actorID, "role.created", remote, map[string]any{"role_id": id, "name": name, "permissions": permissions})
@@ -198,4 +217,57 @@ func uniquePermissions(values []string) []string {
 	var result []string
 	for _, value := range values { value = strings.TrimSpace(value); if allowedPermissions[value] && !seen[value] { seen[value] = true; result = append(result, value) } }
 	return result
+}
+
+// scopedPermission grants a permission on a single resource instead of globally.
+type scopedPermission struct{ permission, kind, id string }
+
+func (g scopedPermission) String() string { return g.permission + "@" + g.kind + ":" + g.id }
+
+// scopableKinds maps each resource kind to the permissions that may be scoped
+// to it. group scopes cover the group and every nested child group.
+var scopableKinds = map[string]map[string]bool{
+	"application": {"applications.read": true, "applications.write": true},
+	"group":       {"groups.read": true, "groups.write": true},
+}
+
+func (s *Store) parseScopedPermission(ctx context.Context, value string) (scopedPermission, error) {
+	permission, resource, _ := strings.Cut(strings.TrimSpace(value), "@")
+	kind, id, ok := strings.Cut(resource, ":")
+	if !ok || id == "" || !scopableKinds[kind][permission] { return scopedPermission{}, fmt.Errorf("invalid scoped permission %q", value) }
+	var found int
+	table := map[string]string{"application": "oidc_clients", "group": "groups"}[kind]
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM `+table+` WHERE id=$1`), id).Scan(&found); err != nil { return scopedPermission{}, err }
+	if found == 0 { return scopedPermission{}, fmt.Errorf("%s %q does not exist", kind, id) }
+	return scopedPermission{permission, kind, id}, nil
+}
+
+// ScopeFor returns the resources of a kind on which the user holds permission,
+// from global grants or role-scoped grants held directly or via groups.
+func (s *Store) ScopeFor(ctx context.Context, userID, permission, kind string) (domain.Scope, error) {
+	all, err := s.HasPermission(ctx, userID, permission)
+	if err != nil || all { return domain.Scope{All: all}, err }
+	scope := domain.Scope{IDs: map[string]bool{}}
+	if !scopableKinds[kind][permission] { return scope, nil }
+	rows, err := s.db.QueryContext(ctx, s.query(`WITH RECURSIVE effective_groups(id) AS (
+        SELECT group_id FROM group_memberships WHERE user_id=$1
+        UNION SELECT p.parent_group_id FROM group_parents p JOIN effective_groups g ON p.child_group_id=g.id
+    ), granted(resource_id) AS (
+        SELECT sc.resource_id FROM user_roles ur JOIN role_permission_scopes sc ON sc.role_id=ur.role_id WHERE ur.user_id=$1 AND sc.permission=$2 AND sc.resource_kind=$3
+        UNION SELECT sc.resource_id FROM group_roles gr JOIN effective_groups eg ON eg.id=gr.group_id JOIN role_permission_scopes sc ON sc.role_id=gr.role_id WHERE sc.permission=$2 AND sc.resource_kind=$3
+    ), expanded(resource_id) AS (
+        SELECT resource_id FROM granted
+        UNION SELECT p.child_group_id FROM group_parents p JOIN expanded e ON p.parent_group_id=e.resource_id WHERE CAST($3 AS text)='group'
+    ) SELECT resource_id FROM expanded`), userID, permission, kind)
+	if err != nil { return domain.Scope{}, err }
+	defer rows.Close()
+	for rows.Next() { var id string; if err = rows.Scan(&id); err != nil { return domain.Scope{}, err }; scope.IDs[id] = true }
+	return scope, rows.Err()
+}
+
+// HasPermissionOn reports whether the user holds permission globally or scoped
+// to the given resource.
+func (s *Store) HasPermissionOn(ctx context.Context, userID, permission, kind, id string) (bool, error) {
+	scope, err := s.ScopeFor(ctx, userID, permission, kind)
+	return err == nil && scope.Allows(id), err
 }

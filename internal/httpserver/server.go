@@ -40,6 +40,7 @@ type Backend interface {
 	CreateRole(context.Context, string, string, string, []string, string) error
 	AssignRole(context.Context, string, string, string, string, string) error
 	HasPermission(context.Context, string, string) (bool, error)
+	ScopeFor(context.Context, string, string, string) (domain.Scope, error)
 	ListServiceAccounts(context.Context) ([]domain.ServiceAccount, error)
 	CreateServiceAccount(context.Context, string, string, string, string) (domain.ServiceAccount, string, error)
 	ServiceAccountByToken(context.Context, string) (domain.ServiceAccount, []string, error)
@@ -390,5 +391,7 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 	} {
 		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
 	}
+	if scope, err := h.backend.ScopeFor(ctx, userID, "groups.read", "group"); err == nil && scope.Any() { return "/admin/groups" }
+	if scope, err := h.backend.ScopeFor(ctx, userID, "applications.read", "application"); err == nil && scope.Any() { return "/admin/applications" }
 	return "/admin"
 }

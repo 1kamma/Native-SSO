@@ -12,7 +12,7 @@ Status is taken from the roadmap text only; verify against code before starting 
 ## Milestone 1 — finish
 
 - [x] Token revocation for OIDC access/refresh tokens (RFC 7009); service-account token revocation still open
-- [ ] Finer resource constraints in RBAC
+- [x] Finer resource constraints in RBAC (per-application and per-group scoped grants; users, service accounts and LDAP/RADIUS still global-only)
 - [x] Configurable OIDC claims mappings (per-application, plus `groups` scope)
 - [ ] Account recovery (password reset flow)
 - [ ] Bootstrap CLI and embedded administrator UI (confirm completeness)
