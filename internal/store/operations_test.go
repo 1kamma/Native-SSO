@@ -66,15 +66,15 @@ func TestSigningKeyRotationKeepsOldKeysPublishedThenPrunes(t *testing.T) {
 	if len(keys) != 2 || keys[0].KID != newKID || keys[1].KID != oldKID { t.Fatalf("both keys must be published, newest first: %v", keys) }
 
 	if n, _ := database.PruneRetiredSigningKeys(ctx); n != 0 { t.Error("the old key was pruned inside its grace period") }
-	database.db.ExecContext(ctx, `UPDATE oidc_signing_keys SET created_at=? WHERE kid=?`, time.Now().Add(-25*time.Hour).UTC(), newKID)
-	database.db.ExecContext(ctx, `UPDATE oidc_signing_keys SET created_at=? WHERE kid=?`, time.Now().Add(-48*time.Hour).UTC(), oldKID)
+	database.db.ExecContext(ctx, database.tq(`UPDATE oidc_signing_keys SET created_at=? WHERE kid=?`), time.Now().Add(-25*time.Hour).UTC(), newKID)
+	database.db.ExecContext(ctx, database.tq(`UPDATE oidc_signing_keys SET created_at=? WHERE kid=?`), time.Now().Add(-48*time.Hour).UTC(), oldKID)
 	if n, err := database.PruneRetiredSigningKeys(ctx); err != nil || n != 1 { t.Fatalf("prune: %d %v", n, err) }
 	if keys, _ = database.SigningPublicKeys(ctx); len(keys) != 1 || keys[0].KID != newKID { t.Fatalf("after prune: %v", keys) }
 
 	// the scheduled task rotates only when the newest key is old enough
 	msg, err := database.runKeyRotation(ctx, 90)
 	if err != nil || !bytesContains(msg, "days old") { t.Errorf("young key: %q %v", msg, err) }
-	database.db.ExecContext(ctx, `UPDATE oidc_signing_keys SET created_at=?`, time.Now().Add(-100*24*time.Hour).UTC())
+	database.db.ExecContext(ctx, database.tq(`UPDATE oidc_signing_keys SET created_at=?`), time.Now().Add(-100*24*time.Hour).UTC())
 	if msg, err = database.runKeyRotation(ctx, 90); err != nil || !bytesContains(msg, "rotated") { t.Errorf("old key: %q %v", msg, err) }
 	if _, kid2, _ := database.SigningKey(ctx); kid2 == newKID { t.Error("the task did not rotate an old key") }
 }
@@ -103,7 +103,7 @@ func TestEncryptionKeyRotationReencryptsMFASecrets(t *testing.T) {
 
 	// with the old key the data no longer decrypts; with the new key it does
 	var ct, nonce []byte
-	database.db.QueryRowContext(ctx, `SELECT totp_ciphertext,totp_nonce FROM user_mfa WHERE user_id=?`, admin.ID).Scan(&ct, &nonce)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT totp_ciphertext,totp_nonce FROM user_mfa WHERE user_id=?`), admin.ID).Scan(&ct, &nonce)
 	if _, err = database.decryptMFASecret(admin.ID, ct, nonce); err == nil { t.Error("the old key still decrypts after rotation") }
 	database.SetEncryptionKey(newKey)
 	got, err := database.decryptMFASecret(admin.ID, ct, nonce)

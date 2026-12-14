@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,7 @@ import (
 func openTestStore(t *testing.T, name string) *Store {
 	t.Helper()
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), name))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	t.Cleanup(database.Close)
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -34,17 +33,17 @@ func TestScheduledTasksCleanupLeasesAndRetention(t *testing.T) {
 	// expired and live data
 	expired, live := time.Now().Add(-time.Hour).UTC(), time.Now().Add(time.Hour).UTC()
 	for i, exp := range []time.Time{expired, live} {
-		if _, err = database.db.ExecContext(ctx, `INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at) VALUES(?,?,?,?)`, []byte{byte(i)}, admin.ID, "c", exp); err != nil { t.Fatal(err) }
+		if _, err = database.db.ExecContext(ctx, database.tq(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at) VALUES(?,?,?,?)`), []byte{byte(i)}, admin.ID, "c", exp); err != nil { t.Fatal(err) }
 	}
 	old := time.Now().AddDate(0, 0, -60).UTC()
-	if _, err = database.db.ExecContext(ctx, `INSERT INTO email_outbox(id,to_address,subject,body,status,sent_at) VALUES('old','a@example.com','s','b','sent',?)`, old); err != nil { t.Fatal(err) }
-	if _, err = database.db.ExecContext(ctx, `INSERT INTO audit_events(event_type,occurred_at,payload) VALUES('ancient',?,'{}')`, time.Now().AddDate(-3, 0, 0).UTC()); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`INSERT INTO email_outbox(id,to_address,subject,body,status,sent_at) VALUES('old','a@example.com','s','b','sent',?)`), old); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`INSERT INTO audit_events(event_type,occurred_at,payload) VALUES('ancient',?,'{}')`), time.Now().AddDate(-3, 0, 0).UTC()); err != nil { t.Fatal(err) }
 
 	if err = database.RunDueScheduledTasks(ctx, "w1", time.Minute); err != nil { t.Fatal(err) }
 	var sessions, mails, ancient int
-	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`).Scan(&sessions)
-	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM email_outbox`).Scan(&mails)
-	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE event_type='ancient'`).Scan(&ancient)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT COUNT(*) FROM sessions`)).Scan(&sessions)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT COUNT(*) FROM email_outbox`)).Scan(&mails)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT COUNT(*) FROM audit_events WHERE event_type='ancient'`)).Scan(&ancient)
 	if sessions != 1 || mails != 0 { t.Fatalf("cleanup left sessions=%d mails=%d", sessions, mails) }
 	if ancient != 1 { t.Fatal("audit-retention is disabled by default and must not delete anything") }
 	tasks, _ = database.ListScheduledTasks(ctx)
@@ -63,16 +62,16 @@ func TestScheduledTasksCleanupLeasesAndRetention(t *testing.T) {
 	if err = database.UpdateScheduledTask(ctx, admin.ID, "missing", true, 60, 1, ""); err == nil { t.Fatal("updated a missing task") }
 	if err = database.RunScheduledTaskNow(ctx, admin.ID, "audit-retention", ""); err != nil { t.Fatal(err) }
 	if err = database.RunDueScheduledTasks(ctx, "w1", time.Minute); err != nil { t.Fatal(err) }
-	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE event_type='ancient'`).Scan(&ancient)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT COUNT(*) FROM audit_events WHERE event_type='ancient'`)).Scan(&ancient)
 	if ancient != 0 { t.Fatal("audit retention did not run") }
 
 	// a leased task is not claimed by another worker
-	if _, err = database.db.ExecContext(ctx, `UPDATE scheduled_tasks SET next_run_at=?, lease_owner='w9', lease_until=? WHERE name='cleanup'`, expired, live); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE scheduled_tasks SET next_run_at=?, lease_owner='w9', lease_until=? WHERE name='cleanup'`), expired, live); err != nil { t.Fatal(err) }
 	var lastRun sql.NullTime
-	database.db.QueryRowContext(ctx, `SELECT last_run_at FROM scheduled_tasks WHERE name='cleanup'`).Scan(&lastRun)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT last_run_at FROM scheduled_tasks WHERE name='cleanup'`)).Scan(&lastRun)
 	if err = database.RunDueScheduledTasks(ctx, "w1", time.Minute); err != nil { t.Fatal(err) }
 	var after2 sql.NullTime
-	database.db.QueryRowContext(ctx, `SELECT last_run_at FROM scheduled_tasks WHERE name='cleanup'`).Scan(&after2)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT last_run_at FROM scheduled_tasks WHERE name='cleanup'`)).Scan(&after2)
 	if !after2.Time.Equal(lastRun.Time) { t.Fatal("a task leased by another worker was run") }
 }
 
@@ -95,26 +94,26 @@ func TestNotificationRulesDispatchToEmailAndWebhook(t *testing.T) {
 	rules, _ := database.ListNotificationRules(ctx)
 	for _, r := range rules { if r.Name == "paused" { if err := database.SetNotificationRuleActive(ctx, admin.ID, r.ID, false, ""); err != nil { t.Fatal(err) } } }
 	drain := func() {
-		database.db.ExecContext(ctx, `DELETE FROM email_outbox`)
-		database.db.ExecContext(ctx, `DELETE FROM webhook_outbox`)
+		database.db.ExecContext(ctx, database.tq(`DELETE FROM email_outbox`))
+		database.db.ExecContext(ctx, database.tq(`DELETE FROM webhook_outbox`))
 	}
 	drain()
 
 	if err := database.CreateUser(ctx, admin.ID, "frank", "f@example.com", "Frank", "frank original password", ""); err != nil { t.Fatal(err) } // audits user.created
 	var mailTo, mailSubject string
-	if err := database.db.QueryRowContext(ctx, `SELECT to_address,subject FROM email_outbox`).Scan(&mailTo, &mailSubject); err != nil || mailTo != "ops@example.com" || !strings.Contains(mailSubject, "user.created") { t.Fatalf("email rule: %q %q %v", mailTo, mailSubject, err) }
+	if err := database.db.QueryRowContext(ctx, database.tq(`SELECT to_address,subject FROM email_outbox`)).Scan(&mailTo, &mailSubject); err != nil || mailTo != "ops@example.com" || !strings.Contains(mailSubject, "user.created") { t.Fatalf("email rule: %q %q %v", mailTo, mailSubject, err) }
 	hook, err := database.ClaimDueWebhook(ctx, "w", time.Minute)
 	if err != nil || !strings.Contains(hook.Body, `"event":"user.created"`) || hook.Secret != "s3cret" { t.Fatalf("webhook rule: %#v %v", hook, err) }
 	var n int
-	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM email_outbox WHERE to_address='never@example.com'`).Scan(&n)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT COUNT(*) FROM email_outbox WHERE to_address='never@example.com'`)).Scan(&n)
 	if n != 0 { t.Fatal("a paused rule fired") }
 
 	// the wildcard webhook rule sees events the email rule ignores, and delivery does not recurse
 	drain()
 	if err = database.CreateGroup(ctx, admin.ID, "g", "", ""); err != nil { t.Fatal(err) }
-	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM email_outbox`).Scan(&n)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT COUNT(*) FROM email_outbox`)).Scan(&n)
 	if n != 0 { t.Fatalf("user.* matched group.created") }
-	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM webhook_outbox`).Scan(&n)
+	database.db.QueryRowContext(ctx, database.tq(`SELECT COUNT(*) FROM webhook_outbox`)).Scan(&n)
 	if n != 1 { t.Fatalf("webhook queue has %d messages, want exactly 1 (no feedback loop)", n) }
 
 	// retry bookkeeping

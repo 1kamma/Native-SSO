@@ -2,19 +2,18 @@ package blueprint
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"nativesso/internal/store"
+	"nativesso/internal/testdb"
 )
 
 func newDB(t *testing.T) (*store.Store, string) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := store.Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "bp.db"))
-	if err != nil { t.Fatal(err) }
-	t.Cleanup(db.Close)
+	db := testdb.Open(t)
+	var err error
 	if err = db.Migrate(ctx); err != nil { t.Fatal(err) }
 	if err = db.CreateInitialAdmin(ctx, "admin", "a@example.com", "Admin", "correct horse battery staple", ""); err != nil { t.Fatal(err) }
 	if err = db.CreateUser(ctx, "", "alice", "alice@example.com", "Alice", "alice original password", ""); err != nil { t.Fatal(err) }

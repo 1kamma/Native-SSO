@@ -13,7 +13,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +21,7 @@ import (
 	"nativesso/internal/domain"
 	protocol "nativesso/internal/oidc"
 	"nativesso/internal/store"
+	"nativesso/internal/testdb"
 )
 
 type oidcFixture struct {
@@ -40,9 +40,8 @@ type oidcFixture struct {
 func newOIDCFixture(t *testing.T) *oidcFixture {
 	t.Helper()
 	ctx := context.Background()
-	database, err := store.Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "e2e.db"))
-	if err != nil { t.Fatal(err) }
-	t.Cleanup(database.Close)
+	database := testdb.Open(t)
+	var err error
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
 	if err = database.CreateInitialAdmin(ctx, "admin", "admin@example.com", "Administrator", "correct horse battery staple", "127.0.0.1:1"); err != nil { t.Fatal(err) }
 	admin, err := database.Authenticate(ctx, "admin", "correct horse battery staple")

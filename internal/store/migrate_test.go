@@ -7,14 +7,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"os"
 	"testing"
 )
 
 // schemaSteps splits the embedded SQLite schema into per-version chunks. Each
 // chunk ends with the statement that records its version.
-func schemaSteps(t *testing.T) [][]string {
+func schemaSteps(t *testing.T) [][]string { return dialectSteps(t, "sqlite") }
+
+func dialectSteps(t *testing.T, dialect string) [][]string {
 	t.Helper()
-	data, err := migrations.ReadFile("migrations/sqlite.sql")
+	data, err := migrations.ReadFile("migrations/" + dialect + ".sql")
 	if err != nil { t.Fatal(err) }
 	var steps [][]string
 	var current []string
@@ -102,5 +105,30 @@ func TestOldBinaryWorksOnNewSchema(t *testing.T) {
 		name := regexp.MustCompile(`(?i)CREATE TABLE IF NOT EXISTS (\w+)`).FindStringSubmatch(statement)
 		if name == nil { continue }
 		if _, err := database.db.ExecContext(ctx, `SELECT * FROM `+name[1]+` LIMIT 1`); err != nil { t.Fatalf("v1 table %s unreadable after upgrade: %v", name[1], err) }
+	}
+}
+
+// TestPostgresUpgradeFromEveryVersion is the PostgreSQL twin of the SQLite upgrade test.
+func TestPostgresUpgradeFromEveryVersion(t *testing.T) {
+	if os.Getenv("NATIVESSO_TEST_POSTGRES_URL") == "" { t.Skip("set NATIVESSO_TEST_POSTGRES_URL to run PostgreSQL tests") }
+	ctx := context.Background()
+	steps := dialectSteps(t, "postgres")
+	for version := 1; version <= len(steps); version++ {
+		t.Run(fmt.Sprintf("from_v%02d", version), func(t *testing.T) {
+			database := pgStore(t)
+			for _, step := range steps[:version] {
+				for _, statement := range step {
+					if _, err := database.db.ExecContext(ctx, statement); err != nil { t.Fatalf("seed schema v%d: %v", version, err) }
+				}
+			}
+			if _, err := database.db.ExecContext(ctx, `INSERT INTO users(id,username,email,display_name,password_hash,is_admin) VALUES('u1','legacy','l@example.com','Legacy','hash',true)`); err != nil { t.Fatal(err) }
+			if _, err := database.db.ExecContext(ctx, `INSERT INTO groups(id,name) VALUES('g1','legacy-group')`); err != nil { t.Fatal(err) }
+			if err := database.Migrate(ctx); err != nil { t.Fatalf("upgrade from v%d: %v", version, err) }
+			if err := database.Migrate(ctx); err != nil { t.Fatalf("second Migrate is not idempotent: %v", err) }
+			var latest int
+			if err := database.db.QueryRowContext(ctx, `SELECT MAX(version) FROM nativesso_schema`).Scan(&latest); err != nil || latest != len(steps) { t.Fatalf("schema version %d, want %d (%v)", latest, len(steps), err) }
+			var username string
+			if err := database.db.QueryRowContext(ctx, `SELECT username FROM users WHERE id='u1'`).Scan(&username); err != nil || username != "legacy" { t.Fatalf("user lost: %q %v", username, err) }
+		})
 	}
 }

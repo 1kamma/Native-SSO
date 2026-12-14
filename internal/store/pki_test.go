@@ -123,8 +123,8 @@ func TestPKIWorkflowEndToEnd(t *testing.T) {
 
 	// a profile tightened after submission applies to pending requests
 	req2, _ := database.SubmitCertRequest(ctx, ann.ID, issuerID, profileID, newCSR(t, "second.example.com", "second.example.com"), 0, "", "")
-	database.db.ExecContext(ctx, `UPDATE pki_profiles SET definition=replace(definition,'"MaxValidityDays":90','"MaxValidityDays":10')`)
-	database.db.ExecContext(ctx, `UPDATE pki_requests SET requested_days=80 WHERE id=?`, req2)
+	database.db.ExecContext(ctx, database.tq(`UPDATE pki_profiles SET definition=replace(definition,'"MaxValidityDays":90','"MaxValidityDays":10')`))
+	database.db.ExecContext(ctx, database.tq(`UPDATE pki_requests SET requested_days=80 WHERE id=?`), req2)
 	if _, err = database.ApproveCertRequest(ctx, ben.ID, req2, ""); err == nil || !strings.Contains(err.Error(), "no longer satisfies") { t.Errorf("tightened profile not enforced: %v", err) }
 
 	// retired CAs stop issuing
@@ -133,6 +133,6 @@ func TestPKIWorkflowEndToEnd(t *testing.T) {
 	if err = database.RejectCertRequest(ctx, ben.ID, req2, "no", ""); err != nil { t.Fatal(err) }
 
 	// a swapped CA certificate is detected (key mismatch)
-	database.db.ExecContext(ctx, `UPDATE pki_cas SET cert_pem=(SELECT cert_pem FROM pki_cas WHERE id=?) WHERE id=?`, rootID, issuerID)
+	database.db.ExecContext(ctx, database.tq(`UPDATE pki_cas SET cert_pem=(SELECT cert_pem FROM pki_cas WHERE id=?) WHERE id=?`), rootID, issuerID)
 	if _, err = database.GenerateCRL(ctx, issuerID); err == nil || !strings.Contains(err.Error(), "does not match") { t.Errorf("mismatched key/cert not detected: %v", err) }
 }

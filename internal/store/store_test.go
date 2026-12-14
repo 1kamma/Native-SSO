@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/base32"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +15,7 @@ import (
 
 func TestSQLiteIdentityLifecycle(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "nativesso.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -37,7 +35,7 @@ func TestSQLiteIdentityLifecycle(t *testing.T) {
 
 func TestSQLiteTOTPRecoveryAndLoginChallenge(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "mfa.db")); if err != nil { t.Fatal(err) }; defer database.Close()
+	database, err := openTest(t, ctx); if err != nil { t.Fatal(err) }; defer database.Close()
 	database.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
 	if err = database.CreateInitialAdmin(ctx, "admin", "admin@example.com", "Administrator", "correct horse battery staple", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
@@ -59,7 +57,7 @@ func TestSQLiteTOTPRecoveryAndLoginChallenge(t *testing.T) {
 }
 
 func TestSQLitePasskeyCredentialAndChallengeLifecycle(t *testing.T) {
-	ctx:=context.Background();database,err:=Open(ctx,"sqlite","file:"+filepath.Join(t.TempDir(),"passkeys.db"));if err!=nil{t.Fatal(err)};defer database.Close()
+	ctx:=context.Background();database,err:=openTest(t, ctx);if err!=nil{t.Fatal(err)};defer database.Close()
 	if err=database.Migrate(ctx);err!=nil{t.Fatal(err)}
 	if err=database.CreateInitialAdmin(ctx,"passkey-admin","admin@example.com","Administrator","correct horse battery staple","127.0.0.1:1234");err!=nil{t.Fatal(err)}
 	admin,err:=database.Authenticate(ctx,"passkey-admin","correct horse battery staple");if err!=nil{t.Fatal(err)}
@@ -78,7 +76,7 @@ func TestSQLitePasskeyCredentialAndChallengeLifecycle(t *testing.T) {
 }
 
 func TestSQLiteAuthenticationPoliciesAndSessionAssurance(t *testing.T){
-	ctx:=context.Background();database,err:=Open(ctx,"sqlite","file:"+filepath.Join(t.TempDir(),"policies.db"));if err!=nil{t.Fatal(err)};defer database.Close();if err=database.Migrate(ctx);err!=nil{t.Fatal(err)}
+	ctx:=context.Background();database,err:=openTest(t, ctx);if err!=nil{t.Fatal(err)};defer database.Close();if err=database.Migrate(ctx);err!=nil{t.Fatal(err)}
 	if err=database.CreateInitialAdmin(ctx,"policy-admin","admin@example.com","Administrator","correct horse battery staple","127.0.0.1:1234");err!=nil{t.Fatal(err)};admin,err:=database.Authenticate(ctx,"policy-admin","correct horse battery staple");if err!=nil{t.Fatal(err)}
 	weakToken,_,err:=database.CreateSession(ctx,admin.ID,time.Hour,"127.0.0.1:1234");if err!=nil{t.Fatal(err)};weak,err:=database.Session(ctx,weakToken);if err!=nil||weak.AuthMethod!="password"||weak.AuthenticatedAt.IsZero()||weak.MFAAt!=nil{t.Fatalf("weak session=%#v err=%v",weak,err)}
 	if err=database.MarkSessionMFA(ctx,weakToken,"totp","127.0.0.1:1234");err!=nil{t.Fatal(err)};stepped,err:=database.Session(ctx,weakToken);if err!=nil||stepped.MFAAt==nil||stepped.AuthMethod!="totp"{t.Fatalf("stepped session=%#v err=%v",stepped,err)}
@@ -90,9 +88,9 @@ func TestSQLiteAuthenticationPoliciesAndSessionAssurance(t *testing.T){
 }
 
 func TestPostgresTOTPRecoveryAndLoginChallenge(t *testing.T) {
-	databaseURL := os.Getenv("NATIVESSO_TEST_POSTGRES_URL"); if databaseURL == "" { t.Skip("NATIVESSO_TEST_POSTGRES_URL is not set") }
 	ctx := context.Background()
-	database, err := Open(ctx, "postgres", databaseURL); if err != nil { t.Fatal(err) }; defer database.Close()
+	database := pgStore(t)
+	var err error
 	database.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
 	if err = database.CreateInitialAdmin(ctx, "postgres-admin", "admin@example.com", "PostgreSQL Administrator", "correct horse battery staple", "127.0.0.1:1234"); err != nil { t.Fatal(err) }
@@ -109,7 +107,7 @@ func TestPostgresTOTPRecoveryAndLoginChallenge(t *testing.T) {
 
 func TestSQLiteLDAPSettings(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "ldap-settings.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -124,7 +122,7 @@ func TestSQLiteLDAPSettings(t *testing.T) {
 
 func TestSQLiteRADIUSConfiguration(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "radius-settings.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -144,7 +142,7 @@ func TestSQLiteRADIUSConfiguration(t *testing.T) {
 
 func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "ldap-source.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -178,7 +176,7 @@ func TestSQLiteLDAPSourceConfiguration(t *testing.T) {
 
 func TestSQLiteLDAPNestedGroupSynchronizationRejectsCycles(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "ldap-nested.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }; defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
 	source := domain.LDAPSource{Name: "Nested", URL: "ldaps://ldap.example.com:636", BaseDN: "dc=example,dc=com", UserBaseDN: "dc=example,dc=com", GroupBaseDN: "dc=example,dc=com", UserFilter: "(objectClass=person)", GroupFilter: "(objectClass=groupOfNames)", UsernameAttr: "uid", GroupNameAttr: "cn", GroupMemberAttr: "member"}
@@ -198,7 +196,7 @@ func TestSQLiteLDAPNestedGroupSynchronizationRejectsCycles(t *testing.T) {
 
 func TestSQLiteExternalRADIUSSourceConfiguration(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "radius-source.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }; defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
 	source := domain.RADIUSSource{Name: "Upstream", Server: "radius.example.com:1812", Secret: "a-long-shared-secret", TimeoutSecs: 5, JITProvision: true}
@@ -226,7 +224,7 @@ func TestSQLiteExternalRADIUSSourceConfiguration(t *testing.T) {
 
 func TestSQLiteOIDCLifecycle(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "oidc.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -279,7 +277,7 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 
 func TestSQLiteNestedGroupsRBACAndServiceAccounts(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "directory.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -319,7 +317,7 @@ func TestSQLiteNestedGroupsRBACAndServiceAccounts(t *testing.T) {
 
 func TestSQLiteScopedPermissions(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "scoped.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -363,7 +361,7 @@ func TestSQLiteScopedPermissions(t *testing.T) {
 
 func TestSQLiteUserDisableAndPasswordReset(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "users.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -394,7 +392,7 @@ func TestSQLiteUserDisableAndPasswordReset(t *testing.T) {
 
 func TestSQLiteManageOIDCClients(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "apps.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -427,7 +425,7 @@ func TestSQLiteManageOIDCClients(t *testing.T) {
 
 func TestSQLiteRemovalsAndServiceAccountControls(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "removals.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -473,7 +471,7 @@ func TestSQLiteRemovalsAndServiceAccountControls(t *testing.T) {
 
 func TestSQLiteEmailOutboxRetriesAndLeases(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "mail.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -490,7 +488,7 @@ func TestSQLiteEmailOutboxRetriesAndLeases(t *testing.T) {
 	pending, failed, _ := database.EmailQueueStats(ctx)
 	if pending != 1 || failed != 0 { t.Fatalf("stats pending=%d failed=%d", pending, failed) }
 	// make it due again and let it succeed
-	if _, err = database.db.ExecContext(ctx, `UPDATE email_outbox SET next_attempt_at=?`, time.Now().Add(-time.Second).UTC()); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE email_outbox SET next_attempt_at=?`), time.Now().Add(-time.Second).UTC()); err != nil { t.Fatal(err) }
 	again, err := database.ClaimDueEmail(ctx, "w1", time.Minute)
 	if err != nil || again.Attempts != 1 { t.Fatalf("reclaim: %#v %v", again, err) }
 	if err = database.FinishEmail(ctx, "w1", id, nil); err != nil { t.Fatal(err) }
@@ -498,7 +496,7 @@ func TestSQLiteEmailOutboxRetriesAndLeases(t *testing.T) {
 	// permanent failure after the attempt limit
 	id2, _ := database.EnqueueEmail(ctx, "b@example.com", "Again", "Body")
 	for i := 0; i < maxEmailAttempts; i++ {
-		if _, err = database.db.ExecContext(ctx, `UPDATE email_outbox SET next_attempt_at=? WHERE id=?`, time.Now().Add(-time.Second).UTC(), id2); err != nil { t.Fatal(err) }
+		if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE email_outbox SET next_attempt_at=? WHERE id=?`), time.Now().Add(-time.Second).UTC(), id2); err != nil { t.Fatal(err) }
 		m, err := database.ClaimDueEmail(ctx, "w1", time.Minute)
 		if err != nil { t.Fatalf("attempt %d: %v", i, err) }
 		if err = database.FinishEmail(ctx, "w1", m.ID, context.Canceled); err != nil { t.Fatal(err) }
@@ -508,7 +506,7 @@ func TestSQLiteEmailOutboxRetriesAndLeases(t *testing.T) {
 
 func TestSQLitePasswordRecoveryRules(t *testing.T) {
 	ctx := context.Background()
-	database, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "recovery.db"))
+	database, err := openTest(t, ctx)
 	if err != nil { t.Fatal(err) }
 	defer database.Close()
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
@@ -525,8 +523,8 @@ func TestSQLitePasswordRecoveryRules(t *testing.T) {
 	disabled := mk("gone", "gone@example.com")
 	if err = database.SetUserActive(ctx, admin.ID, disabled.ID, false, ""); err != nil { t.Fatal(err) }
 	ldapUser := mk("ldapuser", "ldap@example.com")
-	if _, err = database.db.ExecContext(ctx, `INSERT INTO ldap_sources(id,name,url,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr) VALUES('s1','dir','ldap://x','dc=x','dc=x','dc=x','(a=b)','(a=b)','uid','mail','cn','cn','member')`); err != nil { t.Fatal(err) }
-	if _, err = database.db.ExecContext(ctx, `INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES('s1','cn=ldapuser',?)`, ldapUser.ID); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`INSERT INTO ldap_sources(id,name,url,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr) VALUES('s1','dir','ldap://x','dc=x','dc=x','dc=x','(a=b)','(a=b)','uid','mail','cn','cn','member')`)); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES('s1','cn=ldapuser',?)`), ldapUser.ID); err != nil { t.Fatal(err) }
 	for _, id := range []string{"noemail", "NOBODY", "shared@example.com", "gone", "ldapuser", "ldap@example.com", ""} {
 		if err = database.RequestPasswordReset(ctx, id, "https://sso.example.com", ""); err != nil { t.Fatalf("%q: %v", id, err) }
 	}
@@ -541,9 +539,9 @@ func TestSQLitePasswordRecoveryRules(t *testing.T) {
 	session, _, _ := database.CreateSession(ctx, local.ID, time.Hour, "")
 
 	// expiry
-	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET expires_at=?`, time.Now().Add(-time.Minute).UTC()); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE password_reset_tokens SET expires_at=?`), time.Now().Add(-time.Minute).UTC()); err != nil { t.Fatal(err) }
 	if err = database.ResetPasswordWithToken(ctx, token, "a brand new password", ""); err == nil { t.Fatal("expired token accepted") }
-	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET expires_at=?`, time.Now().Add(time.Hour).UTC()); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE password_reset_tokens SET expires_at=?`), time.Now().Add(time.Hour).UTC()); err != nil { t.Fatal(err) }
 
 	if err = database.ResetPasswordWithToken(ctx, token, "short", ""); err == nil { t.Fatal("weak password accepted") }
 	if !database.PasswordResetTokenValid(ctx, token) { t.Fatal("a rejected weak password burned the token") }
@@ -553,11 +551,11 @@ func TestSQLitePasswordRecoveryRules(t *testing.T) {
 	if _, err = database.Authenticate(ctx, "erin", "a brand new password"); err != nil { t.Fatal(err) }
 
 	// a newer request replaces older links
-	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET created_at=?`, time.Now().Add(-time.Hour).UTC()); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE password_reset_tokens SET created_at=?`), time.Now().Add(-time.Hour).UTC()); err != nil { t.Fatal(err) }
 	_ = database.RequestPasswordReset(ctx, "erin", "https://sso.example.com", "")
 	first, _ := database.ClaimDueEmail(ctx, "w", time.Minute)
 	t1 := strings.Fields(first.Body[strings.Index(first.Body, "token=")+6:])[0]
-	if _, err = database.db.ExecContext(ctx, `UPDATE password_reset_tokens SET created_at=?`, time.Now().Add(-time.Hour).UTC()); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE password_reset_tokens SET created_at=?`), time.Now().Add(-time.Hour).UTC()); err != nil { t.Fatal(err) }
 	_ = database.RequestPasswordReset(ctx, "erin", "https://sso.example.com", "")
 	if database.PasswordResetTokenValid(ctx, t1) { t.Fatal("older link still valid after a newer request") }
 }

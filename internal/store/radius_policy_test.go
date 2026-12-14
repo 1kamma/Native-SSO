@@ -62,7 +62,7 @@ func TestRADIUSPolicyAttributesChallengesAndSessions(t *testing.T) {
 	// ...but once consumed it never works again
 	if _, err = database.ConsumeRADIUSChallenge(ctx, state, "vpn"); err == nil { t.Error("a challenge was usable twice") }
 	state, _ = database.CreateRADIUSChallenge(ctx, erin.ID, "vpn")
-	database.db.ExecContext(ctx, `UPDATE radius_challenges SET expires_at=?`, time.Now().Add(-time.Minute).UTC())
+	database.db.ExecContext(ctx, database.tq(`UPDATE radius_challenges SET expires_at=?`), time.Now().Add(-time.Minute).UTC())
 	if _, err = database.ConsumeRADIUSChallenge(ctx, state, "vpn"); err == nil { t.Error("an expired challenge was accepted") }
 
 	// accounting lifecycle
