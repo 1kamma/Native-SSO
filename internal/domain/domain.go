@@ -360,3 +360,25 @@ type ProxyApp struct {
 	SessionHours                                   int
 	Active                                         bool
 }
+
+// RADIUSReplyAttribute is added to Access-Accept packets. ClientID and GroupID
+// scope it; empty means every client or every user.
+type RADIUSReplyAttribute struct {
+	ID, ClientID, ClientName, GroupID, GroupName, Name, Value string
+}
+
+// RADIUSAccounting is one accounting request, reduced to what NativeSSO tracks.
+type RADIUSAccounting struct {
+	SessionID, Username, Status, NASIP, FramedIP, TerminateCause string
+	InputOctets, OutputOctets                                    uint64
+	SessionTime                                                  uint32
+}
+
+// RADIUSSession is a tracked network session.
+type RADIUSSession struct {
+	Client, SessionID, Username, NASIP, FramedIP, Status, TerminateCause string
+	StartedAt, LastUpdate                                               time.Time
+	StoppedAt                                                           *time.Time
+	InputOctets, OutputOctets                                           uint64
+	SessionTime                                                         int64
+}

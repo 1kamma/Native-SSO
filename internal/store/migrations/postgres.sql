@@ -347,3 +347,22 @@ CREATE TABLE IF NOT EXISTS proxy_logins (
 INSERT INTO nativesso_schema(version) VALUES (23) ON CONFLICT (version) DO NOTHING;
 CREATE TABLE IF NOT EXISTS ldap_compat_settings (id integer PRIMARY KEY CHECK (id = 1), mode text NOT NULL DEFAULT 'standard' CHECK (mode IN ('standard','ad')));
 INSERT INTO nativesso_schema(version) VALUES (24) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS radius_reply_attributes (
+    id text PRIMARY KEY, client_id text NOT NULL DEFAULT '', group_id text NOT NULL DEFAULT '',
+    name text NOT NULL, value text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS radius_client_policies (
+    client_id text PRIMARY KEY REFERENCES radius_clients(id) ON DELETE CASCADE, required_group_id text NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS radius_challenges (
+    state_hash bytea PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client text NOT NULL, expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS radius_sessions (
+    client text NOT NULL, session_id text NOT NULL, username text NOT NULL, nas_ip text NOT NULL DEFAULT '', framed_ip text NOT NULL DEFAULT '',
+    status text NOT NULL CHECK (status IN ('active','stopped')), started_at timestamptz NOT NULL, last_update timestamptz NOT NULL, stopped_at timestamptz,
+    input_octets bigint NOT NULL DEFAULT 0, output_octets bigint NOT NULL DEFAULT 0, session_time bigint NOT NULL DEFAULT 0, terminate_cause text NOT NULL DEFAULT '',
+    PRIMARY KEY (client, session_id)
+);
+CREATE INDEX IF NOT EXISTS radius_sessions_status_idx ON radius_sessions(status,last_update);
+INSERT INTO nativesso_schema(version) VALUES (25) ON CONFLICT (version) DO NOTHING;

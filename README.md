@@ -480,3 +480,25 @@ and `handle /outpost.nativesso/* { reverse_proxy nativesso:8080 }`.
 
 Not yet supported: per-path policies, multiple hostnames per application, header
 or basic-auth injection for legacy apps, and single logout from the application.
+
+## RADIUS policy, challenges and sessions
+
+* **Second factor.** Users who have TOTP or passkeys enrolled get a RADIUS
+  `Access-Challenge` after the correct password; the network device returns the code
+  in a follow-up request carrying the `State` attribute. Each challenge allows one
+  attempt and expires after three minutes. If the login policy requires MFA and the
+  user has none enrolled, the request is rejected. (Previously a password alone
+  was accepted for MFA users.) The device must support challenges, which nearly
+  all do; some captive portals do not.
+* **Client access.** `/admin/radius/policy` restricts a client to members of a group
+  (nested groups count).
+* **Reply attributes.** Attach `Filter-Id`, `Class`, `Reply-Message`,
+  `Session-Timeout`, `Idle-Timeout`, `Framed-IP-Address`, `Framed-Pool`,
+  `Service-Type`, `Acct-Interim-Interval` or a vendor-specific attribute
+  (`vendor:type:value`) to Access-Accept for all clients/users, one client, one
+  group, or both.
+* **Sessions.** Accounting Start/Interim/Stop requests are tracked and shown at
+  `/admin/radius/sessions` (active or all), with traffic counters and terminate cause.
+* **Not supported:** CHAP, MS-CHAPv2 and EAP. They need a password the server can
+  read back (or an NT hash), and NativeSSO stores only Argon2id hashes on purpose.
+  Use PAP inside a tunnel (VPN/TLS), or a RADIUS server that holds the secrets.

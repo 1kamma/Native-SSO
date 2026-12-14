@@ -18,6 +18,14 @@ import (
 type Backend interface {
 	Authenticate(context.Context, string, string) (domain.User, error)
 	Audit(context.Context, string, string, string, map[string]any) error
+	MFAStatus(context.Context, string) (domain.MFAStatus, error)
+	VerifySecondFactor(context.Context, string, string) error
+	EvaluateAuthenticationPolicy(context.Context, string, string) (domain.AuthenticationDecision, error)
+	RADIUSUserAllowed(ctx context.Context, client, userID string) (bool, error)
+	RADIUSReplyAttributes(ctx context.Context, client, userID string) ([]domain.RADIUSReplyAttribute, error)
+	CreateRADIUSChallenge(ctx context.Context, userID, client string) (string, error)
+	ConsumeRADIUSChallenge(ctx context.Context, state, client string) (string, error)
+	RecordRADIUSAccounting(ctx context.Context, client string, record domain.RADIUSAccounting) error
 }
 
 type Client struct {
@@ -77,25 +85,68 @@ func (s *Server) handle(packet []byte, remote net.Addr) {
 		if !client.AllowAccounting { return }
 		if !validAccountingRequest(packet, secret) { return }
 		_ = s.backend.Audit(context.Background(), "", "radius.accounting", remote.String(), map[string]any{"username": request.username, "client": client.Name})
+		if record, ok := accountingRecord(request); ok {
+			if err := s.backend.RecordRADIUSAccounting(context.Background(), client.Name, record); err != nil { slog.Warn("record RADIUS accounting", "error", err) }
+		}
 		s.writeResponse(request, remote, 5, nil, secret)
 	}
 }
 
-func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secret []byte, client string) {
-	if request.username == "" || len(request.encryptedPassword) == 0 {
-		s.writeResponse(request, remote, 3, nil, secret)
-		return
+func (s *Server) reject(request radiusPacket, remote net.Addr, secret []byte, client, reason, username string) {
+	_ = s.backend.Audit(context.Background(), "", "radius.access_rejected", remote.String(), map[string]any{"username": username, "client": client, "reason": reason})
+	s.writeResponse(request, remote, 3, nil, secret)
+}
+
+// accept answers with the reply attributes that apply to the user.
+func (s *Server) accept(ctx context.Context, request radiusPacket, remote net.Addr, secret []byte, client string, user domain.User) {
+	var encoded []byte
+	if stored, err := s.backend.RADIUSReplyAttributes(ctx, client, user.ID); err == nil {
+		for _, a := range stored {
+			if b, encErr := EncodeReplyAttribute(a.Name, a.Value); encErr == nil { encoded = append(encoded, b...) }
+		}
 	}
+	_ = s.backend.Audit(ctx, user.ID, "radius.access_accepted", remote.String(), map[string]any{"client": client})
+	s.writeResponse(request, remote, 2, encoded, secret)
+}
+
+// handleAccessRequest authenticates a PAP request. Users with a second factor
+// (or whom the login policy forces to use one) get an Access-Challenge; the
+// NAS answers it with a new Access-Request carrying the State attribute and the
+// code in User-Password. Each challenge allows one attempt.
+func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secret []byte, client string) {
+	ctx := context.Background()
+	if request.username == "" || len(request.encryptedPassword) == 0 { s.writeResponse(request, remote, 3, nil, secret); return }
 	password, err := decryptUserPassword(request.encryptedPassword, secret, request.authenticator[:])
 	if err != nil { s.writeResponse(request, remote, 3, nil, secret); return }
-	user, err := s.backend.Authenticate(context.Background(), request.username, password)
-	if err != nil {
-		_ = s.backend.Audit(context.Background(), "", "radius.access_rejected", remote.String(), map[string]any{"username": request.username, "client": client})
-		s.writeResponse(request, remote, 3, nil, secret)
+
+	if len(request.state) > 0 { // answer to an Access-Challenge
+		userID, err := s.backend.ConsumeRADIUSChallenge(ctx, string(request.state), client)
+		if err != nil { s.reject(request, remote, secret, client, "unknown or expired challenge", request.username); return }
+		if err = s.backend.VerifySecondFactor(ctx, userID, strings.TrimSpace(password)); err != nil { s.reject(request, remote, secret, client, "second factor failed", request.username); return }
+		user := domain.User{ID: userID, Username: request.username}
+		if allowed, aerr := s.backend.RADIUSUserAllowed(ctx, client, userID); aerr != nil || !allowed { s.reject(request, remote, secret, client, "not permitted on this client", request.username); return }
+		s.accept(ctx, request, remote, secret, client, user)
 		return
 	}
-	_ = s.backend.Audit(context.Background(), user.ID, "radius.access_accepted", remote.String(), map[string]any{"client": client})
-	s.writeResponse(request, remote, 2, nil, secret)
+
+	user, err := s.backend.Authenticate(ctx, request.username, password)
+	if err != nil { s.reject(request, remote, secret, client, "bad credentials", request.username); return }
+	if allowed, aerr := s.backend.RADIUSUserAllowed(ctx, client, user.ID); aerr != nil || !allowed { s.reject(request, remote, secret, client, "not permitted on this client", request.username); return }
+	status, err := s.backend.MFAStatus(ctx, user.ID)
+	if err != nil { s.reject(request, remote, secret, client, "internal error", request.username); return }
+	if status.Enabled {
+		state, cerr := s.backend.CreateRADIUSChallenge(ctx, user.ID, client)
+		if cerr != nil { s.reject(request, remote, secret, client, "internal error", request.username); return }
+		message, _ := attribute(18, []byte("Enter your authentication code"))
+		stateAttr, _ := attribute(24, []byte(state))
+		s.writeResponse(request, remote, 11, append(message, stateAttr...), secret)
+		return
+	}
+	if decision, perr := s.backend.EvaluateAuthenticationPolicy(ctx, user.ID, "login"); perr != nil || decision.RequireMFA {
+		s.reject(request, remote, secret, client, "policy requires a second factor that is not enrolled", request.username)
+		return
+	}
+	s.accept(ctx, request, remote, secret, client, user)
 }
 
 func (s *Server) clientForIP(ip net.IP) *runtimeClient {
@@ -131,13 +182,15 @@ type radiusPacket struct {
 	encryptedPassword []byte
 	messageAuthenticator []byte
 	messageAuthenticatorOffset int
+	state []byte
+	attributes map[byte][]byte
 }
 
 func parsePacket(packet []byte) (radiusPacket, error) {
 	if len(packet) < 20 { return radiusPacket{}, fmt.Errorf("packet is too short") }
 	length := int(binary.BigEndian.Uint16(packet[2:4]))
 	if length != len(packet) || length > 4096 { return radiusPacket{}, fmt.Errorf("invalid packet length") }
-	request := radiusPacket{code: packet[0], identifier: packet[1]}
+	request := radiusPacket{code: packet[0], identifier: packet[1], attributes: map[byte][]byte{}}
 	copy(request.authenticator[:], packet[4:20])
 	for offset := 20; offset < length; {
 		if offset+2 > length { return radiusPacket{}, fmt.Errorf("truncated attribute") }
@@ -146,12 +199,14 @@ func parsePacket(packet []byte) (radiusPacket, error) {
 		value := packet[offset+2:offset+attributeLength]
 		switch packet[offset] {
 		case 1: request.username = string(value)
+		case 24: request.state = append([]byte(nil), value...)
 		case 2: request.encryptedPassword = append([]byte(nil), value...)
 		case 80:
 			if len(value) != 16 { return radiusPacket{}, fmt.Errorf("invalid Message-Authenticator") }
 			request.messageAuthenticator = append([]byte(nil), value...)
 			request.messageAuthenticatorOffset = offset + 2
 		}
+		if _, seen := request.attributes[packet[offset]]; !seen { request.attributes[packet[offset]] = append([]byte(nil), value...) }
 		offset += attributeLength
 	}
 	return request, nil
@@ -191,3 +246,20 @@ func remoteIP(address net.Addr) net.IP {
 	host, _, err := net.SplitHostPort(address.String()); if err != nil { return nil }; return net.ParseIP(host)
 }
 
+
+// accountingRecord extracts the tracked fields of an Accounting-Request.
+func accountingRecord(p radiusPacket) (domain.RADIUSAccounting, bool) {
+	status := map[uint32]string{1: "start", 2: "stop", 3: "interim"}
+	var kind uint32
+	if v := p.attributes[40]; len(v) == 4 { kind = binary.BigEndian.Uint32(v) }
+	st, ok := status[kind]
+	session := string(p.attributes[44])
+	if !ok || session == "" || p.username == "" { return domain.RADIUSAccounting{}, false }
+	u32 := func(code byte) uint64 { if v := p.attributes[code]; len(v) == 4 { return uint64(binary.BigEndian.Uint32(v)) }; return 0 }
+	ip := func(code byte) string { if v := p.attributes[code]; len(v) == 4 { return net.IP(v).String() }; return "" }
+	causes := map[uint64]string{1: "user-request", 2: "lost-carrier", 3: "lost-service", 4: "idle-timeout", 5: "session-timeout", 6: "admin-reset", 7: "admin-reboot", 8: "port-error", 9: "nas-error", 10: "nas-request", 11: "nas-reboot"}
+	return domain.RADIUSAccounting{
+		SessionID: session, Username: p.username, Status: st, NASIP: ip(4), FramedIP: ip(8), TerminateCause: causes[u32(49)],
+		InputOctets: u32(42) + u32(52)<<32, OutputOctets: u32(43) + u32(53)<<32, SessionTime: uint32(u32(46)),
+	}, true
+}

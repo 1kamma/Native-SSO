@@ -43,9 +43,9 @@ Status is taken from the roadmap text only; verify against code before starting 
 - [x] SCIM 2.0 source (pull sync via the `scim-sync` task; no push, no incremental sync)
 - [x] Forward-auth and reverse-proxy outpost (`/admin/proxy`; nginx/Traefik/Caddy; group check per request). Open: per-path policies, multi-host apps, credential injection
 - [x] Social OIDC sources and account linking (generic OIDC with discovery; RS256/ES256; explicit linking, optional JIT creation with domain rules)
-- [ ] LDAP server: SASL, paging, configurable schema/attribute mappings, richer access policies
-- [ ] RADIUS server: CHAP, MS-CHAPv2, EAP, policies, role/group mappings
-- [ ] RADIUS admin: reply attributes, detailed session inspection
+- [x] LDAP server: paged results, SASL PLAIN, substring filters, AD-style attributes and nested memberOf (still open: richer access policies)
+- [x] RADIUS server: Access-Challenge MFA, per-client group policy, group-mapped reply attributes. CHAP/MS-CHAPv2/EAP not possible with Argon2id-only storage
+- [x] RADIUS admin: reply attributes and session inspection
 - [ ] External RADIUS source: proxy routing, Access-Challenge, EAP
 
 ## Milestone 4 — parity and operations (not started)

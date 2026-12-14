@@ -61,6 +61,12 @@ func (fakeBackend) DeleteRole(context.Context, string, string, string) error { r
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) ListRADIUSReplyAttributes(context.Context) ([]domain.RADIUSReplyAttribute, error) { return nil, nil }
+func (fakeBackend) CreateRADIUSReplyAttribute(context.Context, string, string, string, string, string, string) error { return nil }
+func (fakeBackend) DeleteRADIUSReplyAttribute(context.Context, string, string, string) error { return nil }
+func (fakeBackend) SetRADIUSClientRequiredGroup(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) RADIUSClientRequiredGroups(context.Context) (map[string]string, error) { return nil, nil }
+func (fakeBackend) ListRADIUSSessions(context.Context, bool, int) ([]domain.RADIUSSession, error) { return nil, nil }
 func (fakeBackend) CreateProxyApp(context.Context, string, domain.ProxyApp, string, string) error { return nil }
 func (fakeBackend) ListProxyApps(context.Context) ([]domain.ProxyApp, error) { return nil, nil }
 func (fakeBackend) SetProxyAppActive(context.Context, string, string, bool, string) error { return nil }

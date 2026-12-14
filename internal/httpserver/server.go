@@ -40,6 +40,12 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	ListRADIUSReplyAttributes(context.Context) ([]domain.RADIUSReplyAttribute, error)
+	CreateRADIUSReplyAttribute(context.Context, string, string, string, string, string, string) error
+	DeleteRADIUSReplyAttribute(context.Context, string, string, string) error
+	SetRADIUSClientRequiredGroup(context.Context, string, string, string, string) error
+	RADIUSClientRequiredGroups(context.Context) (map[string]string, error)
+	ListRADIUSSessions(context.Context, bool, int) ([]domain.RADIUSSession, error)
 	CreateProxyApp(context.Context, string, domain.ProxyApp, string, string) error
 	ListProxyApps(context.Context) ([]domain.ProxyApp, error)
 	SetProxyAppActive(context.Context, string, string, bool, string) error
@@ -220,6 +226,10 @@ type page struct {
 	SCIMSources []domain.SCIMSource
 	SocialSources []domain.SocialSource
 	ProxyApps []domain.ProxyApp
+	RadiusAttrs []domain.RADIUSReplyAttribute
+	RadiusSessions []domain.RADIUSSession
+	RequiredGroups map[string]string
+	AttrNames []string
 	SocialIdentities []domain.SocialIdentity
 	Redirect string
 	SCIMBase string
@@ -340,6 +350,11 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/radius", h.radiusSettings)
 	h.mux.HandleFunc("POST /admin/radius", h.updateRADIUSSettings)
 	h.mux.HandleFunc("POST /admin/radius/clients", h.createRADIUSClient)
+	h.mux.HandleFunc("GET /admin/radius/policy", h.radiusPolicy)
+	h.mux.HandleFunc("POST /admin/radius/policy/attributes", h.radiusAttributeCreate)
+	h.mux.HandleFunc("POST /admin/radius/policy/attributes/delete", h.radiusAttributeDelete)
+	h.mux.HandleFunc("POST /admin/radius/policy/group", h.radiusClientGroup)
+	h.mux.HandleFunc("GET /admin/radius/sessions", h.radiusSessions)
 	h.mux.HandleFunc("POST /admin/radius/clients/status", h.setRADIUSClientStatus)
 	h.mux.HandleFunc("GET /admin/sources", h.directorySources)
 	h.mux.HandleFunc("POST /admin/sources/ldap", h.createLDAPSource)
