@@ -9,8 +9,11 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"encoding/xml"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -140,4 +143,56 @@ func decodeLogoutStatus(t *testing.T, target string) string {
 	if err != nil { t.Fatal(err) }
 	data, _ := io.ReadAll(flate.NewReader(bytes.NewReader(raw)))
 	return string(data)
+}
+
+func metadataCerts(t *testing.T, f *oidcFixture) []*x509.Certificate {
+	t.Helper()
+	_, body := f.page("/saml/metadata")
+	var md struct{ Certs []string `xml:"IDPSSODescriptor>KeyDescriptor>KeyInfo>X509Data>X509Certificate"` }
+	if err := xml.Unmarshal([]byte(body), &md); err != nil { t.Fatal(err) }
+	var out []*x509.Certificate
+	for _, c := range md.Certs {
+		der, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(c))
+		cert, err := x509.ParseCertificate(der)
+		if err != nil { t.Fatal(err) }
+		out = append(out, cert)
+	}
+	return out
+}
+
+func assertionSignedBy(t *testing.T, f *oidcFixture, cert *x509.Certificate) bool {
+	t.Helper()
+	_, body := f.page("/saml/sso?SAMLRequest=" + url.QueryEscape(authnRequest("_rot", spEntity, spACS, true)))
+	raw, err := base64.StdEncoding.DecodeString(html.UnescapeString(f.hidden(body, "SAMLResponse")))
+	if err != nil { t.Fatal(err) }
+	doc := etree.NewDocument()
+	if err = doc.ReadFromBytes(raw); err != nil { t.Fatal(err) }
+	validator := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{cert}})
+	_, verr := validator.Validate(doc.Root().FindElement("./Assertion"))
+	return verr == nil
+}
+
+func TestSAMLSigningKeyRotation(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+	f.login()
+	original := metadataCerts(t, f)
+	if len(original) != 1 { t.Fatalf("initial metadata: %d certificates", len(original)) }
+	if err := f.db.ActivateSAMLKey(ctx, admin.ID, ""); err == nil { t.Fatal("activated without a staged key") }
+
+	// stage through the admin interface (CSRF protected)
+	_, pg := f.page("/admin/saml")
+	if resp, _ := f.postForm("/admin/saml/key/stage", url.Values{"csrf": {"forged"}}, false); resp.StatusCode != http.StatusForbidden { t.Errorf("stage without CSRF: %d", resp.StatusCode) }
+	if resp, _ := f.postForm("/admin/saml/key/stage", url.Values{"csrf": {f.hidden(pg, "csrf")}}, false); resp.StatusCode != http.StatusSeeOther { t.Fatalf("stage: %d", resp.StatusCode) }
+	staged := metadataCerts(t, f)
+	if len(staged) != 2 || !staged[0].Equal(original[0]) { t.Fatalf("staging must publish the new certificate next to the current one: %d", len(staged)) }
+	if !assertionSignedBy(t, f, original[0]) || assertionSignedBy(t, f, staged[1]) { t.Fatal("staging must not change the signing key") }
+
+	if err := f.db.ActivateSAMLKey(ctx, admin.ID, ""); err != nil { t.Fatal(err) }
+	after := metadataCerts(t, f)
+	if len(after) != 2 || !after[0].Equal(staged[1]) || !after[1].Equal(original[0]) { t.Fatalf("after activation the new certificate leads and the old one stays published (%d)", len(after)) }
+	if !assertionSignedBy(t, f, staged[1]) || assertionSignedBy(t, f, original[0]) { t.Fatal("assertions must now be signed with the new key only") }
+	if err := f.db.ActivateSAMLKey(ctx, admin.ID, ""); err == nil { t.Error("a staged key was activated twice") }
 }

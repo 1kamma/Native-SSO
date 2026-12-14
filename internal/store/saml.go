@@ -110,3 +110,56 @@ func (s *Store) DeleteSAMLServiceProvider(ctx context.Context, actorID, id, remo
 
 // UserGroupNames lists the names of all groups a user belongs to, including nested ones.
 func (s *Store) UserGroupNames(ctx context.Context, userID string) ([]string, error) { return s.userGroupNames(ctx, userID) }
+
+func pemKeyCert(id saml.Identity) (string, string) {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(id.Key)})), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.CertDER}))
+}
+
+// StageSAMLKey generates the next signing identity and publishes its certificate
+// in the metadata without using it yet, so service providers can import it ahead
+// of time. Staging again replaces an earlier staged key.
+func (s *Store) StageSAMLKey(ctx context.Context, actorID, remote string) error {
+	if _, err := s.SAMLIdentity(ctx); err != nil { return err }
+	id, err := saml.NewIdentity()
+	if err != nil { return err }
+	keyPEM, certPEM := pemKeyCert(id)
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_idp_staged(id,private_key_pem,certificate_pem) VALUES(1,$1,$2) ON CONFLICT(id) DO UPDATE SET private_key_pem=excluded.private_key_pem,certificate_pem=excluded.certificate_pem,staged_at=CURRENT_TIMESTAMP`), keyPEM, certPEM); err != nil { return err }
+	return s.Audit(ctx, actorID, "saml.key_staged", remote, map[string]any{})
+}
+
+// ActivateSAMLKey makes the staged identity the signing identity. The previous
+// certificate stays in the metadata for 30 days.
+func (s *Store) ActivateSAMLKey(ctx context.Context, actorID, remote string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	var nextKey, nextCert, oldCert string
+	if err = tx.QueryRowContext(ctx, `SELECT private_key_pem,certificate_pem FROM saml_idp_staged WHERE id=1`).Scan(&nextKey, &nextCert); err != nil { return fmt.Errorf("no staged key: stage a new key first") }
+	if err = tx.QueryRowContext(ctx, `SELECT certificate_pem FROM saml_idp_keys WHERE id=1`).Scan(&oldCert); err != nil { return err }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO saml_idp_retired(certificate_pem,retired_at) VALUES($1,$2) ON CONFLICT DO NOTHING`), oldCert, time.Now().UTC()); err != nil { return err }
+	if _, err = tx.ExecContext(ctx, s.query(`UPDATE saml_idp_keys SET private_key_pem=$1,certificate_pem=$2 WHERE id=1`), nextKey, nextCert); err != nil { return err }
+	if _, err = tx.ExecContext(ctx, `DELETE FROM saml_idp_staged WHERE id=1`); err != nil { return err }
+	if err = tx.Commit(); err != nil { return err }
+	return s.Audit(ctx, actorID, "saml.key_activated", remote, map[string]any{})
+}
+
+// SAMLExtraCerts returns the DER certificates published besides the signing
+// one: the staged key and keys retired within the last 30 days.
+func (s *Store) SAMLExtraCerts(ctx context.Context) ([][]byte, error) {
+	var out [][]byte
+	add := func(pemText string) { if b, _ := pem.Decode([]byte(pemText)); b != nil { out = append(out, b.Bytes) } }
+	var staged string
+	if err := s.db.QueryRowContext(ctx, `SELECT certificate_pem FROM saml_idp_staged WHERE id=1`).Scan(&staged); err == nil { add(staged) } else if err != sql.ErrNoRows { return nil, err }
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT certificate_pem FROM saml_idp_retired WHERE retired_at>$1 ORDER BY retired_at DESC`), time.Now().UTC().AddDate(0, 0, -30))
+	if err != nil { return nil, err }
+	defer rows.Close()
+	for rows.Next() { var p string; if err = rows.Scan(&p); err != nil { return nil, err }; add(p) }
+	return out, rows.Err()
+}
+
+// SAMLKeyStatus reports whether a key is staged, for the admin page.
+func (s *Store) SAMLKeyStatus(ctx context.Context) (staged bool, err error) {
+	var n int
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM saml_idp_staged`).Scan(&n)
+	return n > 0, err
+}

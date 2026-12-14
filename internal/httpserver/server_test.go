@@ -139,6 +139,10 @@ func (fakeBackend) SCIMDeleteGroup(context.Context, string, string) error { retu
 func (fakeBackend) Audit(context.Context, string, string, string, map[string]any) error { return nil }
 func (fakeBackend) SigningPublicKeys(context.Context) ([]store.PublicSigningKey, error) { return nil, context.Canceled }
 func (fakeBackend) SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error { return nil }
+func (fakeBackend) StageSAMLKey(context.Context, string, string) error { return nil }
+func (fakeBackend) ActivateSAMLKey(context.Context, string, string) error { return nil }
+func (fakeBackend) SAMLExtraCerts(context.Context) ([][]byte, error) { return nil, nil }
+func (fakeBackend) SAMLKeyStatus(context.Context) (bool, error) { return false, nil }
 func (fakeBackend) SAMLIdentity(context.Context) (saml.Identity, error) { return saml.Identity{}, context.Canceled }
 func (fakeBackend) SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error) { return domain.SAMLServiceProvider{}, context.Canceled }
 func (fakeBackend) ListSAMLServiceProviders(context.Context) ([]domain.SAMLServiceProvider, error) { return nil, nil }

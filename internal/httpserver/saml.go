@@ -75,7 +75,9 @@ func (h *handler) samlMetadata(w http.ResponseWriter, r *http.Request) {
 	if !h.samlEnabled(w, r) { return }
 	identity, err := h.backend.SAMLIdentity(r.Context())
 	if err != nil { h.internalError(w, err); return }
-	data, err := identity.Metadata(h.config.Issuer+"/saml/metadata", h.config.Issuer+"/saml/sso", h.config.Issuer+"/saml/slo")
+	extra, err := h.backend.SAMLExtraCerts(r.Context())
+	if err != nil { h.internalError(w, err); return }
+	data, err := identity.Metadata(h.config.Issuer+"/saml/metadata", h.config.Issuer+"/saml/sso", h.config.Issuer+"/saml/slo", extra...)
 	if err != nil { h.internalError(w, err); return }
 	w.Header().Set("Content-Type", "application/samlmetadata+xml")
 	_, _ = w.Write(data)
@@ -142,7 +144,9 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, error) {
 	providers, err := h.backend.ListSAMLServiceProviders(r.Context())
-	return page{Title: "SAML", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, MetadataURL: h.config.Issuer + "/saml/metadata"}, err
+	if err != nil { return page{}, err }
+	staged, err := h.backend.SAMLKeyStatus(r.Context())
+	return page{Title: "SAML", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, MetadataURL: h.config.Issuer + "/saml/metadata", SAMLStaged: staged}, err
 }
 
 func (h *handler) samlAdmin(w http.ResponseWriter, r *http.Request) {
@@ -184,3 +188,11 @@ func (h *handler) samlDelete(w http.ResponseWriter, r *http.Request) {
 	h.samlAction(w, r, func(s domain.Session) error { return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }
 
+
+func (h *handler) samlKeyStage(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, func(s domain.Session) error { return h.backend.StageSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
+}
+
+func (h *handler) samlKeyActivate(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, func(s domain.Session) error { return h.backend.ActivateSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
+}

@@ -99,7 +99,7 @@ Not done (deliberately or for lack of a sound design):
   RADIUS CHAP/MS-CHAPv2/EAP (impossible with Argon2id-only storage); LDAP richer
   access policies.
 - Milestone 4: visual flows/stages; Terraform provider; device posture; enterprise
-  connectors; SAML certificate rotation; PostgreSQL failover tooling.
+  connectors; PostgreSQL failover tooling. (SAML certificate rotation is now done.)
 - Milestone 6: PKCS#11 and external-signer key backends; ACME/SCEP/EST enrollment;
   expiry monitoring.
 - Not yet run: the official OpenID conformance suite (so OIDC is still "experimental"),

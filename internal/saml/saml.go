@@ -77,7 +77,9 @@ func NewIdentity() (Identity, error) {
 }
 
 // Metadata renders the IdP metadata document.
-func (id Identity) Metadata(entityID, ssoURL, sloURL string) ([]byte, error) {
+// Metadata renders the IdP metadata. extraCerts are further DER certificates to publish
+// as signing keys: a staged key ahead of activation, and recently retired ones.
+func (id Identity) Metadata(entityID, ssoURL, sloURL string, extraCerts ...[]byte) ([]byte, error) {
 	doc := etree.NewDocument()
 	root := doc.CreateElement("md:EntityDescriptor")
 	root.CreateAttr("xmlns:md", nsMetadata)
@@ -86,10 +88,11 @@ func (id Identity) Metadata(entityID, ssoURL, sloURL string) ([]byte, error) {
 	idp := root.CreateElement("md:IDPSSODescriptor")
 	idp.CreateAttr("WantAuthnRequestsSigned", "false")
 	idp.CreateAttr("protocolSupportEnumeration", nsProtocol)
-	key := idp.CreateElement("md:KeyDescriptor")
-	key.CreateAttr("use", "signing")
-	cert := key.CreateElement("ds:KeyInfo").CreateElement("ds:X509Data").CreateElement("ds:X509Certificate")
-	cert.SetText(base64.StdEncoding.EncodeToString(id.CertDER))
+	for _, der := range append([][]byte{id.CertDER}, extraCerts...) {
+		key := idp.CreateElement("md:KeyDescriptor")
+		key.CreateAttr("use", "signing")
+		key.CreateElement("ds:KeyInfo").CreateElement("ds:X509Data").CreateElement("ds:X509Certificate").SetText(base64.StdEncoding.EncodeToString(der))
+	}
 	if sloURL != "" {
 		slo := idp.CreateElement("md:SingleLogoutService")
 		slo.CreateAttr("Binding", bindingRedirect)

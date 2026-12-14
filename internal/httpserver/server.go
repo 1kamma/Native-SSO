@@ -118,6 +118,10 @@ type Backend interface {
 	SCIMDeleteGroup(context.Context, string, string) error
 	Audit(context.Context, string, string, string, map[string]any) error
 	SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error
+	StageSAMLKey(context.Context, string, string) error
+	ActivateSAMLKey(context.Context, string, string) error
+	SAMLExtraCerts(context.Context) ([][]byte, error)
+	SAMLKeyStatus(context.Context) (bool, error)
 	SAMLIdentity(context.Context) (saml.Identity, error)
 	SAMLServiceProviderByEntityID(context.Context, string) (domain.SAMLServiceProvider, error)
 	ListSAMLServiceProviders(context.Context) ([]domain.SAMLServiceProvider, error)
@@ -281,6 +285,8 @@ type page struct {
 	Rules []domain.NotificationRule
 	SAMLPost *samlPost
 	MetadataURL string
+	SAMLStaged bool
+	SAMLFingerprints []string
 	Recovery bool
 	Notice string
 	Token string
@@ -309,6 +315,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /saml/slo", h.samlSLO)
 	h.mux.HandleFunc("POST /saml/slo", h.samlSLO)
 	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
+	h.mux.HandleFunc("POST /admin/saml/key/stage", h.samlKeyStage)
+	h.mux.HandleFunc("POST /admin/saml/key/activate", h.samlKeyActivate)
 	h.registerSCIM()
 	h.mux.HandleFunc("GET /login/social/callback", h.socialCallback)
 	h.mux.HandleFunc("GET /login/social/{id}", h.socialStart)

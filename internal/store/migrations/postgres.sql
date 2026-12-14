@@ -424,3 +424,8 @@ INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VAL
 INSERT INTO nativesso_schema(version) VALUES (31) ON CONFLICT (version) DO NOTHING;
 CREATE TABLE IF NOT EXISTS pki_ca_external (ca_id text PRIMARY KEY REFERENCES pki_cas(id) ON DELETE CASCADE, url text NOT NULL, token_sealed text NOT NULL);
 INSERT INTO nativesso_schema(version) VALUES (32) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS saml_idp_staged (
+    id integer PRIMARY KEY CHECK (id = 1), private_key_pem text NOT NULL, certificate_pem text NOT NULL, staged_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS saml_idp_retired (certificate_pem text PRIMARY KEY, retired_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO nativesso_schema(version) VALUES (33) ON CONFLICT (version) DO NOTHING;

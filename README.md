@@ -531,7 +531,10 @@ the MFA secrets in a restored backup cannot be decrypted.
 * `nativesso admin rotate-encryption-key` re-encrypts all TOTP secrets under
   `NATIVESSO_NEW_ENCRYPTION_KEY` in one transaction (a wrong current key changes
   nothing). Then switch `NATIVESSO_ENCRYPTION_KEY` everywhere and restart.
-* The SAML signing certificate does not rotate yet.
+* **SAML signing certificate** rotation is two-step (at `/admin/saml`): *stage* a new
+  key (its certificate appears in the metadata next to the current one, signing
+  unchanged), let each service provider re-import the metadata, then *activate* it.
+  The old certificate stays published for 30 days.
 
 ## Branding, high availability and login risk controls
 
