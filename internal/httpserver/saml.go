@@ -96,6 +96,9 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	if err != nil { http.Error(w, "unknown service provider", http.StatusBadRequest); return }
 	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
 	if req.ACSURL != "" && req.ACSURL != sp.ACSURL { http.Error(w, "AssertionConsumerServiceURL does not match the registration", http.StatusBadRequest); return }
+	// keep the query exactly as received so a redirect-binding signature still verifies after sign-in
+	next := "/saml/sso?" + r.URL.RawQuery
+	if r.Method == http.MethodPost { next = "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode() }
 	session, ok := currentSession(r)
 	// ForceAuthn is satisfied by a sign-in from the last minute, which also ends the redirect loop after re-login.
 	if ok && req.ForceAuthn && time.Since(session.AuthenticatedAt) > time.Minute {
@@ -106,12 +109,10 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		if req.IsPassive { http.Error(w, "authentication required", http.StatusForbidden); return }
-		// keep the query exactly as received so a redirect-binding signature still verifies after sign-in
-		next := "/saml/sso?" + r.URL.RawQuery
-		if r.Method == http.MethodPost { next = "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode() }
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 		return
 	}
+	if !h.enforceAppAccess(w, r, session, domain.AppSAML, sp.ID, next, !req.IsPassive, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) { return }
 	identity, err := h.backend.SAMLIdentity(r.Context())
 	if err != nil { h.internalError(w, err); return }
 	groups, err := h.backend.UserGroupNames(r.Context(), session.User.ID)

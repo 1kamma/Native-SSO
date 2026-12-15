@@ -60,7 +60,7 @@ func runAdmin(args []string) error {
 		fmt.Printf("re-encrypted %d secrets. Now set NATIVESSO_ENCRYPTION_KEY to the new key on every server and restart; the old key no longer works.\n", count)
 	case "test-email":
 		if *to == "" { return fmt.Errorf("--to is required") }
-		if cfg.SMTPHost == "" { return fmt.Errorf("NATIVESSO_SMTP_HOST is not configured") }
+		if sender, _, mailErr := effectiveMailer(ctx, cfg, database); mailErr != nil { return mailErr } else if sender == nil { return fmt.Errorf("email is not configured: set it in the administration interface (Email) or set NATIVESSO_SMTP_HOST") }
 		id, err := database.EnqueueEmail(ctx, *to, "NativeSSO test message", "This message confirms that NativeSSO can deliver email.\n")
 		if err != nil { return err }
 		fmt.Printf("test message %s queued; the worker will send it\n", id)

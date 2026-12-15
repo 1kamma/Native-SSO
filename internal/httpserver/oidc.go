@@ -104,6 +104,7 @@ func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 		return
 	}
+	if !h.enforceAppAccess(w, r, session, domain.AppOIDC, client.ID, r.URL.RequestURI(), !promptNone, reply) { return }
 	if promptNone { reply("consent_required", "user consent is required"); return }
 	h.render(w, "authorize.html", page{Title: "Authorize application", User: &session.User, Client: &client, CSRF: session.CSRFToken, Authorize: params})
 }
@@ -118,6 +119,7 @@ func (h *handler) authorizePost(w http.ResponseWriter, r *http.Request) {
 		h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], "", "access_denied", "the user denied the request")
 		return
 	}
+	if !h.enforceAppAccess(w, r, session, domain.AppOIDC, client.ID, "", false, func(code, message string) { h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], "", code, message) }) { return }
 	code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"], session.AuthenticatedAt)
 	if err != nil { h.internalError(w, err); return }
 	h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], code, "", "")
@@ -173,12 +175,19 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 	case "authorization_code":
 		grant, err := h.backend.ConsumeAuthorizationCode(r.Context(), r.FormValue("code"), client.ID, r.FormValue("redirect_uri"), r.FormValue("code_verifier"))
 		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "authorization code or verifier is invalid"); return }
+		if !h.tokenAccessAllowed(r, grant.User.ID, client.ID) { oauthError(w, http.StatusBadRequest, "invalid_grant", "the user no longer has access to this application"); return }
 		access, refresh, err := h.backend.IssueOIDCTokens(r.Context(), grant.User.ID, client.ID, grant.Scope, grant.AuthTime)
 		if err != nil { h.internalError(w, err); return }
 		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, grant.Nonce, access, refresh, grant.AuthTime)
 	case "refresh_token":
 		grant, access, refresh, err := h.backend.RotateRefreshToken(r.Context(), r.FormValue("refresh_token"), client.ID)
 		if err != nil { oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid"); return }
+		if !h.tokenAccessAllowed(r, grant.User.ID, client.ID) {
+			_ = h.backend.RevokeOIDCToken(r.Context(), refresh, client.ID, "refresh_token")
+			_ = h.backend.RevokeOIDCToken(r.Context(), access, client.ID, "access_token")
+			oauthError(w, http.StatusBadRequest, "invalid_grant", "the user no longer has access to this application")
+			return
+		}
 		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, "", access, refresh, grant.AuthTime)
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant type is not supported")

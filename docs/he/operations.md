@@ -93,7 +93,7 @@ NativeSSO אינה מספקת failover למסד הנתונים. מטמוני ת�
 | סימפטום | מה לבדוק |
 | --- | --- |
 | משתמשים לא מצליחים להפעיל MFA / יצירת CA נכשלת | `NATIVESSO_ENCRYPTION_KEY` חסר או שאינו 32 בתים |
-| אין מיילים | ‏`NATIVESSO_SMTP_*`, ה-worker רץ, ‏`nativesso admin test-email`, שגיאות outbox בלוגים |
+| אין מיילים | דף *Email* (`/admin/email`: ההגדרות בשימוש, *שליחת הודעת בדיקה*) או ‏`NATIVESSO_SMTP_*`, ה-worker רץ, ‏`nativesso admin test-email`, שגיאות outbox בלוגים |
 | נתיבי SCIM/SAML/OIDC מחזירים 404 | המשתנה `NATIVESSO_*_ENABLED=true` המתאים אינו מוגדר בצומת זה |
 | ה-outpost נכנס ללולאת התחברות | `/outpost.nativesso/` אינו מנותב ל-NativeSSO במארח האפליקציה; עוגיות חסומות; הפרש שעונים |
 | מקור SAML "social_failed" | בדקו בלוגים את הסיבה המדויקת (חתימה, audience, זמן); שעונים בטווח דקה |

@@ -23,6 +23,10 @@ administrators) grants or removes the administrator flag, which carries every pe
 be demoted, so there is always a recovery account. A user who is an administrator only through a
 group is shown as "Administrator via group".
 
+**User page** (`/admin/users/<id>`, click a name): profile, sign-in factors, groups, and every application
+with whether the user may use it and why: open to all users, assigned directly, or member (directly or
+through a nested group) of an assigned group. Group-granted applications appear here automatically.
+
 ### Groups (`/admin/groups`) — `groups.read`, `groups.write`
 Groups can contain users and other groups (cycles are rejected). Each group lists its members
 and child groups with *remove* buttons. Membership is inherited through nesting everywhere
@@ -112,6 +116,28 @@ Clients by CIDR with per-client secrets; PAP. Users with a second factor receive
 and vendor-specific) per client/group; accounting sessions are tracked and listed. CHAP, MS-CHAPv2
 and EAP are not supported. Run with `nativesso radius`.
 
+### Application access (`/admin/access`)
+One page for every OIDC application, SAML provider and proxy application:
+
+* **Who may use it.** *All users* (the default, and the behaviour before this page existed) or *Only
+  assigned users and groups*. Assign users, or groups, which include the members of their nested groups.
+  A limited application with nobody assigned admits nobody. Disabled users and applications are always refused.
+* **Sign-in requirement.** *Any sign-in* (one factor), *Two-factor* (authenticator code or passkey), or
+  *Passkey*. A session that does not meet it goes through step-up (`/step-up`) before continuing; for
+  *Passkey* only a passkey is offered, and a user without one is told to register it in *Account security*.
+  It works alongside the global [authentication policies](#authentication-policies-adminpolicies--policiesmanage).
+* **Enforcement.** At OIDC authorization and code exchange, and on every refresh (removing access stops
+  the application's refreshes), on every SAML request, and when signing in to a proxy application.
+  A denied OIDC request returns `access_denied` to the application; `prompt=none` with an unmet requirement
+  returns `interaction_required`. Denials are audited as `app_access.denied`.
+* **Test access.** Pick a user and an application to see *Allowed* or *Denied* with the reasons, the sign-in
+  requirement, and whether the user has the factor it needs.
+* **Delete** an application of any kind (type its name to confirm). Its access settings are removed with it.
+
+Changing an application's access needs the permission that already governs it: `applications.write` (for
+OIDC, scoped per application) for OIDC and SAML, `proxy.manage` for proxy applications. A proxy application's
+former *required group* was converted into a group assignment when upgrading.
+
 ## 4. NativeSSO as a consumer (sources)
 
 | Source | Page | Notes |
@@ -143,7 +169,8 @@ account by name or email. Users link explicitly from *Account security*; account
 provider have no password and cannot unlink their only provider.
 
 ## 5. Protecting applications without SSO — proxy outpost (`/admin/proxy`, `proxy.manage`)
-Register an application (external URL, mode, optional required group, session length).
+Register an application (external URL, mode, optional required group, session length). The required group
+becomes a group assignment; manage who may use it, and its sign-in requirement, on [Application access](#application-access-adminaccess).
 *Forward* mode: your reverse proxy calls `/outpost.nativesso/auth` (or `/auth/nginx`).
 *Proxy* mode: NativeSSO forwards to the upstream. Route `/outpost.nativesso/` on the application's
 host to NativeSSO. Group membership is re-checked on every request. Identity headers:
@@ -152,7 +179,11 @@ HAProxy) are in [reverse-proxy.md](reverse-proxy.md).
 
 ## 6. Automation and messaging
 
-* **Email** (`NATIVESSO_SMTP_*`): durable outbox sent by the worker with retries.
+* **Email** (`/admin/email`, administrators only): host, port, encryption (STARTTLS, implicit TLS, or none for
+  a loopback relay), from address, and credentials. Saved settings take precedence over the `NATIVESSO_SMTP_*`
+  environment variables and apply within seconds without a restart; *Clear saved settings* returns to the
+  environment. The password is encrypted with `NATIVESSO_ENCRYPTION_KEY` when one is set. *Send a test message*
+  sends immediately and shows the relay's answer. Mail goes through a durable outbox sent by the worker with retries.
 * **Scheduled tasks** (`/admin/tasks`, `tasks.manage`): `cleanup`, `audit-retention` (off),
   `scim-sync`, `key-rotation` (off), `pki-expiry`. Enable, set interval/retention, *Run now*.
 * **Notifications** (`/admin/notifications`, `notifications.manage`): rules matching audit events

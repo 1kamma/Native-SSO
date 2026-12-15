@@ -8,7 +8,7 @@ import (
 // recoveryEnabled hides the whole flow when email is not configured, because
 // no reset link could be delivered.
 func (h *handler) recoveryEnabled(w http.ResponseWriter, r *http.Request) bool {
-	if h.config.SMTPHost != "" { return true }
+	if h.emailEnabled(r.Context()) { return true }
 	http.NotFound(w, r)
 	return false
 }

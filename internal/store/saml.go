@@ -105,6 +105,7 @@ func (s *Store) DeleteSAMLServiceProvider(ctx context.Context, actorID, id, remo
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM saml_service_providers WHERE id=$1`), id)
 	if err != nil { return err }
 	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("service provider not found") }
+	if err = s.deleteAppAccess(ctx, s.db, domain.AppSAML, id); err != nil { return err }
 	return s.Audit(ctx, actorID, "saml_sp.deleted", remote, map[string]any{"sp_id": id})
 }
 

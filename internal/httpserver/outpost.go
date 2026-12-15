@@ -169,13 +169,7 @@ func (h *handler) outpostAuthorize(w http.ResponseWriter, r *http.Request) {
 	if !signedIn { http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther); return }
 	app, err := h.backend.ProxyAppByID(r.Context(), r.URL.Query().Get("app"))
 	if err != nil { http.NotFound(w, r); return }
-	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, session.User.ID)
-	if err != nil { h.internalError(w, err); return }
-	if !allowed {
-		_ = h.backend.Audit(r.Context(), session.User.ID, "outpost.access_denied", r.RemoteAddr, map[string]any{"app_id": app.ID})
-		http.Error(w, "You do not have access to "+app.Name+".", http.StatusForbidden)
-		return
-	}
+	if !h.enforceAppAccess(w, r, session, domain.AppProxy, app.ID, r.URL.RequestURI(), true, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) { return }
 	code, err := h.backend.AuthorizeProxyLogin(r.Context(), r.URL.Query().Get("state"), app.ID, session.User.ID)
 	if err != nil { http.Error(w, "this sign-in link has expired; start again from the application", http.StatusBadRequest); return }
 	http.Redirect(w, r, app.ExternalURL+outpostPrefix+"callback?"+url.Values{"code": {code}, "state": {r.URL.Query().Get("state")}}.Encode(), http.StatusSeeOther)

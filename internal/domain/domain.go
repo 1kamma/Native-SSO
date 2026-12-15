@@ -486,3 +486,54 @@ type SAMLLink struct {
 type RADIUSChallenge struct {
 	Token, Message string
 }
+
+// Application kinds that share the access model.
+const (
+	AppOIDC  = "oidc"
+	AppSAML  = "saml"
+	AppProxy = "proxy"
+)
+
+// Sign-in strength an application can require. AuthAny accepts any sign-in;
+// AuthMFA needs a second factor (authenticator code or passkey) in the
+// session; AuthPasskey needs a passkey in the session.
+const (
+	AuthAny     = ""
+	AuthMFA     = "mfa"
+	AuthPasskey = "passkey"
+)
+
+// AppRef identifies one application of any kind.
+type AppRef struct {
+	Kind, ID, Name string
+	Active         bool
+}
+
+// AppAssignment grants one user or one group (with its nested groups) access.
+type AppAssignment struct {
+	SubjectKind, SubjectID, SubjectName string
+}
+
+// AppAccess is an application's access configuration. When Restricted is
+// false every active user may use it; otherwise only its assignments.
+type AppAccess struct {
+	AppRef
+	Restricted  bool
+	Requirement string
+	Assignments []AppAssignment
+}
+
+// AccessDecision explains whether a user may use an application and why.
+type AccessDecision struct {
+	App         AppRef
+	Allowed     bool
+	Restricted  bool
+	Requirement string
+	Reasons     []string
+}
+
+// SMTPSettings configure outgoing email from the administration interface.
+type SMTPSettings struct {
+	Host, Port, Username, Password, From, TLSMode string
+	UpdatedAt                                     *time.Time
+}

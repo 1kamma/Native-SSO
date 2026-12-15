@@ -465,3 +465,25 @@ CREATE TABLE IF NOT EXISTS ldap_source_writeback (
     profile boolean NOT NULL DEFAULT false, password_mode text NOT NULL DEFAULT ''
 );
 INSERT INTO nativesso_schema(version) VALUES (39) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS app_access_settings (
+    app_kind text NOT NULL, app_id text NOT NULL, restricted boolean NOT NULL DEFAULT false,
+    auth_requirement text NOT NULL DEFAULT '', PRIMARY KEY (app_kind, app_id)
+);
+CREATE TABLE IF NOT EXISTS app_access_assignments (
+    app_kind text NOT NULL, app_id text NOT NULL,
+    user_id text REFERENCES users(id) ON DELETE CASCADE, group_id text REFERENCES groups(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((user_id IS NULL AND group_id IS NOT NULL) OR (user_id IS NOT NULL AND group_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS app_access_user_idx ON app_access_assignments(app_kind, app_id, user_id) WHERE user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS app_access_group_idx ON app_access_assignments(app_kind, app_id, group_id) WHERE group_id IS NOT NULL;
+INSERT INTO app_access_settings(app_kind,app_id,restricted) SELECT 'proxy',id,true FROM proxy_apps WHERE required_group_id<>'' AND NOT EXISTS (SELECT 1 FROM nativesso_schema WHERE version=40) ON CONFLICT DO NOTHING;
+INSERT INTO app_access_assignments(app_kind,app_id,group_id) SELECT 'proxy',p.id,p.required_group_id FROM proxy_apps p JOIN groups g ON g.id=p.required_group_id WHERE NOT EXISTS (SELECT 1 FROM nativesso_schema WHERE version=40);
+UPDATE proxy_apps SET required_group_id='' WHERE NOT EXISTS (SELECT 1 FROM nativesso_schema WHERE version=40);
+INSERT INTO nativesso_schema(version) VALUES (40) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS smtp_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1), host text NOT NULL DEFAULT '', port text NOT NULL DEFAULT '587',
+    username text NOT NULL DEFAULT '', password text NOT NULL DEFAULT '', from_address text NOT NULL DEFAULT '',
+    tls_mode text NOT NULL DEFAULT 'starttls', updated_at timestamptz
+);
+INSERT INTO nativesso_schema(version) VALUES (41) ON CONFLICT (version) DO NOTHING;

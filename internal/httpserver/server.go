@@ -161,6 +161,15 @@ type Backend interface {
 	SetUserActive(context.Context, string, string, bool, string) error
 	SetUserPassword(context.Context, string, string, string, string) error
 	UpdateUserProfile(context.Context, string, string, string, string, string) error
+	App(context.Context, string, string) (domain.AppRef, error)
+	ListAppAccess(context.Context) ([]domain.AppAccess, error)
+	SetAppAccessSettings(context.Context, string, string, string, bool, string, string) error
+	AddAppAssignment(context.Context, string, string, string, string, string, string) error
+	RemoveAppAssignment(context.Context, string, string, string, string, string, string) error
+	CheckAppAccess(context.Context, string, string, string) (domain.AccessDecision, error)
+	UserAppAccess(context.Context, string) ([]domain.AccessDecision, error)
+	SMTPSettings(context.Context) (domain.SMTPSettings, error)
+	SaveSMTPSettings(context.Context, string, domain.SMTPSettings, string) error
 	CreateUser(context.Context, string, string, string, string, string, string) error
 	ListGroups(context.Context) ([]domain.Group, error)
 	CreateGroup(context.Context, string, string, string, string) error
@@ -236,6 +245,9 @@ type Backend interface {
 }
 
 type handler struct {
+	smtpMu        sync.Mutex
+	smtpEnabled   bool
+	smtpCheckedAt time.Time
 	proxyMu    sync.Mutex
 	proxyHosts map[string]proxyHostEntry
 	config    config.Config
@@ -261,6 +273,16 @@ type page struct {
 	Error   string
 	Next    string
 	Authorize map[string]string
+	AccessRows []accessRow
+	AccessDecision *domain.AccessDecision
+	AccessTestUser, AccessTestApp string
+	DetailUser *domain.User
+	DetailGroups []string
+	UserAccess []domain.AccessDecision
+	CanWriteUsers bool
+	SMTP *domain.SMTPSettings
+	SMTPOrigin, SMTPEnvHost string
+	Require string
 	LDAPSettings *domain.LDAPSettings
 	RADIUSSettings *domain.RADIUSSettings
 	RADIUSClients []domain.RADIUSClient
@@ -327,7 +349,7 @@ type sessionKey struct{}
 func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
-		templates: template.Must(template.ParseFS(assets, "templates/*.html")),
+		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "requirementLabel": requirementLabel}).ParseFS(assets, "templates/*.html")),
 		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{},
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
@@ -420,6 +442,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/groups/admin", h.setGroupAdmin)
 	h.mux.HandleFunc("POST /admin/users/password", h.resetUserPassword)
 	h.mux.HandleFunc("POST /admin/users/profile", h.updateUserProfile)
+	h.registerAccess()
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
 	h.mux.HandleFunc("POST /admin/groups", h.createGroup)
 	h.mux.HandleFunc("POST /admin/groups/members", h.addGroupMember)
@@ -555,7 +578,7 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
 		return
 	}
-	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.config.SMTPHost != "")
+	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.emailEnabled(r.Context()))
 	h.finishLogin(w, r, user, next, func(message string) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: message}))
 	})
@@ -708,7 +731,7 @@ func (h *handler) ready(w http.ResponseWriter, r *http.Request) {
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
 func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); _, _ = w.Write(data) }
 func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/passkeys.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); _, _ = w.Write(data) }
-func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Brand = brandOf(w); data.Recovery = h.config.SMTPHost != ""; w.Header().Set("Content-Type", "text/html; charset=utf-8"); if w.Header().Get("Cache-Control") == "" { w.Header().Set("Cache-Control", "no-store") }; if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
+func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Brand = brandOf(w); data.Recovery = h.emailEnabled(context.Background()); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if w.Header().Get("Cache-Control") == "" { w.Header().Set("Cache-Control", "no-store") }; if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
 func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
 func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }
 func validDoubleSubmit(r *http.Request, name string) bool { if err := r.ParseForm(); err != nil { return false }; cookie, err := r.Cookie(name); if err != nil { return false }; a, b := []byte(cookie.Value), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }

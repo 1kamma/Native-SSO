@@ -464,3 +464,25 @@ CREATE TABLE IF NOT EXISTS ldap_source_writeback (
     profile INTEGER NOT NULL DEFAULT 0, password_mode TEXT NOT NULL DEFAULT ''
 );
 INSERT INTO nativesso_schema(version) VALUES (39) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS app_access_settings (
+    app_kind TEXT NOT NULL, app_id TEXT NOT NULL, restricted INTEGER NOT NULL DEFAULT 0,
+    auth_requirement TEXT NOT NULL DEFAULT '', PRIMARY KEY (app_kind, app_id)
+);
+CREATE TABLE IF NOT EXISTS app_access_assignments (
+    app_kind TEXT NOT NULL, app_id TEXT NOT NULL,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE, group_id TEXT REFERENCES groups(id) ON DELETE CASCADE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((user_id IS NULL AND group_id IS NOT NULL) OR (user_id IS NOT NULL AND group_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS app_access_user_idx ON app_access_assignments(app_kind, app_id, user_id) WHERE user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS app_access_group_idx ON app_access_assignments(app_kind, app_id, group_id) WHERE group_id IS NOT NULL;
+INSERT INTO app_access_settings(app_kind,app_id,restricted) SELECT 'proxy',id,true FROM proxy_apps WHERE required_group_id<>'' AND NOT EXISTS (SELECT 1 FROM nativesso_schema WHERE version=40) ON CONFLICT DO NOTHING;
+INSERT INTO app_access_assignments(app_kind,app_id,group_id) SELECT 'proxy',p.id,p.required_group_id FROM proxy_apps p JOIN groups g ON g.id=p.required_group_id WHERE NOT EXISTS (SELECT 1 FROM nativesso_schema WHERE version=40);
+UPDATE proxy_apps SET required_group_id='' WHERE NOT EXISTS (SELECT 1 FROM nativesso_schema WHERE version=40);
+INSERT INTO nativesso_schema(version) VALUES (40) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS smtp_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1), host TEXT NOT NULL DEFAULT '', port TEXT NOT NULL DEFAULT '587',
+    username TEXT NOT NULL DEFAULT '', password TEXT NOT NULL DEFAULT '', from_address TEXT NOT NULL DEFAULT '',
+    tls_mode TEXT NOT NULL DEFAULT 'starttls', updated_at TIMESTAMP
+);
+INSERT INTO nativesso_schema(version) VALUES (41) ON CONFLICT (version) DO NOTHING;

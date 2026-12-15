@@ -101,7 +101,7 @@ schema changes are additive.
 | Symptom | Check |
 | --- | --- |
 | Users cannot enable MFA / CA creation fails | `NATIVESSO_ENCRYPTION_KEY` missing or not 32 bytes |
-| No emails | `NATIVESSO_SMTP_*`, worker running, `nativesso admin test-email`, outbox errors in logs |
+| No emails | *Email* page (`/admin/email`: settings in use, *Send a test message*) or `NATIVESSO_SMTP_*`, worker running, `nativesso admin test-email`, outbox errors in logs |
 | SCIM/SAML/OIDC paths return 404 | The matching `NATIVESSO_*_ENABLED=true` is not set on that node |
 | Outpost loops to sign-in | `/outpost.nativesso/` not routed to NativeSSO on the app host; cookies blocked; clock skew |
 | SAML source "social_failed" | Check logs for the exact reason (signature, audience, time); clocks within a minute |

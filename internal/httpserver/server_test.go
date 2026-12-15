@@ -181,6 +181,15 @@ func (fakeBackend) ResetPasswordWithToken(context.Context, string, string, strin
 func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) SetUserPassword(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) UpdateUserProfile(context.Context, string, string, string, string, string) error { return nil }
+func (fakeBackend) App(context.Context, string, string) (domain.AppRef, error) { return domain.AppRef{}, nil }
+func (fakeBackend) ListAppAccess(context.Context) ([]domain.AppAccess, error) { return nil, nil }
+func (fakeBackend) SetAppAccessSettings(context.Context, string, string, string, bool, string, string) error { return nil }
+func (fakeBackend) AddAppAssignment(context.Context, string, string, string, string, string, string) error { return nil }
+func (fakeBackend) RemoveAppAssignment(context.Context, string, string, string, string, string, string) error { return nil }
+func (fakeBackend) CheckAppAccess(context.Context, string, string, string) (domain.AccessDecision, error) { return domain.AccessDecision{Allowed: true}, nil }
+func (fakeBackend) UserAppAccess(context.Context, string) ([]domain.AccessDecision, error) { return nil, nil }
+func (fakeBackend) SMTPSettings(context.Context) (domain.SMTPSettings, error) { return domain.SMTPSettings{}, nil }
+func (fakeBackend) SaveSMTPSettings(context.Context, string, domain.SMTPSettings, string) error { return nil }
 func (fakeBackend) RevokeOIDCToken(context.Context, string, string, string) error { return nil }
 func (fakeBackend) RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error) { return domain.RefreshGrant{}, "", "", context.Canceled }
 func (fakeBackend) UserByAccessToken(context.Context, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }

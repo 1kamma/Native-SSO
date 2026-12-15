@@ -45,7 +45,16 @@ func (s *Store) CreateProxyApp(ctx context.Context, actorID string, app domain.P
 	id, err := randomUUID()
 	if err != nil { return err }
 	external := strings.TrimRight(strings.TrimSpace(app.ExternalURL), "/")
-	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO proxy_apps(id,name,external_url,host,mode,upstream_url,required_group_id,session_hours) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`), id, app.Name, external, host, app.Mode, app.UpstreamURL, app.RequiredGroupID, app.SessionHours); err != nil { return err }
+	// A required group becomes a group assignment in the shared application access model.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_apps(id,name,external_url,host,mode,upstream_url,required_group_id,session_hours) VALUES($1,$2,$3,$4,$5,$6,'',$7)`), id, app.Name, external, host, app.Mode, app.UpstreamURL, app.SessionHours); err != nil { return err }
+	if app.RequiredGroupID != "" {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO app_access_settings(app_kind,app_id,restricted) VALUES('proxy',$1,true)`), id); err != nil { return err }
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO app_access_assignments(app_kind,app_id,group_id) VALUES('proxy',$1,$2)`), id, app.RequiredGroupID); err != nil { return err }
+	}
+	if err = tx.Commit(); err != nil { return err }
 	return s.Audit(ctx, actorID, "proxy_app.created", remote, map[string]any{"app_id": id, "host": host, "mode": app.Mode})
 }
 
@@ -87,22 +96,16 @@ func (s *Store) DeleteProxyApp(ctx context.Context, actorID, id, remote string) 
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM proxy_apps WHERE id=$1`), id)
 	if err != nil { return err }
 	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("application not found") }
+	if err = s.deleteAppAccess(ctx, s.db, domain.AppProxy, id); err != nil { return err }
 	return s.Audit(ctx, actorID, "proxy_app.deleted", remote, map[string]any{"app_id": id})
 }
 
-// ProxyUserAllowed reports whether a user may use an application: the account
-// must be active and, if the app names a group, belong to it directly or
-// through nesting. A deleted required group denies everyone.
+// ProxyUserAllowed reports whether a user may use a proxy application under
+// the shared application access model.
 func (s *Store) ProxyUserAllowed(ctx context.Context, app domain.ProxyApp, userID string) (bool, error) {
-	var active bool
-	if err := s.db.QueryRowContext(ctx, s.query(`SELECT active FROM users WHERE id=$1`), userID).Scan(&active); err != nil || !active { return false, nil }
-	if app.RequiredGroupID == "" { return true, nil }
-	var n int
-	err := s.db.QueryRowContext(ctx, s.query(`WITH RECURSIVE effective_groups(id) AS (
-        SELECT group_id FROM group_memberships WHERE user_id=$1
-        UNION SELECT p.parent_group_id FROM group_parents p JOIN effective_groups g ON p.child_group_id=g.id
-    ) SELECT COUNT(*) FROM effective_groups WHERE id=$2`), userID, app.RequiredGroupID).Scan(&n)
-	return n > 0, err
+	decision, err := s.CheckAppAccess(ctx, userID, domain.AppProxy, app.ID)
+	if err != nil { return false, nil }
+	return decision.Allowed, nil
 }
 
 func hash(value string) []byte { d := sha256.Sum256([]byte(value)); return d[:] }

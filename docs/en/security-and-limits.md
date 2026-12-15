@@ -23,6 +23,8 @@
 * Connector secrets (LDAP bind password, RADIUS shared secrets, webhook secrets, SCIM/social client
   secrets, OIDC/SAML private signing keys) are stored in the database **in clear text**. Protect the
   database and every backup.
+* **Application access is open by default.** Every application admits all active users until you limit it to
+  assigned users and groups on *Application access*. Administrators are not exempt from assignments.
 * **LDAP write-back** acts with the source's bind account. Its directory permissions set the real limit
   of what NativeSSO can change there: delegate only password reset and the profile attributes, only on
   the users NativeSSO manages, never on privileged directory accounts.

@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"database/sql"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -109,6 +112,16 @@ func (s *Store) RotateEncryptionKey(ctx context.Context, newKey []byte) (int, er
 		pc, pn, err := reencrypt(r.user, r.pc, r.pn)
 		if err != nil { return 0, err }
 		if _, err = tx.ExecContext(ctx, s.query(`UPDATE user_mfa SET totp_ciphertext=$1,totp_nonce=$2,pending_ciphertext=$3,pending_nonce=$4 WHERE user_id=$5`), tc, tn, pc, pn, r.user); err != nil { return 0, err }
+	}
+	var smtpPassword string
+	if err = tx.QueryRowContext(ctx, `SELECT password FROM smtp_settings WHERE id=1`).Scan(&smtpPassword); err != nil && !errors.Is(err, sql.ErrNoRows) { return 0, err }
+	if strings.HasPrefix(smtpPassword, sealedPrefix) {
+		plain, openErr := s.openSecret("SMTP password", smtpPassword)
+		if openErr != nil { return 0, openErr }
+		sealed, sealErr := next.sealSecret("SMTP password", plain)
+		if sealErr != nil { return 0, sealErr }
+		if _, err = tx.ExecContext(ctx, s.query(`UPDATE smtp_settings SET password=$1 WHERE id=1`), sealed); err != nil { return 0, err }
+		count++
 	}
 	if err = tx.Commit(); err != nil { return 0, err }
 	_ = s.Audit(ctx, "", "security.encryption_key_rotated", "cli", map[string]any{"secrets": count})

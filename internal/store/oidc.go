@@ -421,6 +421,7 @@ func (s *Store) DeleteOIDCClient(ctx context.Context, actorID, id, remote string
 	if err != nil { return err }
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM role_permission_scopes WHERE resource_kind='application' AND resource_id=$1`), id); err != nil { return err }
+	if err = s.deleteAppAccess(ctx, tx, domain.AppOIDC, id); err != nil { return err }
 	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM oidc_clients WHERE id=$1`), id)
 	if err != nil { return err }
 	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("application not found") }

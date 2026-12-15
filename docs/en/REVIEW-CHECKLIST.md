@@ -116,6 +116,12 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | LDAP write-back off (default) | Reset the password / edit the profile of a synchronized user | Refused with "managed by LDAP source"; directory unchanged | |
 | ☐ | **[INTEROP]** LDAP write-back on, with your real directory | Reset a synchronized user's password; edit email and display name; synchronize | User signs in with the new password, old one refused; directory shows the edit; sync keeps it | |
 | ☐ | LDAP write-back bind account rights | Try to reset the password of a privileged directory account through NativeSSO | The directory refuses (the bind account has no rights there) | |
+| ☐ | Application access limited | Limit an application to a group; sign in as a member, a member of a nested group, and a non-member | Members (also nested) get in; the non-member is refused (OIDC returns `access_denied`) | |
+| ☐ | Access test and user page | *Test access* for both users; open each user's page | Reasons name the group; the user page lists the application as granted by the group | |
+| ☐ | Removing access | Remove the assignment while an OIDC application holds a refresh token | The next refresh fails with `invalid_grant` | |
+| ☐ | Sign-in requirement | Set *Two-factor*, then *Passkey*, and sign in with a password only | Step-up appears; for *Passkey* only a passkey is accepted | |
+| ☐ | Delete application | Delete an application from *Application access* | Requires typing its name; it disappears with its access settings | |
+| ☐ | Email settings | Save SMTP settings on *Email*; *Send a test message*; sign out and open *Forgot password* | The message arrives; recovery is offered; a non-administrator cannot open the page | |
 | ☐ | Administrator target | As a `users.write` holder who is not an administrator, reset an administrator's password or change their email | Refused ("only administrators") | |
 | ☐ | **[INTEROP]** External RADIUS source with a token server | Challenge page appears; correct answer signs in; wrong answer fails | |
 | ☐ | Linking/unlinking in Account security | A created account cannot unlink its only provider | |

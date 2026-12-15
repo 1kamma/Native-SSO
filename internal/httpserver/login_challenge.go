@@ -35,7 +35,7 @@ func (h *handler) loginChallengePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if again != nil { h.showRADIUSChallenge(w, r, again, next); return }
-	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.config.SMTPHost != "")
+	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.emailEnabled(r.Context()))
 	h.finishLogin(w, r, user, next, func(message string) {
 		csrf, err := h.formCSRF(w, r, "nativesso_login_csrf", 20*time.Minute)
 		if err != nil { h.internalError(w, err); return }

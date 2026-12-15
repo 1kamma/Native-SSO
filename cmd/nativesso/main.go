@@ -123,9 +123,8 @@ func runWorker() error {
 	defer database.Close()
 	hostname, _ := os.Hostname()
 	owner := fmt.Sprintf("%s:%d", hostname, os.Getpid())
-	mailSender, err := mailer.New(mailer.Config{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom, TLSMode: cfg.SMTPTLSMode})
-	if err != nil { return fmt.Errorf("email configuration: %w", err) }
-	if mailSender == nil { slog.Info("email delivery disabled; set NATIVESSO_SMTP_HOST to enable") }
+	if _, err = mailer.New(mailer.Config{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom, TLSMode: cfg.SMTPTLSMode}); err != nil { return fmt.Errorf("email configuration: %w", err) }
+	lastMailOrigin := "unset"
 	slog.Info("worker started", "worker_id", owner)
 	ticker := time.NewTicker(15 * time.Second); defer ticker.Stop()
 	for {
@@ -139,11 +138,35 @@ func runWorker() error {
 			if syncErr != nil { status = syncErr.Error(); slog.Error("scheduled LDAP synchronization failed", "source", source.Name, "error", syncErr) }
 			if finishErr := database.FinishLDAPSourceSync(ctx, owner, source.ID, syncErr == nil, len(snapshot.Users), len(snapshot.Groups), status); finishErr != nil { slog.Error("finish scheduled LDAP synchronization", "source", source.Name, "error", finishErr); _ = database.ReleaseLDAPSourceLease(context.Background(), owner, source.ID) }
 		}
+		// Email settings saved in the administration interface take precedence
+		// over the environment and are re-read every cycle, so no restart is needed.
+		mailSender, origin, mailErr := effectiveMailer(ctx, cfg, database)
+		if origin != lastMailOrigin {
+			switch {
+			case mailErr != nil: slog.Error("email configuration", "error", mailErr)
+			case mailSender == nil: slog.Info("email delivery disabled; configure it in the administration interface or set NATIVESSO_SMTP_HOST")
+			default: slog.Info("email delivery enabled", "settings", origin)
+			}
+			lastMailOrigin = origin
+		}
 		if mailSender != nil { deliverEmails(ctx, database, mailSender, owner) }
 		deliverWebhooks(ctx, database, owner)
 		if err := database.RunDueScheduledTasks(ctx, owner, 10*time.Minute); err != nil && ctx.Err() == nil { slog.Error("scheduled tasks", "error", err) }
 		select { case <-ctx.Done(): slog.Info("worker stopped"); return nil; case <-ticker.C: }
 	}
+}
+
+// effectiveMailer builds the email sender from the saved settings, or from the
+// environment when none are saved. origin names the source for logging.
+func effectiveMailer(ctx context.Context, cfg config.Config, database *store.Store) (*mailer.Sender, string, error) {
+	saved, err := database.SMTPSettings(ctx)
+	if err != nil { return nil, "error: " + err.Error(), err }
+	mc, origin := mailer.Config{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom, TLSMode: cfg.SMTPTLSMode}, "environment"
+	if saved.Host != "" { mc, origin = mailer.Config{Host: saved.Host, Port: saved.Port, Username: saved.Username, Password: saved.Password, From: saved.From, TLSMode: saved.TLSMode}, "administration interface" }
+	if mc.Host == "" { return nil, "disabled", nil }
+	sender, err := mailer.New(mc)
+	if err != nil { return nil, "error: " + err.Error(), err }
+	return sender, origin, nil
 }
 
 // deliverWebhooks drains the due part of the webhook outbox.

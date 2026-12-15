@@ -1,6 +1,7 @@
 package blueprint
 
 import (
+	"nativesso/internal/domain"
 	"context"
 	"strings"
 	"testing"
@@ -88,7 +89,8 @@ func TestApplyIsIdempotentAndAdditive(t *testing.T) {
 	for _, p := range roles[0].Permissions { if p == "applications.write@application:"+wiki { foundScoped = true } }
 	if !foundScoped { t.Errorf("scoped permission was not resolved to the application ID: %v", roles[0].Permissions) }
 	if sps, _ := db.ListSAMLServiceProviders(ctx); len(sps) != 1 || sps[0].SLOURL != "https://payroll.example.com/slo" { t.Errorf("saml: %v", sps) }
-	if apps, _ := db.ListProxyApps(ctx); len(apps) != 1 || apps[0].RequiredGroupName != "Staff" { t.Errorf("proxy: %v", apps) }
+	// A proxy app's required group becomes a group assignment in application access.
+	if apps, _ := db.ListProxyApps(ctx); len(apps) != 1 { t.Errorf("proxy: %v", apps) } else if access, err := db.AppAccess(ctx, domain.AppProxy, apps[0].ID); err != nil || !access.Restricted || len(access.Assignments) != 1 || access.Assignments[0].SubjectName != "Staff" { t.Errorf("proxy access: %+v %v", access, err) }
 	if rules, _ := db.ListNotificationRules(ctx); len(rules) != 1 { t.Errorf("rules: %v", rules) }
 
 	// applying again changes nothing and produces no new secrets
