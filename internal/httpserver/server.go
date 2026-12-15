@@ -571,7 +571,7 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr == nil && wait > 0 {
 		_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		w.WriteHeader(http.StatusTooManyRequests)
+		setFormActionCSP(w, h.formActionCSP("login.html", page{})); w.WriteHeader(http.StatusTooManyRequests)
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Too many failed attempts. Try again in " + wait.Round(time.Minute+time.Second).String() + "."}))
 		return
 	}
@@ -735,7 +735,7 @@ func (h *handler) ready(w http.ResponseWriter, r *http.Request) {
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
 func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); _, _ = w.Write(data) }
 func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/passkeys.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); _, _ = w.Write(data) }
-func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Issuer = h.config.Issuer; data.Brand = brandOf(w); data.Recovery = h.emailEnabled(context.Background()); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if w.Header().Get("Cache-Control") == "" { w.Header().Set("Cache-Control", "no-store") }; if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
+func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Issuer = h.config.Issuer; data.Brand = brandOf(w); data.Recovery = h.emailEnabled(context.Background()); setFormActionCSP(w, h.formActionCSP(name, data)); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if w.Header().Get("Cache-Control") == "" { w.Header().Set("Cache-Control", "no-store") }; if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
 func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
 func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }
 func validDoubleSubmit(r *http.Request, name string) bool { if err := r.ParseForm(); err != nil { return false }; cookie, err := r.Cookie(name); if err != nil { return false }; a, b := []byte(cookie.Value), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
@@ -762,7 +762,7 @@ func wellFormedToken(value string) bool {
 	return err == nil && len(b) == 32
 }
 func randomToken() (string, error) { b := make([]byte, 32); if _, err := rand.Read(b); err != nil { return "", err }; return base64.RawURLEncoding.EncodeToString(b), nil }
-func securityHeaders(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"); w.Header().Set("Referrer-Policy", "no-referrer"); w.Header().Set("X-Content-Type-Options", "nosniff"); w.Header().Set("X-Frame-Options", "DENY"); next.ServeHTTP(w, r) }) }
+func securityHeaders(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Security-Policy", baseCSP); w.Header().Set("Referrer-Policy", "no-referrer"); w.Header().Set("X-Content-Type-Options", "nosniff"); w.Header().Set("X-Frame-Options", "DENY"); next.ServeHTTP(w, r) }) }
 func writeJSON(w http.ResponseWriter, status int, value string) { w.Header().Set("Content-Type", "application/json"); w.WriteHeader(status); _, _ = w.Write([]byte(value)) }
 // safeNext accepts only same-site paths for post-login redirects. Besides
 // requiring a single leading slash it rejects backslashes (browsers read "/\evil.example"
