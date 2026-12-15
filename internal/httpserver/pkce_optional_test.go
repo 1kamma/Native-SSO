@@ -63,10 +63,12 @@ func (f *oidcFixture) consent(params url.Values) string {
 	f.t.Helper()
 	resp, page := f.page("/oauth2/authorize?" + params.Encode())
 	if resp.StatusCode != http.StatusOK { f.t.Fatalf("authorize status %d: %s", resp.StatusCode, page) }
-	form := url.Values{}
-	for k, v := range params { form[k] = v }
-	form.Set("csrf", f.hidden(page, "csrf"))
-	form.Set("decision", "allow")
+	// Submit what the consent form itself carries, as a browser would.
+	form := url.Values{"decision": {"allow"}}
+	for _, name := range []string{"csrf", "response_type", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method"} {
+		if !strings.Contains(page, `name="`+name+`"`) { f.t.Fatalf("consent form has no %s field", name) }
+		form.Set(name, f.hidden(page, name))
+	}
 	resp, _ = f.postForm("/oauth2/authorize", form, false)
 	loc, _ := url.Parse(resp.Header.Get("Location"))
 	if loc == nil || loc.Query().Get("code") == "" { f.t.Fatalf("no code: %d %v", resp.StatusCode, loc) }
