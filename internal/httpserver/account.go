@@ -41,6 +41,19 @@ func (h *handler) setMFAPreference(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 
+// revokeSession ends one other session of the user, or all of them with id "others".
+func (h *handler) revokeSession(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r); if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	cookie, err := r.Cookie("nativesso_session"); if err != nil { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if id := r.FormValue("session_id"); id == "others" {
+		_, err = h.backend.RevokeOtherSessions(r.Context(), session.User.ID, cookie.Value, r.RemoteAddr)
+	} else {
+		err = h.backend.RevokeUserSession(r.Context(), session.User.ID, id, cookie.Value, r.RemoteAddr)
+	}
+	if err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
+}
+
 func (h *handler) beginTOTP(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r); if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	status, err := h.backend.MFAStatus(r.Context(), session.User.ID)
@@ -90,9 +103,15 @@ func (h *handler) accountSecurityPage(r *http.Request, session domain.Session) (
 	if err != nil { return page{}, err }
 	var apps []domain.AccessDecision
 	for _, decision := range decisions { if decision.Allowed { apps = append(apps, decision) } }
+	token := ""
+	if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil { token = cookie.Value }
+	sessions, err := h.backend.ListUserSessions(r.Context(), session.User.ID, token)
+	if err != nil { return page{}, err }
+	activity, err := h.backend.ListUserActivity(r.Context(), session.User.ID, 15)
+	if err != nil { return page{}, err }
 	adminHome := ""
 	if home := h.adminLanding(r.Context(), session.User.ID); home != selfServicePath { adminHome = home }
-	return page{Title: "My account", User: &session.User, DetailGroups: groups, UserAccess: apps, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources, AdminHome: adminHome}, err
+	return page{Title: "My account", User: &session.User, DetailGroups: groups, UserAccess: apps, UserSessions: sessions, AuditEvents: activity, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources, AdminHome: adminHome}, err
 }
 
 func (h *handler) renderAccountSecurityError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {

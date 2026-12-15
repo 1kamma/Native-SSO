@@ -164,6 +164,10 @@ type Backend interface {
 	UpdateOwnDisplayName(context.Context, string, string, string) error
 	ChangeOwnPassword(context.Context, string, string, string, string, string) error
 	SetMFAAlways(context.Context, string, bool, string) error
+	ListUserSessions(context.Context, string, string) ([]domain.UserSession, error)
+	RevokeUserSession(context.Context, string, string, string, string) error
+	RevokeOtherSessions(context.Context, string, string, string) (int, error)
+	ListUserActivity(context.Context, string, int) ([]domain.AuditEvent, error)
 	App(context.Context, string, string) (domain.AppRef, error)
 	ListAppAccess(context.Context) ([]domain.AppAccess, error)
 	SetAppAccessSettings(context.Context, string, string, string, bool, string, string) error
@@ -268,6 +272,7 @@ type page struct {
 	Roles []domain.Role
 	ServiceAccounts []domain.ServiceAccount
 	AuditEvents []domain.AuditEvent
+	UserSessions []domain.UserSession
 	Client  *domain.OIDCClient
 	ClientSecret string
 	ServiceAccount *domain.ServiceAccount
@@ -439,6 +444,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /account/security", h.accountSecurity)
 	h.mux.HandleFunc("POST /account/profile", h.updateOwnProfile)
 	h.mux.HandleFunc("POST /account/password", h.changeOwnPassword)
+	h.mux.HandleFunc("POST /account/sessions/revoke", h.revokeSession)
 	h.mux.HandleFunc("POST /account/mfa-preference", h.setMFAPreference)
 	h.mux.HandleFunc("POST /account/security/totp/begin", h.beginTOTP)
 	h.mux.HandleFunc("POST /account/security/totp/activate", h.activateTOTP)

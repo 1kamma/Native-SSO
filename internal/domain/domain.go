@@ -55,6 +55,14 @@ type ServiceAccount struct {
 	CreatedAt time.Time
 }
 
+// UserSession is one of a user's signed-in browser sessions. ID is the
+// hexadecimal token hash: it identifies the session without being usable as it.
+type UserSession struct {
+	ID, AuthMethod        string
+	CreatedAt, ExpiresAt  time.Time
+	MFA, Current          bool
+}
+
 type AuditEvent struct {
 	ID            int64
 	OccurredAt    time.Time

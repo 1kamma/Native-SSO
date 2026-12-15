@@ -183,6 +183,10 @@ func (fakeBackend) SetUserPassword(context.Context, string, string, string, stri
 func (fakeBackend) UpdateUserProfile(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) UpdateOwnDisplayName(context.Context, string, string, string) error { return nil }
 func (fakeBackend) ChangeOwnPassword(context.Context, string, string, string, string, string) error { return nil }
+func (fakeBackend) ListUserSessions(context.Context, string, string) ([]domain.UserSession, error) { return nil, nil }
+func (fakeBackend) RevokeUserSession(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) RevokeOtherSessions(context.Context, string, string, string) (int, error) { return 0, nil }
+func (fakeBackend) ListUserActivity(context.Context, string, int) ([]domain.AuditEvent, error) { return nil, nil }
 func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error { return nil }
 func (fakeBackend) App(context.Context, string, string) (domain.AppRef, error) { return domain.AppRef{}, nil }
 func (fakeBackend) ListAppAccess(context.Context) ([]domain.AppAccess, error) { return nil, nil }

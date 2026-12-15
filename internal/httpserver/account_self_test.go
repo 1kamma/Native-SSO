@@ -91,3 +91,35 @@ func TestAlwaysRequireMFARefusesPasswordOnlySignIn(t *testing.T) {
 	if err := f.db.SetMFAAlways(ctx, sol.ID, true, ""); err != nil { t.Fatal(err) }
 	if resp, body := f.attempt("sol", "sol long password"); resp.StatusCode == http.StatusSeeOther || !strings.Contains(body, "requires multifactor") { t.Errorf("password-only sign-in: %d", resp.StatusCode) }
 }
+
+func TestSessionListAndRevoke(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "uma", "uma@example.com", "Uma", "uma long password", "")
+	f.db.CreateUser(ctx, admin.ID, "vic", "vic@example.com", "Vic", "vic long password", "")
+	laptop := f.asUser("uma", "uma long password")
+	phone := f.asUser("uma", "uma long password")
+	vic := f.asUser("vic", "vic long password")
+	_, pg := laptop.page("/account/security")
+	if strings.Count(pg, "End session") != 1 || strings.Count(pg, "This session") != 1 { t.Fatalf("expected the current session and one other:\n%s", pg) }
+	csrf := laptop.hidden(pg, "csrf")
+	// another user's session cannot be revoked by id
+	_, vpg := vic.page("/account/security")
+	vsessions, _ := f.db.ListUserSessions(ctx, mustUser(t, f, "vic"), "")
+	if len(vsessions) != 1 { t.Fatalf("vic sessions: %d", len(vsessions)) }
+	if resp, body := laptop.postForm("/account/sessions/revoke", url.Values{"csrf": {csrf}, "session_id": {vsessions[0].ID}}, false); resp.StatusCode == http.StatusSeeOther || !strings.Contains(body, "not found") { t.Errorf("revoked someone else's session: %d", resp.StatusCode) }
+	if resp, _ := vic.page("/account/security"); resp.StatusCode != http.StatusOK { t.Error("vic was signed out"); _ = vpg }
+	if resp, _ := laptop.postForm("/account/sessions/revoke", url.Values{"csrf": {"forged"}, "session_id": {"others"}}, false); resp.StatusCode != http.StatusForbidden { t.Errorf("no CSRF: %d", resp.StatusCode) }
+	if resp, _ := laptop.postForm("/account/sessions/revoke", url.Values{"csrf": {csrf}, "session_id": {"others"}}, false); resp.StatusCode != http.StatusSeeOther { t.Fatalf("revoke others: %d", resp.StatusCode) }
+	if resp, _ := phone.page("/account/security"); resp.StatusCode != http.StatusSeeOther { t.Errorf("the other session survived: %d", resp.StatusCode) }
+	if resp, _ := laptop.page("/account/security"); resp.StatusCode != http.StatusOK { t.Errorf("the current session ended: %d", resp.StatusCode) }
+	if _, pg = laptop.page("/account/security"); !strings.Contains(pg, "Recent activity") || !strings.Contains(pg, "session.revoked_others") { t.Error("activity not shown") }
+}
+
+func mustUser(t *testing.T, f *oidcFixture, name string) string {
+	t.Helper()
+	u, err := f.db.UserByUsername(context.Background(), name)
+	if err != nil { t.Fatal(err) }
+	return u.ID
+}
