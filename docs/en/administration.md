@@ -63,6 +63,8 @@ Every administrative and authentication event. Notification rules (below) can fo
 ## 2. Authentication
 
 ### Account security (`/account/security`) — every user
+This is the **self-management screen and the home page of ordinary users**: after sign-in, users with no administrative permission land here, and administration pages they may not use send them back to it. Administrators land in the administration area (the page of the first area they may manage) and find an *Administration* link on this screen.
+
 TOTP authenticator with ten single-use recovery codes, passkeys, and linking/unlinking of
 external sign-in providers (social and SAML).
 

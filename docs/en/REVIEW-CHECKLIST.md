@@ -46,6 +46,7 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | SCIM and administrators | With a SCIM token try to change an administrator (flag or group-based), edit or delete A | 403 in every case | |
 | ☐ | Break-glass | Confirm at least one flagged administrator with MFA exists that does not depend on a directory/IdP | Recovery possible if the directory is down | |
 | ☐ | Directory-mapped admin group | If an LDAP/SCIM source feeds an administrators group, review who can edit that source | Only trusted administrators; membership matches expectations | |
+| ☐ | Landing screens | Sign in as an ordinary user, a delegated user (e.g. `groups.read` only) and an administrator | User → `/account/security`; delegated → the area they manage; administrator → `/admin`; a user opening `/admin/...` is redirected home, POSTs stay 403 | |
 | ☐ | Audit trail | Perform the steps above | Each appears in `/admin/audit` with actor | |
 
 ## C. Authentication

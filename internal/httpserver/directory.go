@@ -169,6 +169,12 @@ func (h *handler) apiWhoAmI(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) rejectAdmin(w http.ResponseWriter, r *http.Request, session domain.Session) {
 	if session.User.ID == "" { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
+	// A signed-in person who opens an administration page they may not use is sent to
+	// their own home (the self-management screen, or the admin area they do have)
+	// instead of a bare error. Changes (POST) are still refused outright.
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if home := h.adminLanding(r.Context(), session.User.ID); home != r.URL.Path { http.Redirect(w, r, home, http.StatusSeeOther); return }
+	}
 	http.Error(w, "forbidden", http.StatusForbidden)
 }
 

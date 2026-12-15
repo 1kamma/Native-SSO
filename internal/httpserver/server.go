@@ -313,6 +313,7 @@ type page struct {
 	SAMLLinks []domain.SAMLLink
 	SPInfo []string
 	Redirect string
+	AdminHome string
 	Brand domain.Brand
 	Brands []domain.Brand
 	PKICAs []domain.PKICA
@@ -785,5 +786,9 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 	}
 	if scope, err := h.backend.ScopeFor(ctx, userID, "groups.read", "group"); err == nil && scope.Any() { return "/admin/groups" }
 	if scope, err := h.backend.ScopeFor(ctx, userID, "applications.read", "application"); err == nil && scope.Any() { return "/admin/applications" }
-	return "/admin"
+	// Not an administrator of anything: the self-management screen is the user's home.
+	return selfServicePath
 }
+
+// selfServicePath is where ordinary users land: their own security settings.
+const selfServicePath = "/account/security"

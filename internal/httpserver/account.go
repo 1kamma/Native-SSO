@@ -56,7 +56,9 @@ func (h *handler) accountSecurityPage(r *http.Request, session domain.Session) (
 	samlLinks, err := h.backend.ListSAMLLinks(r.Context(), session.User.ID)
 	if err != nil { return page{}, err }
 	samlSources, err := h.backend.ListSAMLSources(r.Context(), true)
-	return page{Title: "Account security", User: &session.User, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources}, err
+	adminHome := ""
+	if home := h.adminLanding(r.Context(), session.User.ID); home != selfServicePath { adminHome = home }
+	return page{Title: "Account security", User: &session.User, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources, AdminHome: adminHome}, err
 }
 
 func (h *handler) renderAccountSecurityError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {
