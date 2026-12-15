@@ -363,7 +363,7 @@ type sessionKey struct{}
 func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
-		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "requirementLabel": requirementLabel}).ParseFS(assets, "templates/*.html")),
+		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "requirementLabel": requirementLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }}).ParseFS(assets, "templates/*.html")),
 		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{},
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
