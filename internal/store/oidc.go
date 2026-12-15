@@ -53,14 +53,15 @@ func (s *Store) CreateOIDCClient(ctx context.Context, actorID, name string, redi
 }
 
 func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,redirect_uris,secret_hash IS NOT NULL,created_at FROM oidc_clients ORDER BY lower(name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id ORDER BY lower(c.name)`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var clients []domain.OIDCClient
 	for rows.Next() {
 		var client domain.OIDCClient
 		var redirects []byte
-		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt); err != nil { return nil, err }
+		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional); err != nil { return nil, err }
+		client.PKCEOptional = client.PKCEOptional && client.Confidential
 		if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil { return nil, err }
 		clients = append(clients, client)
 	}
@@ -74,9 +75,10 @@ func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error
 func (s *Store) OIDCClient(ctx context.Context, id string) (domain.OIDCClient, error) {
 	var client domain.OIDCClient
 	var redirects []byte
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,redirect_uris,secret_hash IS NOT NULL,created_at FROM oidc_clients WHERE id=$1`), id).
-		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id WHERE c.id=$1`), id).
+		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional)
 	if err != nil { return domain.OIDCClient{}, err }
+	client.PKCEOptional = client.PKCEOptional && client.Confidential
 	if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil { return domain.OIDCClient{}, err }
 	return client, nil
 }
@@ -279,6 +281,9 @@ func validRedirectURI(value string) bool {
 }
 
 func verifyPKCE(verifier, challenge string) bool {
+	// No challenge: only a confidential client with PKCE turned off can get such
+	// a code. A verifier sent anyway means something tried to downgrade PKCE.
+	if challenge == "" { return verifier == "" }
 	if len(verifier) < 43 || len(verifier) > 128 { return false }
 	digest := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(digest[:]) == challenge
@@ -427,5 +432,16 @@ func (s *Store) DeleteOIDCClient(ctx context.Context, actorID, id, remote string
 	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("application not found") }
 	if err = tx.Commit(); err != nil { return err }
 	_ = s.Audit(ctx, actorID, "oidc.client_deleted", remote, map[string]any{"client_id": id})
+	return nil
+}
+
+// SetOIDCClientPKCEOptional turns the PKCE requirement off (or back on) for a
+// confidential client. Public clients cannot opt out.
+func (s *Store) SetOIDCClientPKCEOptional(ctx context.Context, actorID, id string, optional bool, remote string) error {
+	client, err := s.OIDCClient(ctx, id)
+	if err != nil { return fmt.Errorf("application not found") }
+	if optional && !client.Confidential { return fmt.Errorf("public applications must use PKCE") }
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_options(client_id,pkce_optional) VALUES($1,$2) ON CONFLICT (client_id) DO UPDATE SET pkce_optional=excluded.pkce_optional`), id, optional); err != nil { return err }
+	_ = s.Audit(ctx, actorID, "oidc.client_pkce_changed", remote, map[string]any{"client_id": id, "pkce_required": !optional})
 	return nil
 }

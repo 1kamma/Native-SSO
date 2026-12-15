@@ -81,7 +81,9 @@
 דורש `NATIVESSO_OIDC_ENABLED=true`. רושמים אפליקציות (confidential או public/PKCE), כתובות redirect מדויקות, ולכל אפליקציה: **עריכה**,
 **החלפת סוד**, **מחיקה** ו**מיפוי claims** (מיפוי של `username`, `email`, `display_name`, `user_id`, `is_admin`, `groups` או ערך קבוע לכל claim שאינו שמור).
 ה-scope‏ `groups` מוסיף claim בשם `groups`. בעמוד מוצג תמיד חלון **פרטי חיבור** עם כל הכתובות שאפליקציה צריכה: issuer, ‏discovery‏ (`/.well-known/openid-configuration`), נקודות authorization, ‏token, ‏userinfo, ‏JWKS ו-revocation,
-וגם ה-scopes, ‏PKCE‏ (S256, חובה לכל לקוח) ושיטות אימות הלקוח. אותה רשימה מופיעה ליד הסוד החד-פעמי אחרי הרישום, ותחת **פרטי חיבור** בכל אפליקציה.
+וגם ה-scopes, ‏PKCE‏ (S256, חובה כברירת מחדל) ושיטות אימות הלקוח. אותה רשימה מופיעה ליד הסוד החד-פעמי אחרי הרישום, ותחת **פרטי חיבור** בכל אפליקציה.
+את **דרישת PKCE** (תחת ניהול, לאפליקציות confidential בלבד) אפשר להפוך ל*אופציונלית* לתוכנה שלא יודעת לשלוח PKCE, כמו memos; סוד הלקוח עדיין מגן על החלפת הקוד,
+‏PKCE עדיין נבדק כשהוא נשלח, ו-verifier שנשלח עבור קוד שהונפק בלי challenge נדחה. לקוחות public תמיד חייבים PKCE.
 אפשר לבטל טוקנים ב-`/oauth2/revoke` (RFC 7009).
 לא נתמך: request objects, זרימות implicit/hybrid, רישום דינמי.
 

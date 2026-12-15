@@ -6,7 +6,7 @@
   `Secure` (HTTPS) cookies; strict security headers and CSP.
 * **MFA:** TOTP secrets encrypted with AES-GCM bound to the user; replay protection; single-use recovery
   codes; passkeys with origin/RP-ID binding and counter checks; policies can require MFA per context.
-* **OIDC:** mandatory S256 PKCE, exact redirect matching, single-use codes, rotating refresh tokens,
+* **OIDC:** S256 PKCE required by default (a confidential client can be set to PKCE-optional; public clients never), exact redirect matching, single-use codes, rotating refresh tokens,
   revocation, errors redirected only after the redirect URI is verified.
 * **Account takeover resistance:** external identities (social, SAML, SCIM, RADIUS, LDAP) are never attached
   to existing local accounts by name or email; recovery excludes externally managed accounts; password

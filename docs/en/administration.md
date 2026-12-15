@@ -102,9 +102,12 @@ exact redirect URIs, then per application: **edit**, **rotate secret**, **delete
 static value to any non-reserved claim). The `groups` scope adds a `groups` claim.
 The page always shows a **Connection details** panel with every address an application needs:
 issuer, discovery (`/.well-known/openid-configuration`), authorization, token, userinfo, JWKS and
-revocation endpoints, plus scopes, PKCE (S256, required for every client) and client authentication
+revocation endpoints, plus scopes, PKCE (S256, required by default) and client authentication
 methods. The same list appears next to the one-time secret after registering, and under
-**Connection details** for each application. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
+**Connection details** for each application. **Require PKCE** (under Manage, confidential
+applications only) can be set to *optional* for software that cannot send PKCE, such as memos;
+the client secret still protects the code exchange, PKCE is still verified when sent, and a
+verifier sent for a code issued without a challenge is refused. Public clients always need PKCE. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
 
 ### SAML 2.0 identity provider (`/admin/saml`) — `applications.read/write`
 Requires `NATIVESSO_SAML_ENABLED=true`. Give service providers `/saml/metadata`, register each one

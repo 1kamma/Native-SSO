@@ -492,3 +492,7 @@ CREATE TABLE IF NOT EXISTS user_security_preferences (
     updated_at timestamptz
 );
 INSERT INTO nativesso_schema(version) VALUES (42) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_client_options (
+    client_id TEXT PRIMARY KEY REFERENCES oidc_clients(id) ON DELETE CASCADE, pkce_optional BOOLEAN NOT NULL DEFAULT false
+);
+INSERT INTO nativesso_schema(version) VALUES (43) ON CONFLICT (version) DO NOTHING;

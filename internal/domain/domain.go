@@ -243,6 +243,9 @@ type OIDCClient struct {
 	Confidential bool
 	CreatedAt    time.Time
 	ClaimMappings []ClaimMapping
+	// PKCEOptional lets a confidential client that cannot send PKCE use the
+	// code flow without it. Public clients always need PKCE.
+	PKCEOptional bool
 }
 
 // ClaimMapping adds a custom claim to ID tokens and userinfo for one client.

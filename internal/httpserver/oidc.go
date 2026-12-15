@@ -141,7 +141,11 @@ func (h *handler) validAuthorizationRequest(r *http.Request) (domain.OIDCClient,
 	if r.FormValue("request_uri") != "" { return fail("request_uri_not_supported", "the request_uri parameter is not supported") }
 	if r.FormValue("response_type") != "code" { return fail("unsupported_response_type", "response_type must be code") }
 	if params["state"] == "" { return fail("invalid_request", "state is required") }
-	if params["code_challenge_method"] != "S256" || len(params["code_challenge"]) != 43 { return fail("invalid_request", "S256 PKCE is required") }
+	if params["code_challenge"] == "" && params["code_challenge_method"] == "" && client.Confidential && client.PKCEOptional {
+		// PKCE turned off for this confidential client; the token request must then carry no verifier.
+	} else if params["code_challenge_method"] != "S256" || len(params["code_challenge"]) != 43 {
+		return fail("invalid_request", "S256 PKCE is required (code_challenge with code_challenge_method=S256)")
+	}
 	scope, err := protocol.NormalizeScopes(params["scope"])
 	if err != nil { return fail("invalid_scope", err.Error()) }
 	params["scope"] = scope
@@ -283,6 +287,7 @@ func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
 	case "update": err = h.backend.UpdateOIDCClient(r.Context(), session.User.ID, id, r.FormValue("name"), strings.Fields(r.FormValue("redirect_uris")), r.RemoteAddr)
 	case "rotate": newSecret, err = h.backend.RotateOIDCClientSecret(r.Context(), session.User.ID, id, r.RemoteAddr)
 	case "delete": err = h.backend.DeleteOIDCClient(r.Context(), session.User.ID, id, r.RemoteAddr)
+	case "pkce": err = h.backend.SetOIDCClientPKCEOptional(r.Context(), session.User.ID, id, r.FormValue("require_pkce") != "true", r.RemoteAddr)
 	default: err = fmt.Errorf("unknown action")
 	}
 	if err == nil && newSecret == "" { http.Redirect(w, r, "/admin/applications", http.StatusSeeOther); return }

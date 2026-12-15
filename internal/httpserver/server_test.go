@@ -50,6 +50,7 @@ func (fakeBackend) ConsumeAuthorizationCode(context.Context, string, string, str
 func (fakeBackend) IssueOIDCTokens(context.Context, string, string, string, time.Time) (string, string, error) { return "", "", nil }
 func (fakeBackend) UpdateOIDCClient(context.Context, string, string, string, []string, string) error { return nil }
 func (fakeBackend) RotateOIDCClientSecret(context.Context, string, string, string) (string, error) { return "", nil }
+func (fakeBackend) SetOIDCClientPKCEOptional(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) DeleteOIDCClient(context.Context, string, string, string) error { return nil }
 func (fakeBackend) ResolveClaims(context.Context, domain.User, string, string) (map[string]any, error) { return nil, nil }
 func (fakeBackend) AccessTokenClient(context.Context, string) (string, error) { return "", nil }
