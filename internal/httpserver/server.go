@@ -161,6 +161,9 @@ type Backend interface {
 	SetUserActive(context.Context, string, string, bool, string) error
 	SetUserPassword(context.Context, string, string, string, string) error
 	UpdateUserProfile(context.Context, string, string, string, string, string) error
+	UpdateOwnDisplayName(context.Context, string, string, string) error
+	ChangeOwnPassword(context.Context, string, string, string, string, string) error
+	SetMFAAlways(context.Context, string, bool, string) error
 	App(context.Context, string, string) (domain.AppRef, error)
 	ListAppAccess(context.Context) ([]domain.AppAccess, error)
 	SetAppAccessSettings(context.Context, string, string, string, bool, string, string) error
@@ -434,6 +437,9 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /step-up/passkey/finish", h.finishStepUpPasskey)
 	h.mux.HandleFunc("POST /logout", h.logout)
 	h.mux.HandleFunc("GET /account/security", h.accountSecurity)
+	h.mux.HandleFunc("POST /account/profile", h.updateOwnProfile)
+	h.mux.HandleFunc("POST /account/password", h.changeOwnPassword)
+	h.mux.HandleFunc("POST /account/mfa-preference", h.setMFAPreference)
 	h.mux.HandleFunc("POST /account/security/totp/begin", h.beginTOTP)
 	h.mux.HandleFunc("POST /account/security/totp/activate", h.activateTOTP)
 	h.mux.HandleFunc("POST /account/security/mfa/disable", h.disableMFA)
@@ -604,7 +610,7 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domai
 	}
 	decision, err := h.backend.EvaluateAuthenticationPolicy(r.Context(), user.ID, "login")
 	if err != nil { h.internalError(w, err); return }
-	if decision.RequireMFA {
+	if decision.RequireMFA || status.Always {
 		if status.Passkeys > 0 { fail("This account requires multifactor authentication. Use Sign in with a passkey."); return }
 		fail("This account requires multifactor authentication, but no usable factor is enrolled. Contact an administrator.")
 		return

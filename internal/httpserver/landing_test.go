@@ -42,7 +42,7 @@ func TestSignInLandsOnTheRightScreen(t *testing.T) {
 	resp, _ := alice.page("/")
 	if resp.Header.Get("Location") != "/account/security" { t.Errorf("/ for a user: %q", resp.Header.Get("Location")) }
 	resp, body := alice.page("/account/security")
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Security") { t.Errorf("the self-management screen did not render for an ordinary user: %d", resp.StatusCode) }
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "My account") { t.Errorf("the self-management screen did not render for an ordinary user: %d", resp.StatusCode) }
 	if strings.Contains(body, "Administration</a>") { t.Error("an ordinary user is offered an Administration link") }
 	adminView := f.asUser("admin", "correct horse battery staple")
 	if _, adminBody := adminView.page("/account/security"); !strings.Contains(adminBody, `href="/admin">Administration</a>`) { t.Error("an administrator's security page lacks the Administration link") }

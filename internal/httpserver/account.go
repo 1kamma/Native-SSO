@@ -3,6 +3,7 @@ package httpserver
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"nativesso/internal/domain"
 	"nativesso/internal/mfa"
@@ -12,6 +13,32 @@ func (h *handler) accountSecurity(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r); if !ok { http.Redirect(w, r, "/login?next=/account/security", http.StatusSeeOther); return }
 	data, err := h.accountSecurityPage(r, session); if err != nil { h.internalError(w, err); return }
 	h.render(w, "account_security.html", data)
+}
+
+func (h *handler) updateOwnProfile(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r); if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err := h.backend.UpdateOwnDisplayName(r.Context(), session.User.ID, r.FormValue("display_name"), r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
+}
+
+// changeOwnPassword replaces the signed-in user's password. Every session ends
+// with it, so the user is sent to sign in again.
+func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r); if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if r.FormValue("new_password") != r.FormValue("confirm_password") { h.renderAccountSecurityError(w, r, session, "The new password and its confirmation differ."); return }
+	if err := h.backend.ChangeOwnPassword(r.Context(), session.User.ID, r.FormValue("current_password"), r.FormValue("second_factor"), r.FormValue("new_password"), r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// setMFAPreference stores the user's choice between the default sign-in
+// (a second factor when one is enrolled or policy asks) and always requiring one.
+func (h *handler) setMFAPreference(w http.ResponseWriter, r *http.Request) {
+	session, ok := currentSession(r); if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	always := r.FormValue("mode") == "always"
+	if status, err := h.backend.MFAStatus(r.Context(), session.User.ID); err != nil { h.internalError(w, err); return } else if !always && status.Always { if err := h.verifyAccountSecurity(r, session, r.FormValue("verification")); err != nil { h.renderAccountSecurityError(w, r, session, "Your current password, authenticator code, or recovery code is required to relax sign-in requirements."); return } }
+	if err := h.backend.SetMFAAlways(r.Context(), session.User.ID, always, r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 
 func (h *handler) beginTOTP(w http.ResponseWriter, r *http.Request) {
@@ -56,9 +83,16 @@ func (h *handler) accountSecurityPage(r *http.Request, session domain.Session) (
 	samlLinks, err := h.backend.ListSAMLLinks(r.Context(), session.User.ID)
 	if err != nil { return page{}, err }
 	samlSources, err := h.backend.ListSAMLSources(r.Context(), true)
+	if err != nil { return page{}, err }
+	groups, err := h.backend.UserGroupNames(r.Context(), session.User.ID)
+	if err != nil { return page{}, err }
+	decisions, err := h.backend.UserAppAccess(r.Context(), session.User.ID)
+	if err != nil { return page{}, err }
+	var apps []domain.AccessDecision
+	for _, decision := range decisions { if decision.Allowed { apps = append(apps, decision) } }
 	adminHome := ""
 	if home := h.adminLanding(r.Context(), session.User.ID); home != selfServicePath { adminHome = home }
-	return page{Title: "Account security", User: &session.User, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources, AdminHome: adminHome}, err
+	return page{Title: "My account", User: &session.User, DetailGroups: groups, UserAccess: apps, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources, AdminHome: adminHome}, err
 }
 
 func (h *handler) renderAccountSecurityError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {

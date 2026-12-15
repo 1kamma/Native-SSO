@@ -54,3 +54,18 @@ func TestLDAPSourceWriteBackSettingsForm(t *testing.T) {
 	form.Set("password_write", "bogus")
 	if resp, _ := f.postForm("/admin/sources/ldap/"+source.ID, form, false); resp.StatusCode == http.StatusSeeOther { t.Error("an unknown password mode was saved") }
 }
+
+func TestOwnProfileEditsDisplayNameOnly(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "pat", "pat@example.com", "Pat", "pat original password", "")
+	pat := f.asUser("pat", "pat original password")
+	_, pg := pat.page("/account/security")
+	if !strings.Contains(pg, `action="/account/profile"`) { t.Fatal("no profile section") }
+	csrf := pat.hidden(pg, "csrf")
+	if resp, _ := pat.postForm("/account/profile", url.Values{"csrf": {"forged"}, "display_name": {"X"}}, false); resp.StatusCode != http.StatusForbidden { t.Errorf("no CSRF: %d", resp.StatusCode) }
+	if resp, _ := pat.postForm("/account/profile", url.Values{"csrf": {csrf}, "display_name": {"Pat Cohen"}, "email": {"evil@example.com"}}, false); resp.StatusCode != http.StatusSeeOther { t.Fatalf("save: %d", resp.StatusCode) }
+	if u, _ := f.db.UserByUsername(ctx, "pat"); u.DisplayName != "Pat Cohen" || u.Email != "pat@example.com" { t.Fatalf("profile: %+v", u) }
+	if resp, _ := pat.postForm("/account/profile", url.Values{"csrf": {csrf}, "display_name": {" "}}, false); resp.StatusCode == http.StatusSeeOther { t.Error("blank display name accepted") }
+}

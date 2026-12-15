@@ -47,6 +47,7 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | Break-glass | Confirm at least one flagged administrator with MFA exists that does not depend on a directory/IdP | Recovery possible if the directory is down | |
 | ☐ | Directory-mapped admin group | If an LDAP/SCIM source feeds an administrators group, review who can edit that source | Only trusted administrators; membership matches expectations | |
 | ☐ | Landing screens | Sign in as an ordinary user, a delegated user (e.g. `groups.read` only) and an administrator | User → `/account/security`; delegated → the area they manage; administrator → `/admin`; a user opening `/admin/...` is redirected home, POSTs stay 403 | |
+| ☐ | Self-management | As an ordinary user: edit the display name; change the password (wrong current password refused; all sessions end); set *Always require a second factor* with and without an enrolled factor; open the application list | Email stays read-only; password change redirects to sign-in; *Always* refused without a factor and blocks removing the last factor; only assigned applications are listed | |
 | ☐ | Audit trail | Perform the steps above | Each appears in `/admin/audit` with actor | |
 
 ## C. Authentication

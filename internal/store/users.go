@@ -130,6 +130,35 @@ func (s *Store) UpdateUserProfile(ctx context.Context, actorID, userID, email, d
 	return nil
 }
 
+// UpdateOwnDisplayName lets a user change only their own display name. The email
+// is deliberately untouched: it is used for recovery and account linking, so
+// only an administrator may change it. The current email is read here, not
+// taken from the session, so a concurrent administrator edit is not undone.
+func (s *Store) UpdateOwnDisplayName(ctx context.Context, userID, displayName, remote string) error {
+	var email string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT email FROM users WHERE id=$1`), userID).Scan(&email); err != nil { return fmt.Errorf("user not found") }
+	return s.UpdateUserProfile(ctx, userID, userID, email, displayName, remote)
+}
+
+// ChangeOwnPassword lets a user replace their own password after proving the
+// current one (and the second factor, when enrolled). It goes through
+// SetUserPassword, so a user synchronized from an LDAP source has the new
+// password written to the directory when the source allows it, and is told so
+// when it does not. All sessions and tokens end, including this one.
+func (s *Store) ChangeOwnPassword(ctx context.Context, userID, current, secondFactor, newPassword, remote string) error {
+	var username string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT username FROM users WHERE id=$1`), userID).Scan(&username); err != nil { return fmt.Errorf("user not found") }
+	user, err := s.Authenticate(ctx, username, current)
+	if err != nil || user.ID != userID { return fmt.Errorf("your current password was not accepted") }
+	status, err := s.MFAStatus(ctx, userID)
+	if err != nil { return err }
+	if status.Enabled {
+		if err = s.VerifySecondFactor(ctx, userID, strings.TrimSpace(secondFactor)); err != nil { return fmt.Errorf("your authenticator or recovery code was not accepted") }
+	}
+	if current == newPassword { return fmt.Errorf("the new password must differ from the current one") }
+	return s.SetUserPassword(ctx, userID, userID, newPassword, remote)
+}
+
 // UserByUsername finds a user by case-insensitive username.
 func (s *Store) UserByUsername(ctx context.Context, username string) (domain.User, error) {
 	var user domain.User

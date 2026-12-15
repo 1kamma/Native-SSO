@@ -69,6 +69,7 @@ func (s *Store) UpdatePasskeyUse(ctx context.Context, userID, id string, signCou
 }
 
 func (s *Store) DeletePasskeyCredential(ctx context.Context, userID, id, remote string) error {
+	if err := s.guardLastFactor(ctx, userID, false, 1); err != nil { return err }
 	result,err:=s.db.ExecContext(ctx,s.query(`DELETE FROM passkey_credentials WHERE id=$1 AND user_id=$2`),id,userID);if err!=nil{return err};changed,err:=result.RowsAffected();if err!=nil||changed!=1{return fmt.Errorf("passkey not found")}
 	return s.Audit(ctx,userID,"mfa.passkey_deleted",remote,map[string]any{"credential_id":id})
 }

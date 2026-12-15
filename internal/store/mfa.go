@@ -17,8 +17,33 @@ import (
 
 func (s *Store) MFAStatus(ctx context.Context, userID string) (domain.MFAStatus, error) {
 	var status domain.MFAStatus
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1 AND enabled=true),(SELECT COUNT(*) FROM mfa_recovery_codes WHERE user_id=$1 AND used_at IS NULL),(SELECT COUNT(*) FROM passkey_credentials WHERE user_id=$1)`), userID).Scan(&status.Enabled, &status.RecoveryCodes, &status.Passkeys)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1 AND enabled=true),(SELECT COUNT(*) FROM mfa_recovery_codes WHERE user_id=$1 AND used_at IS NULL),(SELECT COUNT(*) FROM passkey_credentials WHERE user_id=$1),EXISTS(SELECT 1 FROM user_security_preferences WHERE user_id=$1 AND mfa_always=true)`), userID).Scan(&status.Enabled, &status.RecoveryCodes, &status.Passkeys, &status.Always)
 	return status, err
+}
+
+// SetMFAAlways records whether a user wants a second factor on every sign-in.
+// Turning it on needs an enrolled authenticator or passkey, otherwise the user
+// could never sign in again.
+func (s *Store) SetMFAAlways(ctx context.Context, userID string, always bool, remote string) error {
+	if always {
+		status, err := s.MFAStatus(ctx, userID)
+		if err != nil { return err }
+		if !status.Enabled && status.Passkeys == 0 { return fmt.Errorf("set up an authenticator or a passkey before requiring multifactor authentication") }
+	}
+	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO user_security_preferences(user_id,mfa_always,updated_at) VALUES($1,$2,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET mfa_always=$2,updated_at=CURRENT_TIMESTAMP`), userID, always); err != nil { return err }
+	return s.Audit(ctx, userID, "mfa.preference_changed", remote, map[string]any{"always": always})
+}
+
+// guardLastFactor refuses to remove the last second factor while the user
+// requires multifactor sign-in: the account would be locked out.
+func (s *Store) guardLastFactor(ctx context.Context, userID string, removingTOTP bool, removingPasskeys int) error {
+	status, err := s.MFAStatus(ctx, userID)
+	if err != nil { return err }
+	if !status.Always { return nil }
+	totp := status.Enabled
+	if removingTOTP { totp = false }
+	if !totp && status.Passkeys-removingPasskeys <= 0 { return fmt.Errorf("you require multifactor sign-in: switch that off before removing your last authenticator or passkey") }
+	return nil
 }
 
 func (s *Store) BeginTOTPEnrollment(ctx context.Context, userID, remote string) (string, error) {
@@ -68,6 +93,7 @@ func (s *Store) VerifySecondFactor(ctx context.Context, userID, value string) er
 
 func (s *Store) DisableMFA(ctx context.Context, userID, code, remote string) error {
 	if err := s.VerifySecondFactor(ctx, userID, code); err != nil { return err }
+	if err := s.guardLastFactor(ctx, userID, true, 0); err != nil { return err }
 	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM mfa_recovery_codes WHERE user_id=$1`), userID); err != nil { return err }
 	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM user_mfa WHERE user_id=$1`), userID); err != nil { return err }

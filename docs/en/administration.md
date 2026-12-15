@@ -65,6 +65,14 @@ Every administrative and authentication event. Notification rules (below) can fo
 ### Account security (`/account/security`) — every user
 This is the **self-management screen and the home page of ordinary users**: after sign-in, users with no administrative permission land here, and administration pages they may not use send them back to it. Administrators land in the administration area (the page of the first area they may manage) and find an *Administration* link on this screen.
 
+The screen has these sections:
+
+* **Profile** — username and email (read-only: only an administrator changes the email, because it drives recovery and account linking) and an editable **display name**. For users from an LDAP source the name is written to the directory when profile write-back is enabled on the source; SCIM-provisioned users change it at the source.
+* **Applications** — the OIDC, SAML and proxy applications the user may open, with the sign-in requirement, and the user's groups. Applications the user is not assigned to are not listed.
+* **Password** — change it after proving the current password (and an authenticator or recovery code when TOTP is enrolled). For an LDAP user the new password is written to the directory when password write-back is enabled, and refused with an explanation otherwise. Changing it ends every session and token, including the current one.
+* **Sign-in requirement** — *Default* (a second factor is asked for when an authenticator is enrolled or a policy requires it) or *Always*: a password alone is never accepted for this user, on the web sign-in, social and SAML included; an authenticator code or a passkey is needed. *Always* needs an enrolled factor, and the last authenticator or passkey cannot be removed while it is on; going back to *Default* needs the current password or a verification code.
+* **Passkeys (WebAuthn), authenticator (TOTP) with recovery codes, linked sign-in providers.**
+
 TOTP authenticator with ten single-use recovery codes, passkeys, and linking/unlinking of
 external sign-in providers (social and SAML).
 

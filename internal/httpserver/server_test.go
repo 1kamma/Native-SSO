@@ -181,6 +181,9 @@ func (fakeBackend) ResetPasswordWithToken(context.Context, string, string, strin
 func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) error { return nil }
 func (fakeBackend) SetUserPassword(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) UpdateUserProfile(context.Context, string, string, string, string, string) error { return nil }
+func (fakeBackend) UpdateOwnDisplayName(context.Context, string, string, string) error { return nil }
+func (fakeBackend) ChangeOwnPassword(context.Context, string, string, string, string, string) error { return nil }
+func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error { return nil }
 func (fakeBackend) App(context.Context, string, string) (domain.AppRef, error) { return domain.AppRef{}, nil }
 func (fakeBackend) ListAppAccess(context.Context) ([]domain.AppAccess, error) { return nil, nil }
 func (fakeBackend) SetAppAccessSettings(context.Context, string, string, string, bool, string, string) error { return nil }

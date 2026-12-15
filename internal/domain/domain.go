@@ -210,6 +210,9 @@ type MFAStatus struct {
 	Enabled       bool
 	RecoveryCodes int
 	Passkeys      int
+	// Always is the user's own choice never to be signed in with a password
+	// alone, even when no administrator policy asks for a second factor.
+	Always bool
 }
 
 type PasskeyCredential struct {

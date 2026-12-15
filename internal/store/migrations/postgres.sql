@@ -487,3 +487,8 @@ CREATE TABLE IF NOT EXISTS smtp_settings (
     tls_mode text NOT NULL DEFAULT 'starttls', updated_at timestamptz
 );
 INSERT INTO nativesso_schema(version) VALUES (41) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS user_security_preferences (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, mfa_always BOOLEAN NOT NULL DEFAULT false,
+    updated_at timestamptz
+);
+INSERT INTO nativesso_schema(version) VALUES (42) ON CONFLICT (version) DO NOTHING;
