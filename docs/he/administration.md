@@ -68,11 +68,15 @@
 ### OpenID Connect (`/admin/applications`) — `applications.read/write` (ניתן להגבלה)
 דורש `NATIVESSO_OIDC_ENABLED=true`. רושמים אפליקציות (confidential או public/PKCE), כתובות redirect מדויקות, ולכל אפליקציה: **עריכה**,
 **החלפת סוד**, **מחיקה** ו**מיפוי claims** (מיפוי של `username`, `email`, `display_name`, `user_id`, `is_admin`, `groups` או ערך קבוע לכל claim שאינו שמור).
-ה-scope‏ `groups` מוסיף claim בשם `groups`. הנקודות מפורטות ב-`/.well-known/openid-configuration`; אפשר לבטל טוקנים ב-`/oauth2/revoke` (RFC 7009).
+ה-scope‏ `groups` מוסיף claim בשם `groups`. בעמוד מוצג תמיד חלון **פרטי חיבור** עם כל הכתובות שאפליקציה צריכה: issuer, ‏discovery‏ (`/.well-known/openid-configuration`), נקודות authorization, ‏token, ‏userinfo, ‏JWKS ו-revocation,
+וגם ה-scopes, ‏PKCE‏ (S256, חובה לכל לקוח) ושיטות אימות הלקוח. אותה רשימה מופיעה ליד הסוד החד-פעמי אחרי הרישום, ותחת **פרטי חיבור** בכל אפליקציה.
+אפשר לבטל טוקנים ב-`/oauth2/revoke` (RFC 7009).
 לא נתמך: request objects, זרימות implicit/hybrid, רישום דינמי.
 
 ### ספק SAML 2.0 (`/admin/saml`) — `applications.read/write`
 דורש `NATIVESSO_SAML_ENABLED=true`. נותנים לספקי השירות את `/saml/metadata` ורושמים כל אחד (entity ID, כתובת ACS, פורמט NameID: email/persistent).
+בעמוד מוצגים תמיד **פרטי ספק הזהויות** להגדרה ידנית: entity ID של ה-IdP, ‏metadata, כתובות כניסה יחידה והתנתקות יחידה, פורמטי NameID ותעודת החתימה (PEM וטביעת SHA-256).
+אחרי רישום ספק מגיעים לאותם פרטים לצד ה-entity ID וכתובת ה-ACS שלו.
 הטענות חתומות (RSA-SHA256). לכל ספק אפשר להגדיר **כתובת התנתקות יחידה** ו**תעודה לחתימת בקשות** (אז בקשות לא חתומות או חתומות שגוי נדחות).
 **החלפת תעודת חתימה:** *הכנה* (Stage) של מפתח חדש (מתפרסם לצד הנוכחי), ספקי השירות מייבאים מחדש את ה-metadata, ואז *הפעלה* (Activate); התעודה הישנה נשארת בפרסום 30 יום.
 

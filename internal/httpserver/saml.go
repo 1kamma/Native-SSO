@@ -2,8 +2,11 @@ package httpserver
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,7 +150,20 @@ func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, 
 	providers, err := h.backend.ListSAMLServiceProviders(r.Context())
 	if err != nil { return page{}, err }
 	staged, err := h.backend.SAMLKeyStatus(r.Context())
-	return page{Title: "SAML", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, MetadataURL: h.config.Issuer + "/saml/metadata", SAMLStaged: staged}, err
+	if err != nil { return page{}, err }
+	data := page{Title: "SAML", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, MetadataURL: h.config.Issuer + "/saml/metadata", SAMLStaged: staged, SAMLEnabled: h.config.SAMLEnabled}
+	// The signing certificate is public (it is in the metadata); show it for providers that want it pasted.
+	if identity, idErr := h.backend.SAMLIdentity(r.Context()); idErr == nil && len(identity.CertDER) > 0 {
+		data.SAMLCertPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.CertDER}))
+		sum := sha256.Sum256(identity.CertDER)
+		parts := make([]string, len(sum))
+		for i, b := range sum { parts[i] = fmt.Sprintf("%02X", b) }
+		data.SAMLCertSHA256 = strings.Join(parts, ":")
+	}
+	if created := r.URL.Query().Get("created"); created != "" {
+		for i := range providers { if providers[i].ID == created { data.SAMLCreated = &providers[i] } }
+	}
+	return data, nil
 }
 
 func (h *handler) samlAdmin(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +176,10 @@ func (h *handler) samlAdmin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) samlAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
+	h.samlActionTo(w, r, run, func() string { return "/admin/saml" })
+}
+
+func (h *handler) samlActionTo(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error, next func() string) {
 	session, allowed, err := h.permission(r, "applications.write")
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
@@ -170,12 +190,17 @@ func (h *handler) samlAction(w http.ResponseWriter, r *http.Request, run func(se
 		h.render(w, "saml.html", data)
 		return
 	}
-	http.Redirect(w, r, "/admin/saml", http.StatusSeeOther)
+	http.Redirect(w, r, next(), http.StatusSeeOther)
 }
 
 func (h *handler) samlCreate(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, func(s domain.Session) error {
+	entityID := strings.TrimSpace(r.FormValue("entity_id"))
+	h.samlActionTo(w, r, func(s domain.Session) error {
 		return h.backend.CreateSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("entity_id"), r.FormValue("name"), r.FormValue("acs_url"), r.FormValue("name_id_format"), r.RemoteAddr)
+	}, func() string {
+		// Show the new provider's connection details right after it is registered.
+		if sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), entityID); err == nil { return "/admin/saml?created=" + url.QueryEscape(sp.ID) + "#endpoints" }
+		return "/admin/saml"
 	})
 }
 

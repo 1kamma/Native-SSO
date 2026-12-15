@@ -88,12 +88,18 @@ Requires `NATIVESSO_OIDC_ENABLED=true`. Register applications (confidential or p
 exact redirect URIs, then per application: **edit**, **rotate secret**, **delete**, and
 **claim mappings** (map `username`, `email`, `display_name`, `user_id`, `is_admin`, `groups` or a
 static value to any non-reserved claim). The `groups` scope adds a `groups` claim.
-Endpoints are listed in `/.well-known/openid-configuration`; tokens can be revoked at
-`/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
+The page always shows a **Connection details** panel with every address an application needs:
+issuer, discovery (`/.well-known/openid-configuration`), authorization, token, userinfo, JWKS and
+revocation endpoints, plus scopes, PKCE (S256, required for every client) and client authentication
+methods. The same list appears next to the one-time secret after registering, and under
+**Connection details** for each application. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
 
 ### SAML 2.0 identity provider (`/admin/saml`) — `applications.read/write`
 Requires `NATIVESSO_SAML_ENABLED=true`. Give service providers `/saml/metadata`, register each one
-(entity ID, ACS URL, NameID format email/persistent). Assertions are signed (RSA-SHA256). Per
+(entity ID, ACS URL, NameID format email/persistent). The page always shows the **Identity provider
+details** for providers configured by hand: IdP entity ID, metadata, single sign-on and single logout
+URLs, NameID formats, and the signing certificate (PEM and SHA-256 fingerprint). After registering a
+provider you land on the same details next to its entity ID and ACS URL. Assertions are signed (RSA-SHA256). Per
 provider you can set a **single logout URL** and a **request-signing certificate** (then unsigned or
 wrongly signed requests are refused). **Signing certificate rotation:** *Stage* a new key (published
 next to the current one), let providers re-import the metadata, then *Activate* it; the old one stays
