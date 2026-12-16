@@ -90,7 +90,10 @@ func RegistrationOptions(challenge, rpID, rpName, userID, username, displayName 
 func AuthenticationOptions(challenge, rpID string, allowed []string) map[string]any {
 	credentials := make([]map[string]any, 0, len(allowed))
 	for _, id := range allowed { credentials = append(credentials, map[string]any{"type":"public-key","id":id}) }
-	return map[string]any{"publicKey":map[string]any{"challenge":challenge,"rpId":rpID,"timeout":300000,"userVerification":"required","allowCredentials":credentials}}
+	options := map[string]any{"challenge":challenge,"rpId":rpID,"timeout":300000,"userVerification":"required"}
+	// No allowed credentials means the authenticator offers the passkeys it holds for this site, so no username is needed.
+	if len(credentials) > 0 { options["allowCredentials"] = credentials }
+	return map[string]any{"publicKey":options}
 }
 
 func VerifyRegistration(raw []byte, expectedChallenge, expectedOrigin, rpID string) (Credential, error) {

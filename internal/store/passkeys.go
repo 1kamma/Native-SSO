@@ -73,3 +73,40 @@ func (s *Store) DeletePasskeyCredential(ctx context.Context, userID, id, remote 
 	result,err:=s.db.ExecContext(ctx,s.query(`DELETE FROM passkey_credentials WHERE id=$1 AND user_id=$2`),id,userID);if err!=nil{return err};changed,err:=result.RowsAffected();if err!=nil||changed!=1{return fmt.Errorf("passkey not found")}
 	return s.Audit(ctx,userID,"mfa.passkey_deleted",remote,map[string]any{"credential_id":id})
 }
+
+// maxDiscoverableChallenges bounds the unauthenticated sign-in challenges that may be pending at once.
+const maxDiscoverableChallenges = 5000
+
+// CreateDiscoverablePasskeyChallenge starts a sign-in that does not name the user: the passkey itself says who is signing in.
+func (s *Store) CreateDiscoverablePasskeyChallenge(ctx context.Context, next string, lifetime time.Duration) (string, error) {
+	challenge, err := randomToken(32); if err != nil { return "", err }
+	_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM passkey_discoverable_challenges WHERE expires_at<=$1`), time.Now().UTC())
+	var pending int
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM passkey_discoverable_challenges`).Scan(&pending); err != nil { return "", err }
+	if pending >= maxDiscoverableChallenges { return "", fmt.Errorf("too many sign-in attempts in progress: try again shortly") }
+	digest := sha256.Sum256([]byte(challenge))
+	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO passkey_discoverable_challenges(challenge_hash,next_path,expires_at) VALUES($1,$2,$3)`), digest[:], next, time.Now().UTC().Add(lifetime))
+	return challenge, err
+}
+
+// ConsumeDiscoverablePasskeyChallenge uses up a challenge from CreateDiscoverablePasskeyChallenge and returns its next path. A challenge works once.
+func (s *Store) ConsumeDiscoverablePasskeyChallenge(ctx context.Context, challenge string) (string, error) {
+	digest := sha256.Sum256([]byte(challenge))
+	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return "", err }
+	defer tx.Rollback()
+	var next string
+	err = tx.QueryRowContext(ctx, s.query(`SELECT next_path FROM passkey_discoverable_challenges WHERE challenge_hash=$1 AND expires_at>$2`), digest[:], time.Now().UTC()).Scan(&next)
+	if errors.Is(err, sql.ErrNoRows) { return "", fmt.Errorf("passkey challenge expired") }
+	if err != nil { return "", err }
+	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM passkey_discoverable_challenges WHERE challenge_hash=$1`), digest[:]); if err != nil { return "", err }
+	if changed, cerr := result.RowsAffected(); cerr != nil || changed != 1 { return "", fmt.Errorf("passkey challenge expired") }
+	return next, tx.Commit()
+}
+
+// PasskeyUserByID returns an active user, for a sign-in the passkey identified.
+func (s *Store) PasskeyUserByID(ctx context.Context, id string) (domain.User, error) {
+	var user domain.User
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,username,email,display_name,is_admin,active,created_at FROM users WHERE id=$1 AND active=true`), id).Scan(&user.ID,&user.Username,&user.Email,&user.DisplayName,&user.IsAdmin,&user.Active,&user.CreatedAt)
+	if err != nil { return domain.User{}, fmt.Errorf("passkey sign-in unavailable") }
+	return user, nil
+}

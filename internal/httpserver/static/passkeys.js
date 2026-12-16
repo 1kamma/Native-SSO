@@ -84,19 +84,55 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   const login = document.getElementById("passkey-login");
-  if (login) login.addEventListener("click", async () => {
-    try {
-      if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
-      const form = document.getElementById("login-form");
-      const username = form.elements.username.value.trim();
-      if (!username) throw new Error("Enter your username before using a passkey.");
-      const csrf = form.elements.csrf.value;
-      const next = form.elements.next.value;
+  const loginForm = document.getElementById("login-form");
+  if (login && loginForm) {
+    // Signs in with a passkey. Without a username the authenticator offers the passkeys it holds for this site
+    // and the passkey says who is signing in. In conditional mode the browser lists them in the username field's autofill.
+    const signIn = async (conditional, signal) => {
+      const csrf = loginForm.elements.csrf.value;
+      const next = loginForm.elements.next.value;
+      const username = conditional ? "" : loginForm.elements.username.value.trim();
       const options = await postForm("/login/passkey/begin", {csrf, username, next});
-      const credential = await navigator.credentials.get(requestOptions(options));
+      const request = requestOptions(options);
+      if (conditional) request.mediation = "conditional";
+      if (signal) request.signal = signal;
+      const credential = await navigator.credentials.get(request);
       if (!credential) throw new Error("Passkey sign-in was cancelled.");
       const result = await postForm("/login/passkey/finish", {csrf, credential: serializeCredential(credential)});
       window.location.assign(result.redirect);
-    } catch (error) { showPasskeyError(error); }
-  });
+    };
+
+    let autofill = null;
+    const startAutofill = () => {
+      autofill = new AbortController();
+      let finishing = false;
+      const run = async () => {
+        try { await signIn(true, autofill.signal); }
+        catch (error) {
+          if (error && error.name === "AbortError") return;
+          if (error && error.name === "NotAllowedError") return; // dismissed or nothing to offer
+          showPasskeyError(error);
+          finishing = true;
+        }
+        // The challenge lasts five minutes: after a failed attempt offer the passkeys again with a fresh one.
+        if (finishing) setTimeout(startAutofill, 1000);
+      };
+      run();
+    };
+    if (window.PublicKeyCredential && PublicKeyCredential.isConditionalMediationAvailable) {
+      PublicKeyCredential.isConditionalMediationAvailable().then(available => { if (available) startAutofill(); }).catch(() => {});
+    }
+
+    login.addEventListener("click", async () => {
+      const resume = autofill !== null;
+      try {
+        if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
+        if (autofill) autofill.abort(); // only one WebAuthn request may be pending
+        await signIn(false);
+      } catch (error) {
+        if (!error || error.name !== "AbortError") showPasskeyError(error);
+        if (resume) startAutofill();
+      }
+    });
+  }
 });

@@ -241,6 +241,9 @@ func (fakeBackend) CreatePasskeyCredential(context.Context, string, domain.Passk
 func (fakeBackend) ListPasskeyCredentials(context.Context, string) ([]domain.PasskeyCredential, error) { return nil, nil }
 func (fakeBackend) PasskeyCredential(context.Context, string) (domain.PasskeyCredential, error) { return domain.PasskeyCredential{}, context.Canceled }
 func (fakeBackend) PasskeyLoginUser(context.Context, string) (domain.User, []domain.PasskeyCredential, error) { return domain.User{}, nil, context.Canceled }
+func (fakeBackend) CreateDiscoverablePasskeyChallenge(context.Context, string, time.Duration) (string, error) { return "", nil }
+func (fakeBackend) ConsumeDiscoverablePasskeyChallenge(context.Context, string) (string, error) { return "", context.Canceled }
+func (fakeBackend) PasskeyUserByID(context.Context, string) (domain.User, error) { return domain.User{}, context.Canceled }
 func (fakeBackend) UpdatePasskeyUse(context.Context, string, string, uint32, string) error { return nil }
 func (fakeBackend) DeletePasskeyCredential(context.Context, string, string, string) error { return nil }
 func (fakeBackend) ListAuthenticationPolicies(context.Context) ([]domain.AuthenticationPolicy,error){return nil,nil}

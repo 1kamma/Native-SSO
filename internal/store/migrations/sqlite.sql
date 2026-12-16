@@ -504,3 +504,9 @@ CREATE TABLE IF NOT EXISTS ldap_source_provisioning (
     default_gid INTEGER NOT NULL DEFAULT 0, first_id INTEGER NOT NULL DEFAULT 0
 );
 INSERT INTO nativesso_schema(version) VALUES (44) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS passkey_discoverable_challenges (
+    challenge_hash BLOB PRIMARY KEY, next_path TEXT NOT NULL DEFAULT '', expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS passkey_discoverable_expiry_idx ON passkey_discoverable_challenges(expires_at);
+INSERT INTO nativesso_schema(version) VALUES (45) ON CONFLICT (version) DO NOTHING;

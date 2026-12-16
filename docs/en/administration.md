@@ -76,6 +76,12 @@ The screen has these sections:
 * **Active sessions** — the browsers where the user is signed in (start, expiry, method, whether a second factor was used), with *End session* for each other one and *Sign out all other sessions*. Only the user's own sessions can be ended; the current one is ended by signing out.
 * **Recent activity** — the user's own latest audit events (type, time, address), without payloads.
 * **Passkeys (WebAuthn), authenticator (TOTP) with recovery codes, linked sign-in providers.**
+  **Signing in with a passkey needs no username.** On the sign-in page, choose a passkey from the
+  username field's autofill list (browsers that support it), or press *Sign in with a passkey* with the
+  username left empty: the device offers the passkeys it holds for this site and the passkey says who is
+  signing in. Typing a username first still works. A passkey is offered this way when it was created as a
+  discoverable (resident) credential, which is what NativeSSO asks for when registering; a passkey made on
+  an authenticator that cannot store one still needs the username. A disabled account cannot sign in.
 
 TOTP authenticator with ten single-use recovery codes, passkeys, and linking/unlinking of
 external sign-in providers (social and SAML).

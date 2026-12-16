@@ -39,10 +39,15 @@ func (h *handler) finishPasskeyRegistration(w http.ResponseWriter,r *http.Reques
 func (h *handler) beginPasskeyLogin(w http.ResponseWriter,r *http.Request) {
 	r.Body=http.MaxBytesReader(w,r.Body,1<<20)
 	if !validDoubleSubmit(r,"nativesso_login_csrf"){http.Error(w,"invalid CSRF token",http.StatusBadRequest);return}
+	next:=safeNext(r.FormValue("next"));_,rpID,err:=passkey.RelyingParty(h.config.Issuer);if err!=nil{h.internalError(w,err);return}
+	// Without a username the passkey identifies the user: the authenticator offers the passkeys it holds for this site.
+	if strings.TrimSpace(r.FormValue("username"))==""{
+		challenge,err:=h.backend.CreateDiscoverablePasskeyChallenge(r.Context(),next,5*time.Minute);if err!=nil{http.Error(w,"Passkey sign-in is unavailable right now.",http.StatusServiceUnavailable);return}
+		writeJSONValue(w,http.StatusOK,passkey.AuthenticationOptions(challenge,rpID,nil));return
+	}
 	user,credentials,err:=h.backend.PasskeyLoginUser(r.Context(),r.FormValue("username"));if err!=nil{http.Error(w,"Passkey sign-in is unavailable for this account.",http.StatusBadRequest);return}
 	allowed:=make([]string,0,len(credentials));for _,credential:=range credentials{allowed=append(allowed,credential.ID)}
-	next:=safeNext(r.FormValue("next"));challenge,err:=h.backend.CreatePasskeyChallenge(r.Context(),user.ID,"authentication",next,5*time.Minute);if err!=nil{h.internalError(w,err);return}
-	_,rpID,err:=passkey.RelyingParty(h.config.Issuer);if err!=nil{h.internalError(w,err);return}
+	challenge,err:=h.backend.CreatePasskeyChallenge(r.Context(),user.ID,"authentication",next,5*time.Minute);if err!=nil{h.internalError(w,err);return}
 	writeJSONValue(w,http.StatusOK,passkey.AuthenticationOptions(challenge,rpID,allowed))
 }
 
@@ -50,12 +55,21 @@ func (h *handler) finishPasskeyLogin(w http.ResponseWriter,r *http.Request) {
 	r.Body=http.MaxBytesReader(w,r.Body,1<<20)
 	if !validDoubleSubmit(r,"nativesso_login_csrf"){http.Error(w,"invalid CSRF token",http.StatusBadRequest);return}
 	assertion,err:=passkey.ParseAssertion([]byte(r.FormValue("credential")));if err!=nil{http.Error(w,err.Error(),http.StatusBadRequest);return}
-	user,next,err:=h.backend.PasskeyChallenge(r.Context(),assertion.Challenge,"authentication");if err!=nil{http.Error(w,"Passkey challenge expired.",http.StatusBadRequest);return}
-	credential,err:=h.backend.PasskeyCredential(r.Context(),assertion.ID);if err!=nil||credential.UserID!=user.ID{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
+	user,next,err:=h.backend.PasskeyChallenge(r.Context(),assertion.Challenge,"authentication")
+	discoverable:=err!=nil
+	if discoverable{
+		// A sign-in that named no user: the passkey and the user handle it returns say who is signing in.
+		next,err=h.backend.ConsumeDiscoverablePasskeyChallenge(r.Context(),assertion.Challenge);if err!=nil{http.Error(w,"Passkey challenge expired.",http.StatusBadRequest);return}
+	}
+	credential,err:=h.backend.PasskeyCredential(r.Context(),assertion.ID);if err!=nil{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
+	if discoverable{
+		if len(assertion.UserHandle)==0||string(assertion.UserHandle)!=credential.UserID{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
+		user,err=h.backend.PasskeyUserByID(r.Context(),credential.UserID);if err!=nil{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
+	}else if credential.UserID!=user.ID{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
 	origin,rpID,err:=passkey.RelyingParty(h.config.Issuer);if err!=nil{h.internalError(w,err);return}
 	count,err:=passkey.VerifyAssertion(assertion,passkey.Credential{ID:credential.ID,PublicKey:credential.PublicKey,Algorithm:credential.Algorithm,SignCount:credential.SignCount},assertion.Challenge,origin,rpID,user.ID);if err!=nil{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
 	if err=h.backend.UpdatePasskeyUse(r.Context(),user.ID,credential.ID,count,r.RemoteAddr);err!=nil{http.Error(w,"Passkey verification failed.",http.StatusBadRequest);return}
-	if err=h.backend.DeletePasskeyChallenge(r.Context(),assertion.Challenge);err!=nil{http.Error(w,"Passkey challenge expired.",http.StatusBadRequest);return}
+	if !discoverable{if err=h.backend.DeletePasskeyChallenge(r.Context(),assertion.Challenge);err!=nil{http.Error(w,"Passkey challenge expired.",http.StatusBadRequest);return}}
 	token,_,err:=h.backend.CreateAssuredSession(r.Context(),user.ID,12*time.Hour,r.RemoteAddr,"passkey");if err!=nil{h.internalError(w,err);return};h.setCookie(w,"nativesso_session",token,12*time.Hour,true)
 	if next==""{next=h.adminLanding(r.Context(),user.ID)};writeJSONValue(w,http.StatusOK,map[string]string{"redirect":next})
 }

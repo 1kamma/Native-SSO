@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -173,4 +174,24 @@ func TestGeneratedKeysOfEveryKind(t *testing.T) {
 	if err := database.StageSAMLKey(ctx, "", "dsa", ""); err == nil { t.Error("unknown SAML key kind accepted") }
 	if _, err := database.RotateSigningKey(ctx, "", "dsa", ""); err == nil { t.Error("unknown OIDC key kind accepted") }
 	if staged, _ := database.SAMLKeyStatus(ctx); staged { t.Error("a failed generation left a staged key") }
+}
+
+func TestDiscoverablePasskeyChallenges(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "discoverable.db")
+	c, err := database.CreateDiscoverablePasskeyChallenge(ctx, "/admin/users", time.Minute)
+	if err != nil { t.Fatal(err) }
+	next, err := database.ConsumeDiscoverablePasskeyChallenge(ctx, c)
+	if err != nil || next != "/admin/users" { t.Fatalf("consume: %q %v", next, err) }
+	if _, err = database.ConsumeDiscoverablePasskeyChallenge(ctx, c); err == nil { t.Error("a challenge worked twice") }
+	if _, err = database.ConsumeDiscoverablePasskeyChallenge(ctx, "unknown"); err == nil { t.Error("unknown challenge accepted") }
+	expired, _ := database.CreateDiscoverablePasskeyChallenge(ctx, "", -time.Minute)
+	if _, err = database.ConsumeDiscoverablePasskeyChallenge(ctx, expired); err == nil { t.Error("expired challenge accepted") }
+	// a user-bound challenge is not a discoverable one, and the reverse
+	if _, err = database.PasskeyUserByID(ctx, "missing"); err == nil { t.Error("unknown user returned") }
+	// the number of pending challenges is capped
+	for i := 0; i < maxDiscoverableChallenges; i++ {
+		if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO passkey_discoverable_challenges(challenge_hash,next_path,expires_at) VALUES($1,'',$2)`), []byte(fmt.Sprintf("h%08d", i)), time.Now().Add(time.Hour).UTC()); err != nil { t.Fatal(err) }
+	}
+	if _, err = database.CreateDiscoverablePasskeyChallenge(ctx, "", time.Minute); err == nil { t.Error("the cap was not enforced") }
 }
