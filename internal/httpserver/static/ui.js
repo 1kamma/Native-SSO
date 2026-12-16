@@ -74,6 +74,25 @@ document.addEventListener('DOMContentLoaded', function () {
       }
     });
 
+    // Show / hide "no results" placeholder
+    var emptyRow = tbody.querySelector('[data-empty-search]');
+    if (matching.length === 0) {
+      if (!emptyRow) {
+        emptyRow = document.createElement('tr');
+        emptyRow.setAttribute('data-empty-search', '');
+        var td = document.createElement('td');
+        td.setAttribute('colspan', '100');
+        td.className = 'muted';
+        td.style.textAlign = 'center';
+        td.textContent = 'No results match your search.';
+        emptyRow.appendChild(td);
+        tbody.appendChild(emptyRow);
+      }
+      emptyRow.hidden = false;
+    } else if (emptyRow) {
+      emptyRow.hidden = true;
+    }
+
     // Build / update pagination controls
     var table = tbody.closest('table');
     var ctrl = table.nextElementSibling;
@@ -119,8 +138,11 @@ document.addEventListener('DOMContentLoaded', function () {
         applyPagination(tbody, 1);
       } else {
         // No pagination: just show/hide directly
-        mainRows(tbody).forEach(function (row) {
+        var rows = mainRows(tbody);
+        var anyVisible = false;
+        rows.forEach(function (row) {
           var show = row.dataset.searchMatch !== '0';
+          if (show) { anyVisible = true; }
           row.hidden = !show;
           var sib = row.nextElementSibling;
           if (sib && sib.hasAttribute('data-expand-row') && !show) {
@@ -129,6 +151,23 @@ document.addEventListener('DOMContentLoaded', function () {
             if (btn) { btn.textContent = btn.dataset.openLabel || 'Manage \u2193'; }
           }
         });
+        var emptyRow2 = tbody.querySelector('[data-empty-search]');
+        if (!anyVisible) {
+          if (!emptyRow2) {
+            emptyRow2 = document.createElement('tr');
+            emptyRow2.setAttribute('data-empty-search', '');
+            var td2 = document.createElement('td');
+            td2.setAttribute('colspan', '100');
+            td2.className = 'muted';
+            td2.style.textAlign = 'center';
+            td2.textContent = 'No results match your search.';
+            emptyRow2.appendChild(td2);
+            tbody.appendChild(emptyRow2);
+          }
+          emptyRow2.hidden = false;
+        } else if (emptyRow2) {
+          emptyRow2.hidden = true;
+        }
       }
     });
   });
