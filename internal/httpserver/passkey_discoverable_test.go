@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/asn1"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -15,8 +16,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/mfa"
 )
 
 // softKey is a software authenticator holding one ES256 passkey.
@@ -138,4 +141,40 @@ func challengeOfNamed(t *testing.T, body string) string {
 	var o struct{ PublicKey struct{ Challenge string } `json:"publicKey"` }
 	if err := json.Unmarshal([]byte(body), &o); err != nil || o.PublicKey.Challenge == "" { t.Fatalf("options %q: %v", body, err) }
 	return o.PublicKey.Challenge
+}
+
+// TestStepUpAsksForThePasskeyWhenItIsTheWayToConfirm covers when the step-up page prompts at once.
+func TestStepUpAsksForThePasskeyWhenItIsTheWayToConfirm(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	f.login()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	auto := func(path string) (hasButton, auto bool) {
+		_, body := f.page(path)
+		return strings.Contains(body, `id="step-up-passkey"`), strings.Contains(body, " data-auto")
+	}
+
+	// no passkey: no button, nothing to prompt for
+	if b, a := auto("/step-up?require=passkey&next=/"); b || a { t.Errorf("without a passkey: button=%v auto=%v", b, a) }
+
+	key := newSoftKey(t)
+	if err := f.db.CreatePasskeyCredential(ctx, admin.ID, domain.PasskeyCredential{ID: key.id, UserID: admin.ID, Name: "key", PublicKey: key.cose, Algorithm: -7}, ""); err != nil { t.Fatal(err) }
+	for _, require := range []string{"passkey", "mfa", ""} {
+		if b, a := auto("/step-up?require=" + require + "&next=/"); !b || !a { t.Errorf("passkey is the only method (require=%q): button=%v auto=%v", require, b, a) }
+	}
+
+	// with an authenticator enrolled the code field comes first, unless a passkey is required
+	f.db.SetEncryptionKey(make([]byte, 32))
+	secretText, err := f.db.BeginTOTPEnrollment(ctx, admin.ID, "")
+	if err != nil { t.Fatal(err) }
+	secret, _ := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secretText)
+	if _, err = f.db.ActivateTOTP(ctx, admin.ID, mfa.Code(secret, time.Now().UTC()), ""); err != nil { t.Fatal(err) }
+	if b, a := auto("/step-up?require=mfa&next=/"); !b || a { t.Errorf("authenticator enrolled, mfa: button=%v auto=%v (the code field keeps focus)", b, a) }
+	if b, a := auto("/step-up?require=passkey&next=/"); !b || !a { t.Errorf("authenticator enrolled, passkey required: button=%v auto=%v", b, a) }
+
+	// after a wrong code the page comes back with an error: do not prompt again on top of it
+	_, page := f.page("/step-up?require=mfa&next=/")
+	resp, body := f.postForm("/step-up/totp", url.Values{"csrf": {f.hidden(page, "csrf")}, "code": {"000000"}, "next": {"/"}}, false)
+	if resp.StatusCode == http.StatusSeeOther { t.Fatal("a wrong code was accepted") }
+	if !strings.Contains(body, "Invalid authenticator") || strings.Contains(body, " data-auto") { t.Errorf("error page must not auto-prompt (auto=%v)", strings.Contains(body, " data-auto")) }
 }

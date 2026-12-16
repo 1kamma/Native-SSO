@@ -70,8 +70,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   const stepUp = document.getElementById("step-up-passkey");
-  if (stepUp) stepUp.addEventListener("click", async () => {
-    try {
+  if (stepUp) {
+    const confirmWithPasskey = async () => {
       if (!window.PublicKeyCredential) throw new Error("This browser does not support passkeys.");
       const csrf = stepUp.dataset.csrf;
       const next = stepUp.dataset.next;
@@ -80,8 +80,20 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!credential) throw new Error("Passkey verification was cancelled.");
       const result = await postForm("/step-up/passkey/finish", {csrf, credential: serializeCredential(credential)});
       window.location.assign(result.redirect);
-    } catch (error) { showPasskeyError(error); }
-  });
+    };
+    stepUp.addEventListener("click", async () => {
+      try { await confirmWithPasskey(); } catch (error) { showPasskeyError(error); }
+    });
+    // When a passkey is the way to confirm, ask for it at once. Dismissing the prompt, or a browser that wants a
+    // click first, quietly leaves the button as the way to try again.
+    if (stepUp.hasAttribute("data-auto") && window.PublicKeyCredential) {
+      confirmWithPasskey().catch(error => {
+        if (error && (error.name === "NotAllowedError" || error.name === "AbortError")) return;
+        if (error && /cancelled/i.test(error.message || "")) return;
+        showPasskeyError(error);
+      });
+    }
+  }
 
   const login = document.getElementById("passkey-login");
   const loginForm = document.getElementById("login-form");

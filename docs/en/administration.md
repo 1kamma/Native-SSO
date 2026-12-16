@@ -82,6 +82,10 @@ The screen has these sections:
   signing in. Typing a username first still works. A passkey is offered this way when it was created as a
   discoverable (resident) credential, which is what NativeSSO asks for when registering; a passkey made on
   an authenticator that cannot store one still needs the username. A disabled account cannot sign in.
+  The step-up page (`/step-up`) asks for the passkey as soon as it opens when a passkey is the way to
+  confirm: a policy requires one, or no authenticator app is enrolled. When an authenticator code is also
+  possible the code field keeps focus and *Use a passkey* stays a button; after a wrong code the page does
+  not prompt again. Dismissing the prompt leaves the button to try again.
 
 TOTP authenticator with ten single-use recovery codes, passkeys, and linking/unlinking of
 external sign-in providers (social and SAML).
