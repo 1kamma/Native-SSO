@@ -128,6 +128,14 @@ document.addEventListener('DOMContentLoaded', function () {
     var table = document.getElementById(input.dataset.searchTable);
     if (!table) { return; }
     var tbody = table.querySelector('tbody');
+    // Update placeholder with total row count
+    var totalCount = mainRows(tbody).length;
+    if (totalCount > 0 && input.placeholder) {
+      input.placeholder = input.placeholder.replace(/…$/, '') + ' (' + totalCount + ')…';
+    }
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { input.value = ''; input.dispatchEvent(new Event('input')); input.blur(); }
+    });
     input.addEventListener('input', function () {
       var q = input.value.trim().toLowerCase();
       mainRows(tbody).forEach(function (row) {
