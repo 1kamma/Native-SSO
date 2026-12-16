@@ -1,9 +1,11 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -114,4 +116,50 @@ func TestOpenAPIAndSwaggerUI(t *testing.T) {
 		if asset.StatusCode != http.StatusOK || len(data) < 50 { t.Errorf("%s: %d (%d bytes)", file, asset.StatusCode, len(data)) }
 	}
 	if asset, _ := http.Get(f.issuer + "/static/swagger/LICENSE-swagger-ui.txt"); asset.StatusCode != http.StatusNotFound { t.Error("only known assets should be served") }
+}
+
+// TestCreateAPIKeyFromTheServiceAccountsPage drives the "Create API key" form.
+func TestCreateAPIKeyFromTheServiceAccountsPage(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	_, page := f.page("/admin/service-accounts")
+	for _, want := range []string{`data-toggle="create-key"`, `id="create-key"`, `name="permissions" value="users.read"`, `name="permissions" value="audit.read"`} {
+		if !strings.Contains(page, want) { t.Errorf("page lacks %s", want) }
+	}
+	csrf := f.hidden(page, "csrf")
+	create := func(values url.Values) (*http.Response, string) {
+		values.Set("csrf", csrf)
+		return f.postForm("/admin/service-accounts", values, false)
+	}
+	tokenOf := func(body string) string {
+		i := strings.Index(body, `class="notice"`)
+		if i < 0 { return "" }
+		i += strings.Index(body[i:], "<code>")
+		rest := body[i+len("<code>"):]
+		return rest[:strings.Index(rest, "</code>")]
+	}
+
+	// ticking permissions creates a dedicated role and shows the key once
+	resp, body := create(url.Values{"name": {"report bot"}, "permissions": {"users.read", "audit.read"}})
+	token := tokenOf(body)
+	if resp.StatusCode != http.StatusOK || token == "" || !strings.Contains(body, "shown only once") { t.Fatalf("create: %d, token %q", resp.StatusCode, token) }
+	if !strings.Contains(body, "curl -H") || !strings.Contains(body, "/api/v1/whoami") { t.Error("the result should show how to try the key") }
+	if r, got := f.api(token, "GET", "/users", ""); r.StatusCode != http.StatusOK { t.Errorf("granted permission refused: %d %v", r.StatusCode, got) }
+	if r, _ := f.api(token, "GET", "/audit-events", ""); r.StatusCode != http.StatusOK { t.Errorf("audit.read refused: %d", r.StatusCode) }
+	if r, _ := f.api(token, "GET", "/groups", ""); r.StatusCode != http.StatusForbidden { t.Errorf("an ungranted permission was allowed: %d", r.StatusCode) }
+	if r, _ := f.api(token, "POST", "/users", `{}`); r.StatusCode != http.StatusForbidden { t.Errorf("write allowed with read only: %d", r.StatusCode) }
+	roles, _ := f.db.ListRoles(context.Background())
+	found := false
+	for _, r := range roles { if r.Name == "API key: report bot" { found = true } }
+	if !found { t.Error("the dedicated role was not created") }
+
+	// a duplicate name fails and leaves no stray role behind
+	before := len(roles)
+	if resp, body = create(url.Values{"name": {"report bot"}, "permissions": {"users.read"}}); resp.StatusCode != http.StatusBadRequest || tokenOf(body) != "" && strings.Contains(body, "created") { t.Errorf("duplicate: %d", resp.StatusCode) }
+	if after, _ := f.db.ListRoles(context.Background()); len(after) != before { t.Errorf("%d roles before, %d after a failed key", before, len(after)) }
+
+	// an existing role works, and so does a key without any permission
+	if resp, body = create(url.Values{"name": {"empty"}}); resp.StatusCode != http.StatusOK || tokenOf(body) == "" { t.Errorf("no permissions: %d", resp.StatusCode) }
+	if r, _ := f.api(tokenOf(body), "GET", "/users", ""); r.StatusCode != http.StatusForbidden { t.Errorf("a key without permissions can read users: %d", r.StatusCode) }
+	if resp, _ = create(url.Values{"name": {"both"}, "role_id": {roles[0].ID}, "permissions": {"users.read"}}); resp.StatusCode != http.StatusBadRequest { t.Errorf("role and permissions together: %d", resp.StatusCode) }
 }

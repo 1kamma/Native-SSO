@@ -54,6 +54,23 @@ document.addEventListener('DOMContentLoaded', function () {
   })();
 
   // ── Confirm before submit ──────────────────────────────────────────────────
+  // Collapsible panels: shown without JavaScript, folded away here until their button is used.
+  document.querySelectorAll('[data-collapsible]').forEach(function (panel) {
+    if (!panel.hasAttribute('data-open') && location.hash !== '#' + panel.id) panel.hidden = true;
+  });
+  document.querySelectorAll('[data-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var panel = document.getElementById(btn.dataset.toggle);
+      if (!panel) return;
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        var first = panel.querySelector('input:not([type=hidden]), select, textarea');
+        if (first) first.focus({ preventScroll: true });
+      }
+    });
+  });
+
   document.querySelectorAll('[data-confirm]').forEach(function (btn) {
     btn.addEventListener('click', function (e) {
       if (!window.confirm(btn.dataset.confirm)) { e.preventDefault(); }

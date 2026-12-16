@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -148,11 +149,33 @@ func (h *handler) createServiceAccount(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "service-accounts.write")
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	account, token, err := h.backend.CreateServiceAccount(r.Context(), session.User.ID, r.FormValue("name"), r.FormValue("role_id"), r.RemoteAddr)
+	account, token, err := h.createAPIKey(r, session, strings.TrimSpace(r.FormValue("name")), r.FormValue("role_id"), r.Form["permissions"])
+	if err != nil { w.WriteHeader(http.StatusBadRequest) }
 	data, pageErr := h.serviceAccountPage(r, session)
 	if pageErr != nil { h.internalError(w, pageErr); return }
 	if err != nil { data.Error = err.Error() } else { data.ServiceAccount, data.ServiceToken = &account, token }
 	h.render(w, "service_accounts.html", data)
+}
+
+// createAPIKey creates a service account and its token. When permissions are
+// ticked instead of an existing role, a dedicated role holding them is created
+// first and removed again if the account cannot be created.
+func (h *handler) createAPIKey(r *http.Request, session domain.Session, name, roleID string, permissions []string) (domain.ServiceAccount, string, error) {
+	ctx, actor := r.Context(), session.User.ID
+	if roleID != "" && len(permissions) > 0 { return domain.ServiceAccount{}, "", fmt.Errorf("choose either an existing role or permissions, not both") }
+	if roleID != "" || len(permissions) == 0 { return h.backend.CreateServiceAccount(ctx, actor, name, roleID, r.RemoteAddr) }
+	if name == "" { return domain.ServiceAccount{}, "", fmt.Errorf("a name is required") }
+	roleName := "API key: " + name
+	if err := h.backend.CreateRole(ctx, actor, roleName, "Created with the API key "+name, permissions, r.RemoteAddr); err != nil { return domain.ServiceAccount{}, "", fmt.Errorf("create the key's role: %w", err) }
+	roles, err := h.backend.ListRoles(ctx)
+	if err != nil { return domain.ServiceAccount{}, "", err }
+	for _, role := range roles {
+		if role.Name != roleName { continue }
+		account, token, err := h.backend.CreateServiceAccount(ctx, actor, name, role.ID, r.RemoteAddr)
+		if err != nil { _ = h.backend.DeleteRole(ctx, actor, role.ID, r.RemoteAddr); return domain.ServiceAccount{}, "", err }
+		return account, token, nil
+	}
+	return domain.ServiceAccount{}, "", fmt.Errorf("the key's role was not found after creating it")
 }
 
 func (h *handler) serviceAccountPage(r *http.Request, session domain.Session) (page, error) {
