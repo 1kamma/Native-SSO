@@ -228,6 +228,27 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
+  // ── Relative timestamps ────────────────────────────────────────────────────
+  // Renders <time datetime="ISO-8601"> as a human-readable relative string.
+  // The title attribute keeps the absolute time accessible on hover.
+  (function () {
+    function relativeTime(date) {
+      var diff = Math.round((Date.now() - date.getTime()) / 1000);
+      if (diff < 0) { diff = 0; }
+      if (diff < 60)  { return diff + 's ago'; }
+      if (diff < 3600) { return Math.floor(diff / 60) + 'm ago'; }
+      if (diff < 86400) { return Math.floor(diff / 3600) + 'h ago'; }
+      if (diff < 86400 * 30) { return Math.floor(diff / 86400) + 'd ago'; }
+      return date.toLocaleDateString();
+    }
+    document.querySelectorAll('time[datetime]').forEach(function (el) {
+      var d = new Date(el.getAttribute('datetime'));
+      if (isNaN(d.getTime())) { return; }
+      el.title = el.textContent;
+      el.textContent = relativeTime(d);
+    });
+  }());
+
   // ── Flash toast ────────────────────────────────────────────────────────────
   // Go sets a short-lived non-HttpOnly cookie "flash=<urlencoded message>".
   (function () {
