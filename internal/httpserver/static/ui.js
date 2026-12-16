@@ -220,10 +220,9 @@ document.addEventListener('DOMContentLoaded', function () {
       el.classList.add('copyable');
       el.addEventListener('click', function () {
         navigator.clipboard.writeText(el.textContent.trim()).then(function () {
-          var prev = el.textContent;
-          el.dataset.prev = prev;
+          var prevHTML = el.innerHTML;
           el.textContent = '\u2713 Copied';
-          setTimeout(function () { el.textContent = el.dataset.prev || prev; }, 1200);
+          setTimeout(function () { el.innerHTML = prevHTML; }, 1200);
         });
       });
     });
