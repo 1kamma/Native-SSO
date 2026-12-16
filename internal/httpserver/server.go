@@ -50,6 +50,10 @@ type Backend interface {
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
 	DeleteServiceAccount(context.Context, string, string, string) error
+	CreateUserAPIToken(context.Context, string, string, time.Duration, string) (domain.UserAPIToken, string, error)
+	ListUserAPITokens(context.Context, string) ([]domain.UserAPIToken, error)
+	RevokeUserAPIToken(context.Context, string, string, string) error
+	UserByAPIToken(context.Context, string) (domain.User, domain.UserAPIToken, error)
 	AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error)
 	ContinueRADIUSChallenge(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, string, error)
 	LoginBlocked(context.Context, string, string) (time.Duration, error)
@@ -338,6 +342,11 @@ type page struct {
 	SPInfo []string
 	Redirect string
 	AdminHome string
+	// The signed-in user's temporary API tokens (/account/api).
+	UserAPITokens []domain.UserAPIToken
+	NewAPIToken string
+	NewAPITokenExpiry time.Time
+	MyAPIPermissions []string
 	Brand domain.Brand
 	Brands []domain.Brand
 	PKICAs []domain.PKICA
@@ -491,6 +500,9 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/service-accounts/status", h.setServiceAccountStatus)
 	h.mux.HandleFunc("POST /admin/service-accounts/token", h.rotateServiceAccountToken)
 	h.mux.HandleFunc("POST /admin/service-accounts/delete", h.deleteServiceAccount)
+	h.mux.HandleFunc("GET /account/api", h.apiAccess)
+	h.mux.HandleFunc("POST /account/api/tokens", h.apiTokenCreate)
+	h.mux.HandleFunc("POST /account/api/tokens/revoke", h.apiTokenRevoke)
 	h.mux.HandleFunc("GET /admin/roles", h.roles)
 	h.mux.HandleFunc("POST /admin/roles", h.createRole)
 	h.mux.HandleFunc("POST /admin/roles/assign", h.assignRole)

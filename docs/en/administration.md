@@ -292,8 +292,20 @@ need a service-account token (`Authorization: Bearer …`) whose role grants the
 shown on each endpoint. Covered: users, groups (members and nesting), roles and assignments,
 service accounts, OIDC clients, SAML providers, proxy applications, audit events and scheduled
 tasks. Administrator users and administrator groups cannot be changed over the API, and
-`DELETE /users/{id}` deactivates. Changes are audited with the service account named in the
+`DELETE /users/{id}` deactivates. Service accounts can be deleted from their page or with `DELETE /service-accounts/{id}`; having none is fine. Changes are audited with the service account named in the
 event's `request` details.
+
+### Your own temporary API token (`/account/api`)
+
+Any signed-in user can make a short-lived API token for themselves under *My API access* (also linked
+from the sidebar and from *My account*), so the API is reachable without any service account. It
+**acts as you**: through the API it can do what your roles allow and no more (the page lists those
+permissions), and administrator users and groups stay read-only. Choose 15 minutes, 1, 8 or 24 hours
+(24 hours at most), confirm with your password or an authenticator code, and copy the token: it
+starts with `nsu_` and is shown once. At most ten can be active; revoke one at any time. A token ends
+when it expires, when you revoke it, when the account is disabled or when its password is reset.
+Actions taken with it are audited as you, with the token's id in the event's `request` details.
+Temporary tokens work on `/api/v1` only, not on SCIM.
 
 ## 10. Custom certificates and keys
 

@@ -65,7 +65,7 @@ func (h *handler) openAPISpec() map[string]any {
 	for _, route := range apiRoutes { add(route.Method, route.Path, build(route)) }
 	return map[string]any{
 		"openapi": "3.0.3",
-		"info": map[string]any{"title": "NativeSSO API", "version": version.String(), "description": "Manage the NativeSSO directory and applications. Authenticate with a service-account token (Authorization: Bearer ...) created under Access > Service accounts; each endpoint needs the role permission shown on it. Administrator users and administrator groups are read-only over the API. Actions are written to the audit log with the service account recorded in the request details. SCIM 2.0 is served separately under /scim/v2."},
+		"info": map[string]any{"title": "NativeSSO API", "version": version.String(), "description": "Manage the NativeSSO directory and applications. Authenticate with a service-account token (Authorization: Bearer ...) created under Access > Service accounts, or with a temporary token of your own made under My API access (it acts as you); each endpoint needs the role permission shown on it. Administrator users and administrator groups are read-only over the API. Actions are written to the audit log with the service account recorded in the request details. SCIM 2.0 is served separately under /scim/v2."},
 		"servers": []map[string]any{{"url": h.config.Issuer + "/api/v1"}},
 		"paths": paths,
 		"components": map[string]any{

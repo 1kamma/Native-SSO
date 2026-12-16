@@ -599,3 +599,10 @@ type SMTPSettings struct {
 	Host, Port, Username, Password, From, TLSMode string
 	UpdatedAt                                     *time.Time
 }
+
+// UserAPIToken is a short-lived API token a signed-in user made for themselves. It acts as the user.
+type UserAPIToken struct {
+	ID, Name            string
+	CreatedAt, ExpiresAt time.Time
+	LastUsedAt          *time.Time
+}

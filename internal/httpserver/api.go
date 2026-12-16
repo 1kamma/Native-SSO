@@ -1,10 +1,12 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -51,23 +53,57 @@ func (h *handler) apiErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// apiPrincipal is who a request to the API acts as: a service account, or a user with a temporary token.
+type apiPrincipal struct {
+	Kind, ID, Name string
+	Permissions    []string // service accounts; a user's are asked of the backend
+}
+
+type apiPrincipalKey struct{}
+
+// apiPermissionNames lists every permission an API route asks for.
+func apiPermissionNames() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, route := range apiRoutes { if route.Permission != "" && !seen[route.Permission] { seen[route.Permission] = true; out = append(out, route.Permission) } }
+	sort.Strings(out)
+	return out
+}
+
 func (h *handler) apiHandler(route apiRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		value := r.Header.Get("Authorization")
-		if !strings.HasPrefix(value, "Bearer ") { w.Header().Set("WWW-Authenticate", "Bearer"); apiFail(w, http.StatusUnauthorized, "unauthorized", "a service-account bearer token is required"); return }
-		account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
-		if err != nil { w.Header().Set("WWW-Authenticate", "Bearer"); apiFail(w, http.StatusUnauthorized, "unauthorized", "the token is invalid or the account is disabled"); return }
-		allowed := route.Permission == ""
-		for _, p := range permissions { if p == route.Permission { allowed = true } }
-		if !allowed { apiFail(w, http.StatusForbidden, "forbidden", "the service account lacks the "+route.Permission+" permission"); return }
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		// Audit events record a user as their actor, so a service account is named in the request details instead.
+		if !strings.HasPrefix(value, "Bearer ") { w.Header().Set("WWW-Authenticate", "Bearer"); apiFail(w, http.StatusUnauthorized, "unauthorized", "a bearer token is required: a service-account token or your own temporary token"); return }
+		token := strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))
 		meta := map[string]string{}
 		if existing, ok := store.RequestMetaFrom(r.Context()); ok { for k, v := range existing { meta[k] = v } }
-		meta["service_account"], meta["service_account_name"] = account.ID, account.Name
-		r = r.WithContext(store.WithRequestMeta(r.Context(), meta))
-		route.Run(h, w, r, "")
+		var principal apiPrincipal
+		var actor string
+		var allowed bool
+		if strings.HasPrefix(token, store.UserAPITokenPrefix) {
+			// A user's temporary token: it acts as the user, with the permissions the user holds.
+			user, issued, err := h.backend.UserByAPIToken(r.Context(), token)
+			if err != nil { w.Header().Set("WWW-Authenticate", "Bearer"); apiFail(w, http.StatusUnauthorized, "unauthorized", "the token is invalid, expired or revoked"); return }
+			principal = apiPrincipal{Kind: "user", ID: user.ID, Name: user.Username}
+			actor = user.ID
+			meta["api_token"], meta["api_token_user"] = issued.ID, user.Username
+			allowed = route.Permission == ""
+			if !allowed { ok, perr := h.backend.HasPermission(r.Context(), user.ID, route.Permission); if perr != nil { h.internalError(w, perr); return }; allowed = ok }
+		} else {
+			account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), token)
+			if err != nil { w.Header().Set("WWW-Authenticate", "Bearer"); apiFail(w, http.StatusUnauthorized, "unauthorized", "the token is invalid or the account is disabled"); return }
+			principal = apiPrincipal{Kind: "service_account", ID: account.ID, Name: account.Name, Permissions: permissions}
+			// Audit events record a user as their actor, so a service account is named in the request details instead.
+			meta["service_account"], meta["service_account_name"] = account.ID, account.Name
+			allowed = route.Permission == ""
+			for _, p := range permissions { if p == route.Permission { allowed = true } }
+		}
+		if !allowed { apiFail(w, http.StatusForbidden, "forbidden", "you lack the "+route.Permission+" permission"); return }
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		ctx := store.WithRequestMeta(r.Context(), meta)
+		ctx = context.WithValue(ctx, apiPrincipalKey{}, principal)
+		route.Run(h, w, r.WithContext(ctx), actor)
 	}
 }
 
@@ -160,9 +196,14 @@ func (h *handler) apiMutableGroup(r *http.Request, id string) (domain.Group, err
 
 func (h *handler) registerAPI() {
 	h.mux.HandleFunc("GET /api/v1/whoami", h.apiHandler(apiRoute{Run: func(h *handler, w http.ResponseWriter, r *http.Request, actor string) {
-		account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
-		if err != nil { h.apiErr(w, err); return }
-		writeObject(w, http.StatusOK, map[string]any{"id": account.ID, "name": account.Name, "type": "service_account", "permissions": permissions})
+		principal, _ := r.Context().Value(apiPrincipalKey{}).(apiPrincipal)
+		permissions := principal.Permissions
+		if principal.Kind == "user" {
+			permissions = []string{}
+			for _, p := range apiPermissionNames() { if ok, err := h.backend.HasPermission(r.Context(), principal.ID, p); err == nil && ok { permissions = append(permissions, p) } }
+		}
+		if permissions == nil { permissions = []string{} }
+		writeObject(w, http.StatusOK, map[string]any{"id": principal.ID, "name": principal.Name, "type": principal.Kind, "permissions": permissions})
 	}}))
 	for _, route := range apiRoutes {
 		h.mux.HandleFunc(route.Method+" /api/v1"+route.Path, h.apiHandler(route))

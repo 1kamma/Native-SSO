@@ -69,6 +69,10 @@ func (fakeBackend) RemoveGroupChild(context.Context, string, string, string, str
 func (fakeBackend) DeleteRole(context.Context, string, string, string) error { return nil }
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) CreateUserAPIToken(context.Context, string, string, time.Duration, string) (domain.UserAPIToken, string, error) { return domain.UserAPIToken{}, "", nil }
+func (fakeBackend) ListUserAPITokens(context.Context, string) ([]domain.UserAPIToken, error) { return nil, nil }
+func (fakeBackend) RevokeUserAPIToken(context.Context, string, string, string) error { return nil }
+func (fakeBackend) UserByAPIToken(context.Context, string) (domain.User, domain.UserAPIToken, error) { return domain.User{}, domain.UserAPIToken{}, context.Canceled }
 func (fakeBackend) DeleteServiceAccount(context.Context, string, string, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
 func (fakeBackend) AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error) { return domain.User{}, nil, context.Canceled }

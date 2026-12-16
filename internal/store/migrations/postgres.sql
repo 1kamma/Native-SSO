@@ -511,3 +511,10 @@ CREATE TABLE IF NOT EXISTS passkey_discoverable_challenges (
 );
 CREATE INDEX IF NOT EXISTS passkey_discoverable_expiry_idx ON passkey_discoverable_challenges(expires_at);
 INSERT INTO nativesso_schema(version) VALUES (45) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS user_api_tokens (
+    id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash bytea NOT NULL UNIQUE, name text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, last_used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS user_api_tokens_user_idx ON user_api_tokens(user_id);
+INSERT INTO nativesso_schema(version) VALUES (46) ON CONFLICT (version) DO NOTHING;
