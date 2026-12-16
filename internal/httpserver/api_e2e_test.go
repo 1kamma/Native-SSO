@@ -1,0 +1,88 @@
+package httpserver
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func (f *oidcFixture) api(token, method, path, body string) (*http.Response, map[string]any) {
+	f.t.Helper()
+	req, _ := http.NewRequest(method, f.issuer+"/api/v1"+path, strings.NewReader(body))
+	if token != "" { req.Header.Set("Authorization", "Bearer "+token) }
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil { f.t.Fatal(err) }
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return resp, out
+}
+
+func TestRESTAPI(t *testing.T) {
+	f := newOIDCFixture(t)
+	token := f.scimToken("api", "users.read", "users.write", "groups.read", "groups.write", "roles.manage", "service-accounts.read", "service-accounts.write", "applications.read", "applications.write", "audit.read", "tasks.manage")
+	reader := f.scimToken("apireader", "users.read")
+
+	// authentication and authorization
+	if resp, _ := f.api("", "GET", "/users", ""); resp.StatusCode != http.StatusUnauthorized { t.Errorf("no token: %d", resp.StatusCode) }
+	if resp, _ := f.api("bogus", "GET", "/users", ""); resp.StatusCode != http.StatusUnauthorized { t.Errorf("bad token: %d", resp.StatusCode) }
+	if resp, _ := f.api(reader, "GET", "/users", ""); resp.StatusCode != http.StatusOK { t.Errorf("reader list: %d", resp.StatusCode) }
+	if resp, _ := f.api(reader, "POST", "/users", `{}`); resp.StatusCode != http.StatusForbidden { t.Errorf("reader write: %d", resp.StatusCode) }
+	if resp, _ := f.api(reader, "GET", "/groups", ""); resp.StatusCode != http.StatusForbidden { t.Errorf("reader groups: %d", resp.StatusCode) }
+	if resp, body := f.api(reader, "GET", "/whoami", ""); resp.StatusCode != http.StatusOK || body["type"] != "service_account" { t.Errorf("whoami: %d %v", resp.StatusCode, body) }
+
+	// users
+	if resp, _ := f.api(token, "POST", "/users", `{"username":"x"}`); resp.StatusCode != http.StatusBadRequest { t.Errorf("incomplete user: %d", resp.StatusCode) }
+	if resp, _ := f.api(token, "POST", "/users", `{`); resp.StatusCode != http.StatusBadRequest { t.Errorf("bad json: %d", resp.StatusCode) }
+	resp, user := f.api(token, "POST", "/users", `{"username":"hana","email":"hana@example.com","display_name":"Hana","password":"correct horse battery 9"}`)
+	if resp.StatusCode != http.StatusCreated || user["username"] != "hana" || user["id"] == nil { t.Fatalf("create user: %d %v", resp.StatusCode, user) }
+	uid := user["id"].(string)
+	if resp, b2 := f.api(token, "POST", "/users", `{"username":"hana","email":"h2@example.com","password":"correct horse battery 9"}`); resp.StatusCode != http.StatusConflict { t.Errorf("duplicate user: %d %v", resp.StatusCode, b2) }
+	if resp, got := f.api(token, "GET", "/users?q=hana", ""); resp.StatusCode != http.StatusOK || got["total"].(float64) != 1 { t.Errorf("search: %v", got) }
+	if resp, got := f.api(token, "GET", "/users?limit=1", ""); resp.StatusCode != http.StatusOK || len(got["items"].([]any)) != 1 || got["total"].(float64) < 2 { t.Errorf("paging: %v", got) }
+	if resp, got := f.api(token, "PATCH", "/users/"+uid, `{"display_name":"Hana H","active":false}`); resp.StatusCode != http.StatusOK || got["display_name"] != "Hana H" || got["active"] != false || got["email"] != "hana@example.com" { t.Errorf("patch: %d %v", resp.StatusCode, got) }
+	if resp, _ = f.api(token, "GET", "/users/nope", ""); resp.StatusCode != http.StatusNotFound { t.Errorf("missing user: %d", resp.StatusCode) }
+	// administrators are protected
+	_, admins := f.api(token, "GET", "/users?q=admin", "")
+	adminID := admins["items"].([]any)[0].(map[string]any)["id"].(string)
+	if resp, _ = f.api(token, "PATCH", "/users/"+adminID, `{"active":false}`); resp.StatusCode != http.StatusForbidden { t.Errorf("admin patch: %d", resp.StatusCode) }
+	if resp, _ = f.api(token, "DELETE", "/users/"+adminID, ""); resp.StatusCode != http.StatusForbidden { t.Errorf("admin delete: %d", resp.StatusCode) }
+
+	// groups
+	resp, group := f.api(token, "POST", "/groups", `{"name":"Engineers","description":"all of them"}`)
+	if resp.StatusCode != http.StatusCreated || group["id"] == nil { t.Fatalf("create group: %d %v", resp.StatusCode, group) }
+	gid := group["id"].(string)
+	if resp, _ = f.api(token, "PUT", "/groups/"+gid+"/members/"+uid, ""); resp.StatusCode != http.StatusNoContent { t.Errorf("add member: %d", resp.StatusCode) }
+	if _, got := f.api(token, "GET", "/groups/"+gid, ""); got["member_count"].(float64) != 1 { t.Errorf("member count: %v", got) }
+	if resp, _ = f.api(token, "DELETE", "/groups/"+gid+"/members/"+uid, ""); resp.StatusCode != http.StatusNoContent { t.Errorf("remove member: %d", resp.StatusCode) }
+	if _, got := f.api(token, "GET", "/groups/"+gid, ""); got["member_count"].(float64) != 0 { t.Errorf("member count after remove: %v", got) }
+
+	// roles, service accounts
+	resp, role := f.api(token, "POST", "/roles", `{"name":"Auditors","permissions":["audit.read"]}`)
+	if resp.StatusCode != http.StatusCreated || role["ID"] == nil && role["id"] == nil { t.Fatalf("create role: %d %v", resp.StatusCode, role) }
+	roleID, _ := role["ID"].(string)
+	if roleID == "" { roleID, _ = role["id"].(string) }
+	resp, account := f.api(token, "POST", "/service-accounts", `{"name":"bot","role_id":"`+roleID+`"}`)
+	if resp.StatusCode != http.StatusCreated || account["token"] == nil { t.Fatalf("create service account: %d %v", resp.StatusCode, account) }
+	botToken := account["token"].(string)
+	if resp, got := f.api(botToken, "GET", "/audit-events?limit=5", ""); resp.StatusCode != http.StatusOK || got["items"] == nil { t.Errorf("audit via new token: %d %v", resp.StatusCode, got) }
+	if resp, _ = f.api(botToken, "GET", "/users", ""); resp.StatusCode != http.StatusForbidden { t.Errorf("bot users: %d", resp.StatusCode) }
+	if resp, _ = f.api(token, "PATCH", "/service-accounts/"+account["id"].(string), `{"active":false}`); resp.StatusCode != http.StatusNoContent { t.Errorf("disable: %d", resp.StatusCode) }
+	if resp, _ = f.api(botToken, "GET", "/audit-events", ""); resp.StatusCode != http.StatusUnauthorized { t.Errorf("disabled token still works: %d", resp.StatusCode) }
+	if resp, _ = f.api(token, "DELETE", "/roles/"+roleID, ""); resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusBadRequest { t.Errorf("delete role: %d", resp.StatusCode) }
+
+	// applications and operations
+	resp, client := f.api(token, "POST", "/oidc-clients", `{"name":"App","redirect_uris":["https://app.example.com/cb"],"confidential":true}`)
+	if resp.StatusCode != http.StatusCreated || client["client_secret"] == "" { t.Fatalf("create client: %d %v", resp.StatusCode, client) }
+	if resp, got := f.api(token, "GET", "/oidc-clients", ""); resp.StatusCode != http.StatusOK || got["total"].(float64) < 1 { t.Errorf("list clients: %v", got) }
+	if resp, _ = f.api(token, "POST", "/saml-providers", `{"entity_id":"https://sp.example.com","name":"SP","acs_url":"https://sp.example.com/acs"}`); resp.StatusCode != http.StatusCreated { t.Errorf("create sp: %d", resp.StatusCode) }
+	if resp, _ = f.api(token, "GET", "/tasks", ""); resp.StatusCode != http.StatusOK { t.Errorf("tasks: %d", resp.StatusCode) }
+	// the calls above were audited under the service account
+	_, events := f.api(token, "GET", "/audit-events?limit=200", "")
+	found := false
+	for _, e := range events["items"].([]any) { if e.(map[string]any)["event"] == "user.created" { found = true } }
+	if !found { t.Error("user.created not in the audit log") }
+}

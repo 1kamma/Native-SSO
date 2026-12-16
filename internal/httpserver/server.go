@@ -516,7 +516,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/policies", h.authenticationPolicies)
 	h.mux.HandleFunc("POST /admin/policies", h.createAuthenticationPolicy)
 	h.mux.HandleFunc("POST /admin/policies/status", h.setAuthenticationPolicyStatus)
-	h.mux.HandleFunc("GET /api/v1/whoami", h.apiWhoAmI)
+	h.registerAPI()
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
 	h.mux.HandleFunc("POST /admin/applications/claims", h.setClaimMapping)
