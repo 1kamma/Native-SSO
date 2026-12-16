@@ -233,13 +233,16 @@ document.addEventListener('DOMContentLoaded', function () {
   // The title attribute keeps the absolute time accessible on hover.
   (function () {
     function relativeTime(date) {
-      var diff = Math.round((Date.now() - date.getTime()) / 1000);
-      if (diff < 0) { diff = 0; }
-      if (diff < 60)  { return diff + 's ago'; }
-      if (diff < 3600) { return Math.floor(diff / 60) + 'm ago'; }
-      if (diff < 86400) { return Math.floor(diff / 3600) + 'h ago'; }
-      if (diff < 86400 * 30) { return Math.floor(diff / 86400) + 'd ago'; }
-      return date.toLocaleDateString();
+      var secs = Math.round((Date.now() - date.getTime()) / 1000);
+      var future = secs < 0;
+      var abs = Math.abs(secs);
+      var s;
+      if (abs < 60)             { s = abs + 's'; }
+      else if (abs < 3600)      { s = Math.floor(abs / 60) + 'm'; }
+      else if (abs < 86400)     { s = Math.floor(abs / 3600) + 'h'; }
+      else if (abs < 86400 * 60){ s = Math.floor(abs / 86400) + 'd'; }
+      else { return date.toLocaleDateString(); }
+      return future ? 'in ' + s : s + ' ago';
     }
     document.querySelectorAll('time[datetime]').forEach(function (el) {
       var d = new Date(el.getAttribute('datetime'));
