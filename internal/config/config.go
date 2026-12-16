@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -28,6 +29,8 @@ type Config struct {
 	RADIUSSecret string
 	RADIUSAllowedNetwork string
 	EncryptionKey []byte
+	// TrustedProxies are the peers whose forwarding headers (client IP, client certificate) are believed.
+	TrustedProxies []netip.Prefix
 	SMTPHost, SMTPPort, SMTPUsername, SMTPPassword, SMTPFrom, SMTPTLSMode string
 }
 
@@ -48,6 +51,7 @@ func Load() (Config, error) {
 	defaultLDAPTLSMode := "plain"; if cfg.LDAPTLSCert != "" { defaultLDAPTLSMode = "ldaps" }
 	cfg.LDAPTLSMode = strings.ToLower(strings.TrimSpace(getenv("NATIVESSO_LDAP_TLS_MODE", defaultLDAPTLSMode)))
 	var err error
+	if cfg.TrustedProxies, err = ParseTrustedProxies(getenv("NATIVESSO_TRUSTED_PROXIES", "127.0.0.0/8,::1")); err != nil { return Config{}, err }
 	cfg.LDAPSearchLimit, err = strconv.Atoi(getenv("NATIVESSO_LDAP_SEARCH_LIMIT", "1000"))
 	if err != nil || cfg.LDAPSearchLimit < 1 || cfg.LDAPSearchLimit > 10000 { return Config{}, fmt.Errorf("NATIVESSO_LDAP_SEARCH_LIMIT must be between 1 and 10000") }
 	cfg.OIDCEnabled, err = strconv.ParseBool(getenv("NATIVESSO_OIDC_ENABLED", "false"))
@@ -101,4 +105,18 @@ func getenv(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// ParseTrustedProxies reads a comma-separated list of IP addresses and CIDR ranges.
+func ParseTrustedProxies(list string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range strings.Split(list, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" { continue }
+		if prefix, err := netip.ParsePrefix(item); err == nil { out = append(out, prefix.Masked()); continue }
+		addr, err := netip.ParseAddr(item)
+		if err != nil { return nil, fmt.Errorf("NATIVESSO_TRUSTED_PROXIES: %q is not an IP address or CIDR range", item) }
+		out = append(out, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
+	}
+	return out, nil
 }

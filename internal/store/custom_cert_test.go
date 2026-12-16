@@ -59,3 +59,14 @@ func TestImportSigningKeyBecomesNewest(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if gotKID != kid || got.N.Cmp(key.N) != 0 { t.Fatal("imported key is not the signing key") }
 }
+
+func TestAuditStoresRequestHeaders(t *testing.T) {
+	ctx := WithRequestMeta(context.Background(), map[string]string{"user_agent": "UA/1", "client_cert_fingerprint": "AB:CD"})
+	database := openTestStore(t, "auditmeta.db")
+	if err := database.Audit(ctx, "", "test.event", "192.0.2.1:1", map[string]any{"k": "v"}); err != nil { t.Fatal(err) }
+	var payload string
+	if err := database.db.QueryRowContext(context.Background(), `SELECT payload FROM audit_events WHERE event_type='test.event'`).Scan(&payload); err != nil { t.Fatal(err) }
+	for _, want := range []string{`"k":"v"`, `"user_agent":"UA/1"`, `"client_cert_fingerprint":"AB:CD"`} {
+		if !strings.Contains(payload, want) { t.Errorf("payload %s lacks %s", payload, want) }
+	}
+}

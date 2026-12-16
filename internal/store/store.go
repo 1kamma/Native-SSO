@@ -222,7 +222,14 @@ func (s *Store) CreateUser(ctx context.Context, actorID, username, email, displa
 }
 
 func (s *Store) Audit(ctx context.Context, actorID, event, remote string, payload map[string]any) error {
-	data, err := json.Marshal(payload); if err != nil { return err }
+	stored := payload
+	// Request details read from the HTTP headers are recorded with every event raised during that request.
+	if meta, ok := RequestMetaFrom(ctx); ok && len(meta) > 0 {
+		stored = make(map[string]any, len(payload)+1)
+		for k, v := range payload { stored[k] = v }
+		if _, exists := stored["request"]; !exists { stored["request"] = meta }
+	}
+	data, err := json.Marshal(stored); if err != nil { return err }
 	var actor any
 	if actorID != "" { actor = actorID }
 	statement := `INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,$4)`

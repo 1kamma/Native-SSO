@@ -527,7 +527,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/branding", h.brandingAdmin)
 	h.mux.HandleFunc("POST /admin/branding", h.brandingSave)
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
-	return h.proxyIntercept(securityHeaders(h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))
+	return clientInfo(cfg.TrustedProxies, h.proxyIntercept(securityHeaders(h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
