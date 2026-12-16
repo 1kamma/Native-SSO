@@ -65,6 +65,7 @@ func (h *handler) deletePasskey(w http.ResponseWriter,r *http.Request) {
 	err:=h.verifyAccountSecurity(r,session,r.FormValue("verification"))
 	if err!=nil{h.renderAccountSecurityError(w,r,session,"Your current password, authenticator code, or recovery code was not accepted.");return}
 	if err=h.backend.DeletePasskeyCredential(r.Context(),session.User.ID,r.FormValue("credential_id"),r.RemoteAddr);err!=nil{h.renderAccountSecurityError(w,r,session,err.Error());return}
+	h.flash(w,"Passkey removed")
 	http.Redirect(w,r,"/account/security",http.StatusSeeOther)
 }
 

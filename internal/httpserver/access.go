@@ -320,7 +320,8 @@ func (h *handler) emailSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.backend.SaveSMTPSettings(r.Context(), session.User.ID, settings, r.RemoteAddr); err != nil { h.internalError(w, err); return }
 	h.smtpMu.Lock(); h.smtpCheckedAt = time.Time{}; h.smtpMu.Unlock()
-	http.Redirect(w, r, "/admin/email?saved=1", http.StatusSeeOther)
+	h.flash(w, "Email settings saved")
+	http.Redirect(w, r, "/admin/email", http.StatusSeeOther)
 }
 
 func validateSMTP(settings domain.SMTPSettings) error {

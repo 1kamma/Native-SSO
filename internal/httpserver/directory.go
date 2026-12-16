@@ -55,6 +55,7 @@ func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) {
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	err = h.backend.CreateGroup(r.Context(), session.User.ID, r.FormValue("name"), r.FormValue("description"), r.RemoteAddr)
 	if err != nil { h.renderGroupsError(w, r, session, err); return }
+	h.flash(w, "Group created")
 	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
 }
 
@@ -66,6 +67,7 @@ func (h *handler) addGroupMember(w http.ResponseWriter, r *http.Request) {
 	if !h.guardAdminGroup(w, r, session, r.FormValue("group_id")) { return }
 	err = h.backend.AddGroupMember(r.Context(), session.User.ID, r.FormValue("group_id"), r.FormValue("user_id"), r.RemoteAddr)
 	if err != nil { h.renderGroupsError(w, r, session, err); return }
+	h.flash(w, "Member added")
 	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
 }
 
@@ -78,6 +80,7 @@ func (h *handler) addGroupChild(w http.ResponseWriter, r *http.Request) {
 	if !h.guardAdminGroup(w, r, session, r.FormValue("parent_group_id")) { return }
 	err = h.backend.AddGroupChild(r.Context(), session.User.ID, r.FormValue("parent_group_id"), r.FormValue("child_group_id"), r.RemoteAddr)
 	if err != nil { h.renderGroupsError(w, r, session, err); return }
+	h.flash(w, "Subgroup added")
 	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
 }
 
@@ -103,6 +106,7 @@ func (h *handler) createRole(w http.ResponseWriter, r *http.Request) {
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	err = h.backend.CreateRole(r.Context(), session.User.ID, r.FormValue("name"), r.FormValue("description"), r.Form["permissions"], r.RemoteAddr)
 	if err != nil { data, _ := h.rolePage(r, session); data.Error = err.Error(); h.render(w, "roles.html", data); return }
+	h.flash(w, "Role created")
 	http.Redirect(w, r, "/admin/roles", http.StatusSeeOther)
 }
 
@@ -112,6 +116,7 @@ func (h *handler) assignRole(w http.ResponseWriter, r *http.Request) {
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	err = h.backend.AssignRole(r.Context(), session.User.ID, r.FormValue("role_id"), r.FormValue("subject_type"), r.FormValue("subject_id"), r.RemoteAddr)
 	if err != nil { data, _ := h.rolePage(r, session); data.Error = err.Error(); h.render(w, "roles.html", data); return }
+	h.flash(w, "Role assigned")
 	http.Redirect(w, r, "/admin/roles", http.StatusSeeOther)
 }
 
@@ -184,6 +189,7 @@ func (h *handler) removeGroupMember(w http.ResponseWriter, r *http.Request) {
 	if !scope.Allows(r.FormValue("group_id")) || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if !h.guardAdminGroup(w, r, session, r.FormValue("group_id")) { return }
 	if err = h.backend.RemoveGroupMember(r.Context(), session.User.ID, r.FormValue("group_id"), r.FormValue("user_id"), r.RemoteAddr); err != nil { h.renderGroupsError(w, r, session, err); return }
+	h.flash(w, "Member removed")
 	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
 }
 
@@ -193,23 +199,25 @@ func (h *handler) removeGroupChild(w http.ResponseWriter, r *http.Request) {
 	if !(scope.Allows(r.FormValue("parent_group_id")) && scope.Allows(r.FormValue("child_group_id"))) || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if !h.guardAdminGroup(w, r, session, r.FormValue("parent_group_id")) { return }
 	if err = h.backend.RemoveGroupChild(r.Context(), session.User.ID, r.FormValue("parent_group_id"), r.FormValue("child_group_id"), r.RemoteAddr); err != nil { h.renderGroupsError(w, r, session, err); return }
+	h.flash(w, "Subgroup removed")
 	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
 }
 
-func (h *handler) roleAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
+func (h *handler) roleAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error) {
 	session, allowed, err := h.permission(r, "roles.manage")
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if err = run(session); err != nil { data, _ := h.rolePage(r, session); data.Error = err.Error(); w.WriteHeader(http.StatusBadRequest); h.render(w, "roles.html", data); return }
+	h.flash(w, msg)
 	http.Redirect(w, r, "/admin/roles", http.StatusSeeOther)
 }
 
 func (h *handler) deleteRole(w http.ResponseWriter, r *http.Request) {
-	h.roleAction(w, r, func(session domain.Session) error { return h.backend.DeleteRole(r.Context(), session.User.ID, r.FormValue("role_id"), r.RemoteAddr) })
+	h.roleAction(w, r, "Role deleted", func(session domain.Session) error { return h.backend.DeleteRole(r.Context(), session.User.ID, r.FormValue("role_id"), r.RemoteAddr) })
 }
 
 func (h *handler) unassignRole(w http.ResponseWriter, r *http.Request) {
-	h.roleAction(w, r, func(session domain.Session) error {
+	h.roleAction(w, r, "Role unassigned", func(session domain.Session) error {
 		return h.backend.UnassignRole(r.Context(), session.User.ID, r.FormValue("role_id"), r.FormValue("subject_type"), r.FormValue("subject_id"), r.RemoteAddr)
 	})
 }
@@ -219,7 +227,7 @@ func (h *handler) serviceAccountAction(w http.ResponseWriter, r *http.Request, r
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	token, runErr := run(session)
-	if runErr == nil && token == "" { http.Redirect(w, r, "/admin/service-accounts", http.StatusSeeOther); return }
+	if runErr == nil && token == "" { h.flash(w, "Account status updated"); http.Redirect(w, r, "/admin/service-accounts", http.StatusSeeOther); return }
 	data, pageErr := h.serviceAccountPage(r, session)
 	if pageErr != nil { h.internalError(w, pageErr); return }
 	if runErr != nil { w.WriteHeader(http.StatusBadRequest); data.Error = runErr.Error() } else {
@@ -263,5 +271,6 @@ func (h *handler) setGroupAdmin(w http.ResponseWriter, r *http.Request) {
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if ok, aerr := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID); aerr != nil { h.internalError(w, aerr); return } else if !ok { http.Error(w, "only administrators can designate administrator groups", http.StatusForbidden); return }
 	if err = h.backend.SetGroupAdmin(r.Context(), session.User.ID, r.FormValue("group_id"), r.FormValue("admin") == "true", r.RemoteAddr); err != nil { h.renderGroupsError(w, r, session, err); return }
+	h.flash(w, "Group updated")
 	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
 }

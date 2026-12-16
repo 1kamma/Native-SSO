@@ -54,6 +54,7 @@ func (h *handler) samlSourceUnlink(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r)
 	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if err := h.backend.UnlinkSAMLSourceIdentity(r.Context(), session.User.ID, r.FormValue("source_id"), r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	h.flash(w, "Account unlinked")
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 

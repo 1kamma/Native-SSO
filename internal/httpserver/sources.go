@@ -28,6 +28,7 @@ func (h *handler) createRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	if source.Name == "" { h.renderSourcesError(w, r, session, "source name is required"); return }
 	if err = radiussource.Validate(source); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
 	if _, err = h.backend.CreateRADIUSSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	h.flash(w, "RADIUS source created")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
@@ -47,6 +48,7 @@ func (h *handler) updateRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	if source.Name == "" { h.renderEditRADIUSSourceError(w, session, source, "source name is required"); return }
 	if err = radiussource.Validate(source); err != nil { h.renderEditRADIUSSourceError(w, session, source, err.Error()); return }
 	if err = h.backend.UpdateRADIUSSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderEditRADIUSSourceError(w, session, source, err.Error()); return }
+	h.flash(w, "RADIUS source updated")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
@@ -66,6 +68,7 @@ func (h *handler) linkRADIUSUser(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
 	if err != nil { h.internalError(w, err); return }; if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if err = h.backend.LinkRADIUSUser(r.Context(), session.User.ID, r.FormValue("source_id"), r.FormValue("user_id"), r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	h.flash(w, "User linked")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
@@ -77,6 +80,7 @@ func (h *handler) createLDAPSource(w http.ResponseWriter, r *http.Request) {
 	if source.Name == "" { h.renderSourcesError(w, r, session, "source name is required"); return }
 	if err = ldapsource.Validate(source); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
 	if _, err = h.backend.CreateLDAPSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	h.flash(w, "LDAP source created")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
@@ -100,6 +104,7 @@ func (h *handler) updateLDAPSource(w http.ResponseWriter, r *http.Request) {
 	if source.Name == "" { h.renderEditSourceError(w, session, source, "source name is required"); return }
 	if err = ldapsource.Validate(source); err != nil { h.renderEditSourceError(w, session, source, err.Error()); return }
 	if err = h.backend.UpdateLDAPSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderEditSourceError(w, session, source, err.Error()); return }
+	h.flash(w, "LDAP source updated")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
@@ -130,6 +135,7 @@ func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	if err = h.backend.SyncLDAPSource(r.Context(), session.User.ID, source.ID, snapshot, r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
 	status := "trusted connection; directory synchronization succeeded"
 	if err = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr); err != nil { h.internalError(w, err); return }
+	h.flash(w, "Directory synchronised")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 

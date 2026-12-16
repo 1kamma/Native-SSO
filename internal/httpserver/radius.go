@@ -44,6 +44,7 @@ func (h *handler) setRADIUSClientStatus(w http.ResponseWriter, r *http.Request) 
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if err = h.backend.SetRADIUSClientActive(r.Context(), session.User.ID, r.FormValue("client_id"), r.FormValue("active") == "true", r.RemoteAddr); err != nil { h.renderRADIUSError(w, r, session, err.Error()); return }
+	h.flash(w, "Client status updated")
 	http.Redirect(w, r, "/admin/radius", http.StatusSeeOther)
 }
 
