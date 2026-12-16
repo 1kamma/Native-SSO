@@ -133,6 +133,18 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 
+  // ── Press "/" to focus the page's first search input ──────────────────────
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) { return; }
+    var active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) { return; }
+    var search = document.querySelector('input[type="search"].table-search');
+    if (!search) { return; }
+    e.preventDefault();
+    search.focus();
+    search.select();
+  });
+
   // ── Click-to-copy on block <code> elements ─────────────────────────────────
   // Targets: .notice code, .endpoints code, .pem, and table td code blocks.
   if (navigator.clipboard) {
