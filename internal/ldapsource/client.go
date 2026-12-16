@@ -72,6 +72,7 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 		name := strings.TrimSpace(entry.GetAttributeValue(source.GroupNameAttr)); if name == "" { continue }
 		result.Groups = append(result.Groups, domain.ExternalLDAPGroup{DN: entry.DN, Name: name, Members: groupMembers(entry, source.GroupMemberAttr)})
 	}
+	result.Diagnose = func(dns []string) map[string]string { return Diagnose(source, dns) }
 	return result, nil
 }
 
@@ -202,4 +203,50 @@ func groupMembers(entry *ldap.Entry, configured string) []string {
 		}
 	}
 	return members
+}
+
+const unexplainedMissing = "not returned by the directory search: deleted, moved outside the user base DN, no longer matching the user filter, or not readable by the bind account"
+
+// Diagnose explains why entries a source used to return were not in the latest search, by asking the directory
+// about each DN directly. It asks about at most 100 entries; the rest get the general explanation.
+func Diagnose(source domain.LDAPSource, dns []string) map[string]string {
+	out := make(map[string]string, len(dns))
+	connection, err := connect(source)
+	if err != nil {
+		for _, dn := range dns { out[dn] = unexplainedMissing }
+		return out
+	}
+	defer connection.Close()
+	for i, dn := range dns {
+		if i >= 100 { out[dn] = unexplainedMissing; continue }
+		out[dn] = diagnoseEntry(connection, source, dn)
+	}
+	return out
+}
+
+func diagnoseEntry(connection *ldap.Conn, source domain.LDAPSource, dn string) string {
+	read := ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 10, false, "(objectClass=*)", []string{source.UsernameAttr}, nil)
+	result, err := connection.Search(read)
+	switch {
+	case err != nil && ldap.IsErrorWithCode(err, ldap.LDAPResultNoSuchObject):
+		return "the entry no longer exists in the directory: it was deleted or moved"
+	case err != nil && ldap.IsErrorWithCode(err, ldap.LDAPResultInsufficientAccessRights):
+		return "the bind account is not allowed to read the entry"
+	case err != nil:
+		return unexplainedMissing
+	case len(result.Entries) == 0:
+		return "the entry no longer exists in the directory (deleted or moved), or the bind account cannot read it"
+	}
+	entry := result.Entries[0]
+	if base := strings.ToLower(strings.TrimSpace(source.UserBaseDN)); base != "" && !strings.HasSuffix(strings.ToLower(dn), base) {
+		return "the entry is outside the user base DN (" + source.UserBaseDN + ")"
+	}
+	if strings.TrimSpace(entry.GetAttributeValue(source.UsernameAttr)) == "" {
+		return "the entry has no " + source.UsernameAttr + " attribute"
+	}
+	match := ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 10, false, source.UserFilter, []string{"dn"}, nil)
+	if found, ferr := connection.Search(match); ferr == nil && len(found.Entries) == 0 {
+		return "the entry still exists but no longer matches the user filter " + source.UserFilter
+	}
+	return "the entry exists and matches, but the search did not return it: check the bind account's read access and the directory's search limits"
 }

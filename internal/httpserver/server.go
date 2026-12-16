@@ -237,6 +237,13 @@ type Backend interface {
 	UpdateLDAPSource(context.Context, string, domain.LDAPSource, string) error
 	RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error
 	SyncLDAPSource(context.Context, string, string, domain.ExternalLDAPSnapshot, string) error
+	SaveLDAPSyncOptions(context.Context, string, string, bool, int, string) error
+	ListMissingLDAPUsers(context.Context) ([]domain.MissingLDAPUser, error)
+	ListLDAPSyncHolds(context.Context) ([]store.LDAPSyncHold, error)
+	DisableMissingLDAPUser(context.Context, string, string, string, string) error
+	DisableAllMissingLDAPUsers(context.Context, string, string, string) (int, error)
+	DismissMissingLDAPUser(context.Context, string, string, string, string) error
+	DeleteMissingLDAPUser(context.Context, string, string, string, string) error
 	ListRADIUSSources(context.Context) ([]domain.RADIUSSource, error)
 	RADIUSSource(context.Context, string) (domain.RADIUSSource, error)
 	CreateRADIUSSource(context.Context, string, domain.RADIUSSource, string) (domain.RADIUSSource, error)
@@ -344,6 +351,9 @@ type page struct {
 	AdminHome string
 	// The signed-in user's temporary API tokens (/account/api).
 	UserAPITokens []domain.UserAPIToken
+	MissingUsers []domain.MissingLDAPUser
+	SyncHolds []store.LDAPSyncHold
+	CanManageUsers bool
 	NewAPIToken string
 	NewAPITokenExpiry time.Time
 	MyAPIPermissions []string
@@ -500,6 +510,12 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/service-accounts/status", h.setServiceAccountStatus)
 	h.mux.HandleFunc("POST /admin/service-accounts/token", h.rotateServiceAccountToken)
 	h.mux.HandleFunc("POST /admin/service-accounts/delete", h.deleteServiceAccount)
+	h.mux.HandleFunc("GET /admin/deleted-users", h.deletedUsers)
+	h.mux.HandleFunc("POST /admin/deleted-users/disable", h.deletedUserDisable)
+	h.mux.HandleFunc("POST /admin/deleted-users/disable-all", h.deletedUsersDisableAll)
+	h.mux.HandleFunc("POST /admin/deleted-users/dismiss", h.deletedUserDismiss)
+	h.mux.HandleFunc("POST /admin/deleted-users/delete", h.deletedUserDelete)
+	h.mux.HandleFunc("POST /admin/sources/ldap/sync-options", h.saveLDAPSyncOptions)
 	h.mux.HandleFunc("GET /account/api", h.apiAccess)
 	h.mux.HandleFunc("POST /account/api/tokens", h.apiTokenCreate)
 	h.mux.HandleFunc("POST /account/api/tokens/revoke", h.apiTokenRevoke)

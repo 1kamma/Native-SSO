@@ -517,3 +517,17 @@ CREATE TABLE IF NOT EXISTS user_api_tokens (
 );
 CREATE INDEX IF NOT EXISTS user_api_tokens_user_idx ON user_api_tokens(user_id);
 INSERT INTO nativesso_schema(version) VALUES (46) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_sync_options (
+    source_id TEXT PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    deactivate_missing INTEGER NOT NULL DEFAULT 1, guard_percent INTEGER NOT NULL DEFAULT 50,
+    guard_note TEXT NOT NULL DEFAULT '', guard_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS ldap_user_states (
+    source_id TEXT NOT NULL REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    external_dn TEXT NOT NULL, username TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+    missing_since TIMESTAMP, disabled_by_sync INTEGER NOT NULL DEFAULT 0, dismissed INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (source_id, user_id)
+);
+INSERT INTO nativesso_schema(version) VALUES (47) ON CONFLICT (version) DO NOTHING;

@@ -225,6 +225,13 @@ func (fakeBackend) LDAPSource(context.Context, string) (domain.LDAPSource, error
 func (fakeBackend) CreateLDAPSource(_ context.Context, _ string, source domain.LDAPSource, _ string) (domain.LDAPSource, error) { return source, nil }
 func (fakeBackend) UpdateLDAPSource(context.Context, string, domain.LDAPSource, string) error { return nil }
 func (fakeBackend) RecordLDAPSourceInspection(context.Context, string, string, int, int, string, string) error { return nil }
+func (fakeBackend) SaveLDAPSyncOptions(context.Context, string, string, bool, int, string) error { return nil }
+func (fakeBackend) ListMissingLDAPUsers(context.Context) ([]domain.MissingLDAPUser, error) { return nil, nil }
+func (fakeBackend) ListLDAPSyncHolds(context.Context) ([]store.LDAPSyncHold, error) { return nil, nil }
+func (fakeBackend) DisableMissingLDAPUser(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) DisableAllMissingLDAPUsers(context.Context, string, string, string) (int, error) { return 0, nil }
+func (fakeBackend) DismissMissingLDAPUser(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) DeleteMissingLDAPUser(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) SyncLDAPSource(context.Context, string, string, domain.ExternalLDAPSnapshot, string) error { return nil }
 func (fakeBackend) ListRADIUSSources(context.Context) ([]domain.RADIUSSource, error) { return nil, nil }
 func (fakeBackend) RADIUSSource(context.Context, string) (domain.RADIUSSource, error) { return domain.RADIUSSource{}, context.Canceled }

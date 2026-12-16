@@ -139,6 +139,8 @@ type LDAPSource struct {
 	NextSyncAt      *time.Time
 	LastSyncAt      *time.Time
 	CreatedAt       time.Time
+	// Sync says what a synchronization does with users that disappeared from the directory.
+	Sync LDAPSyncOptions
 	// WriteProfile pushes administrator edits of a synchronized user's email and
 	// display name to the directory, using the bind account.
 	WriteProfile bool
@@ -220,6 +222,30 @@ type ExternalLDAPGroup struct {
 type ExternalLDAPSnapshot struct {
 	Users  []ExternalLDAPUser
 	Groups []ExternalLDAPGroup
+	// Diagnose explains, for directory DNs the synchronization found nothing for, why the entry was not
+	// in the search result. It is optional: the directory is only asked about users that went missing.
+	Diagnose func(dns []string) map[string]string
+}
+
+// LDAPSyncOptions control what a synchronization does with users that are no longer in the directory.
+type LDAPSyncOptions struct {
+	// DeactivateMissing disables the account of a user that has disappeared from the directory. When false
+	// the account stays active and the user is only listed under Deleted users.
+	DeactivateMissing bool
+	// GuardPercent holds the disabling back when more than this share of the source's users went missing at
+	// once (1 to 100; 100 turns the check off), which usually means the source is misconfigured.
+	GuardPercent int
+	// GuardNote and GuardAt describe the latest sync that was held back, until a later one passes the check.
+	GuardNote string
+	GuardAt   *time.Time
+}
+
+// MissingLDAPUser is a user that disappeared from its LDAP source.
+type MissingLDAPUser struct {
+	SourceID, SourceName, UserID, Username, DisplayName, Email, ExternalDN, Reason string
+	MissingSince time.Time
+	// Active is false once the account has been disabled.
+	Active bool
 }
 
 type RADIUSSource struct {

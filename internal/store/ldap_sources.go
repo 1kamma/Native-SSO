@@ -28,7 +28,7 @@ func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error
 	}
 	if err = rows.Err(); err != nil { return nil, err }
 	rows.Close()
-	for i := range sources { if err = s.loadLDAPProvisioning(ctx, &sources[i]); err != nil { return nil, err } }
+	for i := range sources { if err = s.loadLDAPProvisioning(ctx, &sources[i]); err != nil { return nil, err }; if err = s.loadLDAPSyncOptions(ctx, &sources[i]); err != nil { return nil, err } }
 	return sources, nil
 }
 
@@ -45,13 +45,38 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		if seenGroups[key] { return fmt.Errorf("LDAP source returned duplicate group DN %q", group.DN) }; seenGroups[key] = true
 	}
 	if err := validateLDAPGroupGraph(snapshot.Groups, seenGroups); err != nil { return err }
+	reasons := s.ldapMissingReasons(ctx, sourceID, snapshot, seenUsers)
 	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback()
 	userLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_dn,user_id FROM external_ldap_users WHERE source_id=$1`), sourceID); if err != nil { return err }
 	groupLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_dn,group_id FROM external_ldap_groups WHERE source_id=$1`), sourceID); if err != nil { return err }
+	options, err := s.ldapSyncOptions(ctx, tx, sourceID); if err != nil { return err }
+	states, err := s.ldapUserStates(ctx, tx, sourceID); if err != nil { return err }
+	linkedBefore := len(userLinks)
+	// A user that moved in the directory keeps the username under a new DN: follow it instead of failing or disabling it.
+	type linked struct{ dn, id string }
+	moveCandidates := map[string]linked{}
+	if rows, qerr := tx.QueryContext(ctx, s.query(`SELECT e.external_dn,u.id,lower(u.username) FROM external_ldap_users e JOIN users u ON u.id=e.user_id WHERE e.source_id=$1`), sourceID); qerr != nil { return qerr } else {
+		for rows.Next() {
+			var dn, id, name string
+			if err = rows.Scan(&dn, &id, &name); err != nil { rows.Close(); return err }
+			if !seenUsers[strings.ToLower(dn)] { moveCandidates[name] = linked{strings.ToLower(dn), id} }
+		}
+		rows.Close()
+	}
+	var events []ldapSyncEvent
+	restored, moved := 0, 0
 	userByMember := map[string]string{}
 	for _, user := range snapshot.Users {
 		dn, username := strings.ToLower(strings.TrimSpace(user.DN)), strings.TrimSpace(user.Username)
 		userID := userLinks[dn]
+		if userID == "" {
+			if old, ok := moveCandidates[strings.ToLower(username)]; ok {
+				userID = old.id
+				if _, err = tx.ExecContext(ctx, s.query(`UPDATE external_ldap_users SET external_dn=$1 WHERE source_id=$2 AND user_id=$3`), dn, sourceID, userID); err != nil { return err }
+				delete(userLinks, old.dn); userLinks[dn] = userID; delete(moveCandidates, strings.ToLower(username)); moved++
+				events = append(events, ldapSyncEvent{"ldap_source.user_moved", map[string]any{"source_id": sourceID, "user_id": userID, "username": username, "from": old.dn, "to": dn}})
+			}
+		}
 		if userID == "" {
 			var count int
 			if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1)`), username).Scan(&count); err != nil { return err }
@@ -59,10 +84,80 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 			userID, err = randomUUID(); if err != nil { return err }
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, username, user.Email, user.DisplayName, s.dummyHash); err != nil { return err }
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES($1,$2,$3)`), sourceID, dn, userID); err != nil { return err }
-		} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET username=$1,email=$2,display_name=$3,active=true,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), username, user.Email, user.DisplayName, userID); err != nil { return err }
+		} else {
+			// The account's enabled state is not touched here: an administrator who disabled a user keeps them disabled.
+			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET username=$1,email=$2,display_name=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), username, user.Email, user.DisplayName, userID); err != nil { return err }
+			if st, tracked := states[userID]; tracked {
+				// Found again. Only an account that a synchronization disabled comes back by itself.
+				reEnabled := false
+				if st.DisabledBySync {
+					result, uerr := tx.ExecContext(ctx, s.query(`UPDATE users SET active=true,updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND active=false`), userID)
+					if uerr != nil { return uerr }
+					if n, _ := result.RowsAffected(); n == 1 { reEnabled = true; restored++ }
+				}
+				if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM ldap_user_states WHERE source_id=$1 AND user_id=$2`), sourceID, userID); err != nil { return err }
+				if st.MissingSince != nil { events = append(events, ldapSyncEvent{"ldap_source.user_restored", map[string]any{"source_id": sourceID, "user_id": userID, "username": username, "account_enabled": reEnabled}}) }
+			}
+		}
 		userByMember[dn], userByMember[strings.ToLower(username)] = userID, userID
 	}
-	for dn, userID := range userLinks { if !seenUsers[dn] { if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), userID); err != nil { return err } } }
+
+	// Users the directory no longer returns.
+	type gone struct{ dn, id string }
+	var goneUsers []gone
+	for dn, userID := range userLinks { if !seenUsers[dn] { goneUsers = append(goneUsers, gone{dn, userID}) } }
+	sort.Slice(goneUsers, func(i, j int) bool { return goneUsers[i].dn < goneUsers[j].dn })
+	held := ldapGuardTrips(len(goneUsers), linkedBefore, len(snapshot.Users), options.GuardPercent)
+	disabled, kept := 0, 0
+	now := time.Now().UTC()
+	for _, g := range goneUsers {
+		var username, display, email string
+		var active, admin bool
+		if err = tx.QueryRowContext(ctx, s.query(`SELECT username,display_name,email,active,is_admin FROM users WHERE id=$1`), g.id).Scan(&username, &display, &email, &active, &admin); err != nil { return err }
+		st, tracked := states[g.id]
+		listed := tracked && st.MissingSince != nil
+		since := now
+		if listed { since = *st.MissingSince }
+		reason := st.Reason
+		if reason == "" { reason = reasons[g.dn] }
+		if reason == "" { reason = "not returned by the directory search" }
+		disabledBySync := tracked && st.DisabledBySync
+		action := "already_disabled"
+		if active {
+			canDisable := options.DeactivateMissing && !held
+			lastAdmin := false
+			if canDisable && admin {
+				if n, cerr := s.activeAdminCount(ctx, tx, g.id); cerr != nil { return cerr } else if n == 0 { canDisable, lastAdmin = false, true }
+			}
+			switch {
+			case canDisable:
+				if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), g.id); err != nil { return err }
+				if err = s.revokeUserCredentials(ctx, tx, g.id); err != nil { return err }
+				disabledBySync, action = true, "disabled"
+				disabled++
+			case held: action = "held_back"; kept++
+			case lastAdmin: action = "kept_active_last_administrator"; kept++
+			default: action = "kept_active"; kept++
+			}
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_user_states(source_id,user_id,external_dn,username,display_name,email,missing_since,disabled_by_sync,dismissed,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            ON CONFLICT(source_id,user_id) DO UPDATE SET external_dn=excluded.external_dn,username=excluded.username,display_name=excluded.display_name,email=excluded.email,missing_since=excluded.missing_since,disabled_by_sync=excluded.disabled_by_sync,dismissed=excluded.dismissed,reason=excluded.reason`),
+			sourceID, g.id, g.dn, username, display, email, since, disabledBySync, tracked && st.Dismissed, reason); err != nil { return err }
+		if !listed || action == "disabled" {
+			events = append(events, ldapSyncEvent{"ldap_source.user_missing", map[string]any{"source_id": sourceID, "user_id": g.id, "username": username, "dn": g.dn, "reason": reason, "action": action}})
+		}
+	}
+
+	// Remember a held-back synchronization until one passes the check again, so it can be seen and acted on.
+	if held || options.GuardAt != nil {
+		note, at := "", any(nil)
+		if held {
+			note = fmt.Sprintf("%d of %d users (%d%%) were missing from the directory, so none were disabled. Check the source's filter, base DN and bind account, then disable them here if they really are gone.", len(goneUsers), linkedBefore, len(goneUsers)*100/linkedBefore)
+			at = now
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_sync_options(source_id,guard_note,guard_at) VALUES($1,$2,$3) ON CONFLICT(source_id) DO UPDATE SET guard_note=excluded.guard_note,guard_at=excluded.guard_at`), sourceID, note, at); err != nil { return err }
+		if held { events = append(events, ldapSyncEvent{"ldap_source.sync_held_back", map[string]any{"source_id": sourceID, "missing": len(goneUsers), "linked": linkedBefore, "guard_percent": options.GuardPercent}}) }
+	}
 	groupIDByDN := map[string]string{}
 	for _, group := range snapshot.Groups {
 		dn, name := strings.ToLower(strings.TrimSpace(group.DN)), strings.TrimSpace(group.Name)
@@ -99,7 +194,8 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		}
 	}
 	if err = tx.Commit(); err != nil { return err }
-	return s.Audit(ctx, actorID, "ldap_source.synchronized", remote, map[string]any{"source_id": sourceID, "users": len(snapshot.Users), "groups": len(snapshot.Groups)})
+	for _, event := range events { _ = s.Audit(ctx, actorID, event.name, remote, event.payload) }
+	return s.Audit(ctx, actorID, "ldap_source.synchronized", remote, map[string]any{"source_id": sourceID, "users": len(snapshot.Users), "groups": len(snapshot.Groups), "disabled": disabled, "kept_active": kept, "re_enabled": restored, "moved": moved, "held_back": held})
 }
 
 // validateLDAPGroupGraph rejects genuine nesting cycles (A in B in A), which
@@ -155,7 +251,8 @@ func (s *Store) LDAPSource(ctx context.Context, id string) (domain.LDAPSource, e
 	if nextSync.Valid { value := nextSync.Time; source.NextSyncAt = &value }
 	if lastSync.Valid { value := lastSync.Time; source.LastSyncAt = &value }
 	if err != nil { return source, err }
-	return source, s.loadLDAPProvisioning(ctx, &source)
+	if err = s.loadLDAPProvisioning(ctx, &source); err != nil { return source, err }
+	return source, s.loadLDAPSyncOptions(ctx, &source)
 }
 
 func (s *Store) ExternalLDAPSourceForUser(ctx context.Context, userID string) (domain.LDAPSource, error) {
@@ -163,7 +260,8 @@ func (s *Store) ExternalLDAPSourceForUser(ctx context.Context, userID string) (d
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at,COALESCE(wb.profile,false),COALESCE(wb.password_mode,'') FROM ldap_sources s JOIN external_ldap_users e ON e.source_id=s.id LEFT JOIN ldap_source_writeback wb ON wb.source_id=s.id WHERE e.user_id=$1`), userID).
 		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt, &source.WriteProfile, &source.PasswordWrite)
 	if err != nil { return source, err }
-	return source, s.loadLDAPProvisioning(ctx, &source)
+	if err = s.loadLDAPProvisioning(ctx, &source); err != nil { return source, err }
+	return source, s.loadLDAPSyncOptions(ctx, &source)
 }
 
 // ExternalLDAPSourceForGroup returns the directory a group is synchronized

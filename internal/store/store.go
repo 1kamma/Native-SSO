@@ -62,14 +62,32 @@ func Open(ctx context.Context, dialect, databaseURL string) (*Store, error) {
 
 func (s *Store) Close() { _ = s.db.Close() }
 
+// Migrate applies the schema. The script is idempotent and runs on every start, so it may only hold statements
+// that are safe to repeat; one-time data steps belong in Go, guarded by whether the schema step is new.
 func (s *Store) Migrate(ctx context.Context) error {
 	data, err := migrations.ReadFile("migrations/" + s.dialect + ".sql")
 	if err != nil { return err }
+	var recorded int
+	firstWithLDAPStates := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=47").Scan(&recorded) != nil || recorded == 0
 	for _, statement := range strings.Split(string(data), ";") {
 		statement = strings.TrimSpace(statement)
 		if statement == "" { continue }
 		if _, err = s.db.ExecContext(ctx, statement); err != nil { return fmt.Errorf("migration: %w", err) }
 	}
+	if firstWithLDAPStates { return s.backfillLDAPUserStates(ctx) }
+	return nil
+}
+
+// backfillLDAPUserStates runs once, when a database first gets the ldap_user_states table. Every LDAP user that
+// is disabled at that point was disabled by a synchronization (before this, a sync was the only thing that
+// re-enabled them too), so they are recorded as such and still come back by themselves when the directory
+// returns them.
+func (s *Store) backfillLDAPUserStates(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO ldap_user_states(source_id,user_id,external_dn,username,display_name,email,disabled_by_sync)
+        SELECT e.source_id,e.user_id,e.external_dn,u.username,u.display_name,u.email,`+s.boolLiteral(true)+`
+        FROM external_ldap_users e JOIN users u ON u.id=e.user_id WHERE u.active=`+s.boolLiteral(false)+`
+        ON CONFLICT(source_id,user_id) DO NOTHING`)
+	if err != nil { return fmt.Errorf("migration: %w", err) }
 	return nil
 }
 

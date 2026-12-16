@@ -239,6 +239,29 @@ every group, so one source can mix group types (set the group filter to match th
 account by name or email. Users link explicitly from *Account security*; accounts created by a
 provider have no password and cannot unlink their only provider.
 
+### Users that disappear from an LDAP directory — *Deleted users* (`/admin/deleted-users`)
+
+Every synchronization compares the directory with the users NativeSSO imported from it.
+
+* A user the directory **no longer returns** is listed under *Deleted users* with the time it went
+  missing and **why**, asked of the directory itself: the entry was deleted or moved, is outside the user
+  base DN, no longer matches the user filter, lacks the username attribute, or cannot be read by the bind
+  account. By default the account is **disabled**; each case is written to the audit log
+  (`ldap_source.user_missing`, with the user, DN, reason and what was done).
+* A user who **returns** is listed no more and, if a synchronization had disabled them, enabled again
+  (`ldap_source.user_restored`). An account an administrator disabled stays disabled however often the
+  directory returns the user. A user **moved** to another DN keeps the same account (`ldap_source.user_moved`).
+* **Safety check.** When more than a set share of a source's users (default 50%, from three users up) disappear
+  in one synchronization, or the directory answers with no users at all, **nothing is disabled**: the users are
+  listed as still enabled, the source page and *Deleted users* show why, and *Disable them anyway* applies it
+  after you have looked (a wrong filter, base DN or bind account makes everyone look deleted). The last active
+  administrator is never disabled this way.
+* **Per source** (the first panel on a source's edit page): disable the account of a disappeared user, or only
+  list them; and the safety threshold (1-100%, 100 turns it off).
+* Actions on the list: *Disable* (users.write), *Dismiss* (leave the account as it is and hide the row) and
+  *Delete* (remove a disabled account for good; refused for administrators and for accounts still referenced,
+  for example by certificate requests). Viewing needs `users.read`.
+
 ## 5. Protecting applications without SSO — proxy outpost (`/admin/proxy`, `proxy.manage`)
 Register an application (external URL, mode, optional required group, session length). The required group
 becomes a group assignment; manage who may use it, and its sign-in requirement, in the *Access* section on the application's own page ([Application access](#application-access-on-each-applications-page)).
