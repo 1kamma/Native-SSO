@@ -133,6 +133,23 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 
+  // ── Click-to-copy on block <code> elements ─────────────────────────────────
+  // Targets: .notice code, .endpoints code, .pem, and table td code blocks.
+  if (navigator.clipboard) {
+    document.querySelectorAll('.notice code, .endpoints code, td code, .pem').forEach(function (el) {
+      el.title = 'Click to copy';
+      el.classList.add('copyable');
+      el.addEventListener('click', function () {
+        navigator.clipboard.writeText(el.textContent.trim()).then(function () {
+          var prev = el.textContent;
+          el.dataset.prev = prev;
+          el.textContent = '\u2713 Copied';
+          setTimeout(function () { el.textContent = el.dataset.prev || prev; }, 1200);
+        });
+      });
+    });
+  }
+
   // ── Flash toast ────────────────────────────────────────────────────────────
   // Go sets a short-lived non-HttpOnly cookie "flash=<urlencoded message>".
   (function () {
