@@ -171,6 +171,10 @@ var apiRoutes = []apiRoute{
 		if err := h.backend.SetServiceAccountActive(r.Context(), actor, r.PathValue("id"), active, r.RemoteAddr); err != nil { h.apiErr(w, err); return }
 		w.WriteHeader(http.StatusNoContent)
 	}},
+	{Method: "DELETE", Path: "/service-accounts/{id}", Permission: "service-accounts.write", Tag: "Service accounts", Summary: "Delete a service account and its token", Status: 204, Run: func(h *handler, w http.ResponseWriter, r *http.Request, actor string) {
+		if err := h.backend.DeleteServiceAccount(r.Context(), actor, r.PathValue("id"), r.RemoteAddr); err != nil { h.apiErr(w, err); return }
+		w.WriteHeader(http.StatusNoContent)
+	}},
 	{Method: "POST", Path: "/service-accounts/{id}/token", Permission: "service-accounts.write", Tag: "Service accounts", Summary: "Rotate a service account's token; the new token is returned once", Run: func(h *handler, w http.ResponseWriter, r *http.Request, actor string) {
 		token, err := h.backend.RotateServiceAccountToken(r.Context(), actor, r.PathValue("id"), r.RemoteAddr)
 		if err != nil { h.apiErr(w, err); return }

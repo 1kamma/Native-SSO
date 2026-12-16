@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -371,4 +372,32 @@ func (s *Store) ScopeFor(ctx context.Context, userID, permission, kind string) (
 func (s *Store) HasPermissionOn(ctx context.Context, userID, permission, kind, id string) (bool, error) {
 	scope, err := s.ScopeFor(ctx, userID, permission, kind)
 	return err == nil && scope.Allows(id), err
+}
+
+// DeleteServiceAccount removes a service account and with it its token and role assignments. A role made
+// for the account alone (the "API key: ..." role the Create API key form builds) goes too, so no
+// permissions are left behind that nobody holds.
+func (s *Store) DeleteServiceAccount(ctx context.Context, actorID, id, remote string) error {
+	var name string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT name FROM service_accounts WHERE id=$1`), id).Scan(&name); err != nil {
+		if err == sql.ErrNoRows { return fmt.Errorf("service account not found") }
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, s.query(`SELECT r.id FROM service_account_roles a JOIN roles r ON r.id=a.role_id
+        WHERE a.service_account_id=$1 AND r.name LIKE 'API key: %'
+        AND NOT EXISTS (SELECT 1 FROM service_account_roles o WHERE o.role_id=r.id AND o.service_account_id<>$1)
+        AND NOT EXISTS (SELECT 1 FROM user_roles u WHERE u.role_id=r.id)
+        AND NOT EXISTS (SELECT 1 FROM group_roles g WHERE g.role_id=r.id)`), id)
+	if err != nil { return err }
+	var dedicated []string
+	for rows.Next() { var roleID string; if err = rows.Scan(&roleID); err != nil { rows.Close(); return err }; dedicated = append(dedicated, roleID) }
+	if err = rows.Err(); err != nil { rows.Close(); return err }
+	rows.Close()
+	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM service_accounts WHERE id=$1`), id); err != nil { return err }
+	for _, roleID := range dedicated { if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM roles WHERE id=$1`), roleID); err != nil { return err } }
+	if err = tx.Commit(); err != nil { return err }
+	return s.Audit(ctx, actorID, "service_account.deleted", remote, map[string]any{"service_account_id": id, "name": name, "roles_removed": len(dedicated)})
 }

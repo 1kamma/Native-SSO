@@ -163,3 +163,42 @@ func TestCreateAPIKeyFromTheServiceAccountsPage(t *testing.T) {
 	if r, _ := f.api(tokenOf(body), "GET", "/users", ""); r.StatusCode != http.StatusForbidden { t.Errorf("a key without permissions can read users: %d", r.StatusCode) }
 	if resp, _ = create(url.Values{"name": {"both"}, "role_id": {roles[0].ID}, "permissions": {"users.read"}}); resp.StatusCode != http.StatusBadRequest { t.Errorf("role and permissions together: %d", resp.StatusCode) }
 }
+
+func TestDeleteServiceAccountsFromTheUIAndAPI(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	f.login()
+	_, page := f.page("/admin/service-accounts")
+	csrf := f.hidden(page, "csrf")
+	create := func(name string) (id, token string) {
+		_, body := f.postForm("/admin/service-accounts", url.Values{"csrf": {csrf}, "name": {name}, "permissions": {"service-accounts.read", "service-accounts.write"}}, false)
+		i := strings.Index(body, `class="notice"`)
+		i += strings.Index(body[i:], "<code>")
+		rest := body[i+len("<code>"):]
+		token = rest[:strings.Index(rest, "</code>")]
+		accounts, _ := f.db.ListServiceAccounts(ctx)
+		for _, a := range accounts { if a.Name == name { id = a.ID } }
+		return
+	}
+	id1, token1 := create("first")
+	id2, token2 := create("second")
+	if id1 == "" || id2 == "" || token1 == "" { t.Fatal("setup failed") }
+
+	// the page offers Delete, apart from the other actions
+	_, page = f.page("/admin/service-accounts")
+	if !strings.Contains(page, `action="/admin/service-accounts/delete"`) || !strings.Contains(page, `class="cell-actions"`) || !strings.Contains(page, `link danger`) { t.Error("the delete action or the separated actions cell is missing") }
+
+	// UI delete
+	resp, _ := f.postForm("/admin/service-accounts/delete", url.Values{"csrf": {csrf}, "service_account_id": {id1}}, false)
+	if resp.StatusCode != http.StatusSeeOther { t.Fatalf("delete: %d", resp.StatusCode) }
+	if r, _ := f.api(token1, "GET", "/whoami", ""); r.StatusCode != http.StatusUnauthorized { t.Errorf("a deleted account's token still works: %d", r.StatusCode) }
+	if resp, _ = f.postForm("/admin/service-accounts/delete", url.Values{"csrf": {"wrong"}, "service_account_id": {id2}}, false); resp.StatusCode != http.StatusForbidden { t.Errorf("without CSRF: %d", resp.StatusCode) }
+	if resp, _ = f.postForm("/admin/service-accounts/delete", url.Values{"csrf": {csrf}, "service_account_id": {"nope"}}, false); resp.StatusCode != http.StatusBadRequest { t.Errorf("unknown account: %d", resp.StatusCode) }
+
+	// API delete, including an account deleting itself; afterwards there are none and the console still works
+	if r, _ := f.api(token2, "DELETE", "/service-accounts/"+id2, ""); r.StatusCode != http.StatusNoContent { t.Errorf("API delete: %d", r.StatusCode) }
+	if r, _ := f.api(token2, "GET", "/whoami", ""); r.StatusCode != http.StatusUnauthorized { t.Errorf("token of the account that deleted itself: %d", r.StatusCode) }
+	if accounts, _ := f.db.ListServiceAccounts(ctx); len(accounts) != 0 { t.Errorf("%d accounts left", len(accounts)) }
+	if r, body := f.page("/admin/service-accounts"); r.StatusCode != http.StatusOK || !strings.Contains(body, "No service accounts") { t.Errorf("empty state: %d", r.StatusCode) }
+	if roles, _ := f.db.ListRoles(ctx); func() bool { for _, r := range roles { if strings.HasPrefix(r.Name, "API key: ") { return true } }; return false }() { t.Error("the keys' dedicated roles were left behind") }
+}

@@ -272,6 +272,24 @@ func (h *handler) setServiceAccountStatus(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// deleteServiceAccount removes a service account for good. Having none is a normal state: a signed-in
+// administrator can always reach the API with a temporary token of their own (/account/api).
+func (h *handler) deleteServiceAccount(w http.ResponseWriter, r *http.Request) {
+	session, allowed, err := h.permission(r, "service-accounts.write")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err = h.backend.DeleteServiceAccount(r.Context(), session.User.ID, r.FormValue("service_account_id"), r.RemoteAddr); err != nil {
+		data, pageErr := h.serviceAccountPage(r, session)
+		if pageErr != nil { h.internalError(w, pageErr); return }
+		data.Error = err.Error()
+		w.WriteHeader(http.StatusBadRequest)
+		h.render(w, "service_accounts.html", data)
+		return
+	}
+	h.flash(w, "Service account deleted")
+	http.Redirect(w, r, "/admin/service-accounts", http.StatusSeeOther)
+}
+
 func (h *handler) rotateServiceAccountToken(w http.ResponseWriter, r *http.Request) {
 	h.serviceAccountAction(w, r, func(session domain.Session) (string, error) {
 		return h.backend.RotateServiceAccountToken(r.Context(), session.User.ID, r.FormValue("service_account_id"), r.RemoteAddr)

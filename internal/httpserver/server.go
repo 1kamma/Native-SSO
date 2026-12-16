@@ -49,6 +49,7 @@ type Backend interface {
 	UnassignRole(context.Context, string, string, string, string, string) error
 	SetServiceAccountActive(context.Context, string, string, bool, string) error
 	RotateServiceAccountToken(context.Context, string, string, string) (string, error)
+	DeleteServiceAccount(context.Context, string, string, string) error
 	AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error)
 	ContinueRADIUSChallenge(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, string, error)
 	LoginBlocked(context.Context, string, string) (time.Duration, error)
@@ -489,6 +490,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/roles/unassign", h.unassignRole)
 	h.mux.HandleFunc("POST /admin/service-accounts/status", h.setServiceAccountStatus)
 	h.mux.HandleFunc("POST /admin/service-accounts/token", h.rotateServiceAccountToken)
+	h.mux.HandleFunc("POST /admin/service-accounts/delete", h.deleteServiceAccount)
 	h.mux.HandleFunc("GET /admin/roles", h.roles)
 	h.mux.HandleFunc("POST /admin/roles", h.createRole)
 	h.mux.HandleFunc("POST /admin/roles/assign", h.assignRole)

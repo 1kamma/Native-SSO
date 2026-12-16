@@ -69,6 +69,7 @@ func (fakeBackend) RemoveGroupChild(context.Context, string, string, string, str
 func (fakeBackend) DeleteRole(context.Context, string, string, string) error { return nil }
 func (fakeBackend) UnassignRole(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) SetServiceAccountActive(context.Context, string, string, bool, string) error { return nil }
+func (fakeBackend) DeleteServiceAccount(context.Context, string, string, string) error { return nil }
 func (fakeBackend) RotateServiceAccountToken(context.Context, string, string, string) (string, error) { return "", nil }
 func (fakeBackend) AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error) { return domain.User{}, nil, context.Canceled }
 func (fakeBackend) ContinueRADIUSChallenge(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, string, error) { return domain.User{}, nil, "", context.Canceled }

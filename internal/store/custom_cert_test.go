@@ -195,3 +195,38 @@ func TestDiscoverablePasskeyChallenges(t *testing.T) {
 	}
 	if _, err = database.CreateDiscoverablePasskeyChallenge(ctx, "", time.Minute); err == nil { t.Error("the cap was not enforced") }
 }
+
+func TestDeleteServiceAccount(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "delsa.db")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	roleID := func(name string) string {
+		roles, _ := database.ListRoles(ctx)
+		for _, r := range roles { if r.Name == name { return r.ID } }
+		return ""
+	}
+	// a role made for one key goes with the key; a shared role stays
+	if err := database.CreateRole(ctx, admin.ID, "API key: solo", "", []string{"users.read"}, ""); err != nil { t.Fatal(err) }
+	if err := database.CreateRole(ctx, admin.ID, "Readers", "", []string{"users.read"}, ""); err != nil { t.Fatal(err) }
+	solo, soloToken, err := database.CreateServiceAccount(ctx, admin.ID, "solo", roleID("API key: solo"), "")
+	if err != nil { t.Fatal(err) }
+	shared, _, err := database.CreateServiceAccount(ctx, admin.ID, "shared", roleID("Readers"), "")
+	if err != nil { t.Fatal(err) }
+	if _, _, err = database.ServiceAccountByToken(ctx, soloToken); err != nil { t.Fatal(err) }
+
+	if err = database.DeleteServiceAccount(ctx, admin.ID, solo.ID, "127.0.0.1:1"); err != nil { t.Fatal(err) }
+	if _, _, err = database.ServiceAccountByToken(ctx, soloToken); err == nil { t.Error("a deleted account's token still works") }
+	if roleID("API key: solo") != "" { t.Error("the key's own role was left behind") }
+	if roleID("Readers") == "" { t.Error("a shared role was deleted") }
+	if err = database.DeleteServiceAccount(ctx, admin.ID, solo.ID, ""); err == nil || !strings.Contains(err.Error(), "not found") { t.Errorf("deleting twice: %v", err) }
+
+	// a role that another account also holds is not removed even if named like a key role
+	if err = database.CreateRole(ctx, admin.ID, "API key: both", "", []string{"users.read"}, ""); err != nil { t.Fatal(err) }
+	a, _, _ := database.CreateServiceAccount(ctx, admin.ID, "a", roleID("API key: both"), "")
+	b, _, _ := database.CreateServiceAccount(ctx, admin.ID, "b", roleID("API key: both"), "")
+	if err = database.DeleteServiceAccount(ctx, admin.ID, a.ID, ""); err != nil { t.Fatal(err) }
+	if roleID("API key: both") == "" { t.Error("a role still held by another account was deleted") }
+	// the last service account can be deleted: having none is a valid state
+	for _, id := range []string{b.ID, shared.ID} { if err = database.DeleteServiceAccount(ctx, admin.ID, id, ""); err != nil { t.Fatal(err) } }
+	if accounts, _ := database.ListServiceAccounts(ctx); len(accounts) != 0 { t.Errorf("%d accounts left", len(accounts)) }
+}
