@@ -290,7 +290,7 @@ func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
 	case "pkce": err = h.backend.SetOIDCClientPKCEOptional(r.Context(), session.User.ID, id, r.FormValue("require_pkce") != "true", r.RemoteAddr)
 	default: err = fmt.Errorf("unknown action")
 	}
-	if err == nil && newSecret == "" { http.Redirect(w, r, "/admin/applications", http.StatusSeeOther); return }
+	if err == nil && newSecret == "" { h.flash(w, "Application updated"); http.Redirect(w, r, "/admin/applications", http.StatusSeeOther); return }
 	readScope, _ := h.backend.ScopeFor(r.Context(), session.User.ID, "applications.read", "application")
 	clients, listErr := h.visibleClients(r, readScope)
 	if listErr != nil { h.internalError(w, listErr); return }
@@ -323,6 +323,7 @@ func (h *handler) setClaimMapping(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken, Error: err.Error()})
 		return
 	}
+	h.flash(w, "Claim mapping saved")
 	http.Redirect(w, r, "/admin/applications", http.StatusSeeOther)
 }
 

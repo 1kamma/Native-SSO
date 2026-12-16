@@ -261,15 +261,15 @@ func (h *handler) proxyAdmin(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "proxy.html", data)
 }
 
-func (h *handler) proxyAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
-	h.adminAction(w, r, "proxy.manage", "proxy.html", "/admin/proxy", func(s domain.Session) (page, error) { return h.proxyAdminData(r, s) }, func(s domain.Session) error {
+func (h *handler) proxyAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error) {
+	h.adminAction(w, r, "proxy.manage", "proxy.html", "/admin/proxy", msg, func(s domain.Session) (page, error) { return h.proxyAdminData(r, s) }, func(s domain.Session) error {
 		defer h.clearProxyCache()
 		return run(s)
 	})
 }
 
 func (h *handler) proxyCreate(w http.ResponseWriter, r *http.Request) {
-	h.proxyAction(w, r, func(s domain.Session) error {
+	h.proxyAction(w, r, "Proxy application created", func(s domain.Session) error {
 		hours := 0
 		if v := strings.TrimSpace(r.FormValue("session_hours")); v != "" { for _, c := range v { if c < '0' || c > '9' { hours = -1; break }; hours = hours*10 + int(c-'0') } }
 		return h.backend.CreateProxyApp(r.Context(), s.User.ID, domain.ProxyApp{Name: r.FormValue("name"), ExternalURL: r.FormValue("external_url"), Mode: r.FormValue("mode"), UpstreamURL: r.FormValue("upstream_url"), RequiredGroupID: r.FormValue("required_group_id"), SessionHours: hours}, h.config.Issuer, r.RemoteAddr)
@@ -277,9 +277,9 @@ func (h *handler) proxyCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) proxyStatus(w http.ResponseWriter, r *http.Request) {
-	h.proxyAction(w, r, func(s domain.Session) error { return h.backend.SetProxyAppActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
+	h.proxyAction(w, r, "Proxy application updated", func(s domain.Session) error { return h.backend.SetProxyAppActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
 }
 
 func (h *handler) proxyDelete(w http.ResponseWriter, r *http.Request) {
-	h.proxyAction(w, r, func(s domain.Session) error { return h.backend.DeleteProxyApp(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.proxyAction(w, r, "Proxy application deleted", func(s domain.Session) error { return h.backend.DeleteProxyApp(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }

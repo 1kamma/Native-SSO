@@ -82,19 +82,19 @@ func (h *handler) brandingAdmin(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "branding.html", data)
 }
 
-func (h *handler) brandingAction(w http.ResponseWriter, r *http.Request, run func(s domain.Session) error) {
-	h.adminAction(w, r, "branding.manage", "branding.html", "/admin/branding", func(s domain.Session) (page, error) { return h.brandingData(r, s) }, func(s domain.Session) error {
+func (h *handler) brandingAction(w http.ResponseWriter, r *http.Request, msg string, run func(s domain.Session) error) {
+	h.adminAction(w, r, "branding.manage", "branding.html", "/admin/branding", msg, func(s domain.Session) (page, error) { return h.brandingData(r, s) }, func(s domain.Session) error {
 		defer clearBrandCache()
 		return run(s)
 	})
 }
 
 func (h *handler) brandingSave(w http.ResponseWriter, r *http.Request) {
-	h.brandingAction(w, r, func(s domain.Session) error {
+	h.brandingAction(w, r, "Branding saved", func(s domain.Session) error {
 		return h.backend.SaveBrand(r.Context(), s.User.ID, domain.Brand{Host: r.FormValue("host"), Name: r.FormValue("name"), Accent: r.FormValue("accent"), Tagline: r.FormValue("tagline"), Footer: r.FormValue("footer")}, r.RemoteAddr)
 	})
 }
 
 func (h *handler) brandingDelete(w http.ResponseWriter, r *http.Request) {
-	h.brandingAction(w, r, func(s domain.Session) error { return h.backend.DeleteBrand(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.brandingAction(w, r, "Branding deleted", func(s domain.Session) error { return h.backend.DeleteBrand(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }

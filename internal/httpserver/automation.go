@@ -8,7 +8,7 @@ import (
 )
 
 // adminAction runs a mutating admin request that needs one permission and a valid CSRF token.
-func (h *handler) adminAction(w http.ResponseWriter, r *http.Request, permission, template, redirect string, render func(session domain.Session) (page, error), run func(session domain.Session) error) {
+func (h *handler) adminAction(w http.ResponseWriter, r *http.Request, permission, template, redirect, msg string, render func(session domain.Session) (page, error), run func(session domain.Session) error) {
 	session, allowed, err := h.permission(r, permission)
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
@@ -19,6 +19,7 @@ func (h *handler) adminAction(w http.ResponseWriter, r *http.Request, permission
 		h.render(w, template, data)
 		return
 	}
+	if msg != "" { h.flash(w, msg) }
 	http.Redirect(w, r, redirect, http.StatusSeeOther)
 }
 
@@ -37,7 +38,7 @@ func (h *handler) tasksPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) tasksUpdate(w http.ResponseWriter, r *http.Request) {
-	h.adminAction(w, r, "tasks.manage", "tasks.html", "/admin/tasks", func(s domain.Session) (page, error) { return h.tasksData(r, s) }, func(s domain.Session) error {
+	h.adminAction(w, r, "tasks.manage", "tasks.html", "/admin/tasks", "Task saved", func(s domain.Session) (page, error) { return h.tasksData(r, s) }, func(s domain.Session) error {
 		interval, err := strconv.Atoi(r.FormValue("interval_minutes"))
 		if err != nil { interval = 0 }
 		param, err := strconv.Atoi(r.FormValue("param"))
@@ -47,7 +48,7 @@ func (h *handler) tasksUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) tasksRun(w http.ResponseWriter, r *http.Request) {
-	h.adminAction(w, r, "tasks.manage", "tasks.html", "/admin/tasks", func(s domain.Session) (page, error) { return h.tasksData(r, s) }, func(s domain.Session) error {
+	h.adminAction(w, r, "tasks.manage", "tasks.html", "/admin/tasks", "Task started", func(s domain.Session) (page, error) { return h.tasksData(r, s) }, func(s domain.Session) error {
 		return h.backend.RunScheduledTaskNow(r.Context(), s.User.ID, r.FormValue("name"), r.RemoteAddr)
 	})
 }
@@ -67,19 +68,19 @@ func (h *handler) notificationsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) notificationsCreate(w http.ResponseWriter, r *http.Request) {
-	h.adminAction(w, r, "notifications.manage", "notifications.html", "/admin/notifications", func(s domain.Session) (page, error) { return h.notificationsData(r, s) }, func(s domain.Session) error {
+	h.adminAction(w, r, "notifications.manage", "notifications.html", "/admin/notifications", "Notification rule created", func(s domain.Session) (page, error) { return h.notificationsData(r, s) }, func(s domain.Session) error {
 		return h.backend.CreateNotificationRule(r.Context(), s.User.ID, r.FormValue("name"), r.FormValue("event_pattern"), r.FormValue("channel"), r.FormValue("target"), r.FormValue("secret"), r.RemoteAddr)
 	})
 }
 
 func (h *handler) notificationsStatus(w http.ResponseWriter, r *http.Request) {
-	h.adminAction(w, r, "notifications.manage", "notifications.html", "/admin/notifications", func(s domain.Session) (page, error) { return h.notificationsData(r, s) }, func(s domain.Session) error {
+	h.adminAction(w, r, "notifications.manage", "notifications.html", "/admin/notifications", "Notification rule updated", func(s domain.Session) (page, error) { return h.notificationsData(r, s) }, func(s domain.Session) error {
 		return h.backend.SetNotificationRuleActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr)
 	})
 }
 
 func (h *handler) notificationsDelete(w http.ResponseWriter, r *http.Request) {
-	h.adminAction(w, r, "notifications.manage", "notifications.html", "/admin/notifications", func(s domain.Session) (page, error) { return h.notificationsData(r, s) }, func(s domain.Session) error {
+	h.adminAction(w, r, "notifications.manage", "notifications.html", "/admin/notifications", "Notification rule deleted", func(s domain.Session) (page, error) { return h.notificationsData(r, s) }, func(s domain.Session) error {
 		return h.backend.DeleteNotificationRule(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr)
 	})
 }

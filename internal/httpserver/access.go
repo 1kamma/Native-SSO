@@ -122,7 +122,7 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 
 // accessAction checks the caller may change the application named in the
 // form, runs the change and returns to the access page.
-func (h *handler) accessAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session, kind, id string) error) {
+func (h *handler) accessAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session, kind, id string) error) {
 	view, allowed, err := h.accessViewFor(r)
 	if err != nil { h.internalError(w, err); return }
 	kind, id := r.FormValue("app_kind"), r.FormValue("app_id")
@@ -136,17 +136,18 @@ func (h *handler) accessAction(w http.ResponseWriter, r *http.Request, run func(
 		return
 	}
 	if kind == domain.AppProxy { h.clearProxyCache() }
+	if msg != "" { h.flash(w, msg) }
 	http.Redirect(w, r, "/admin/access#"+kind+"-"+id, http.StatusSeeOther)
 }
 
 func (h *handler) accessSettings(w http.ResponseWriter, r *http.Request) {
-	h.accessAction(w, r, func(s domain.Session, kind, id string) error {
+	h.accessAction(w, r, "Access settings saved", func(s domain.Session, kind, id string) error {
 		return h.backend.SetAppAccessSettings(r.Context(), s.User.ID, kind, id, r.FormValue("restricted") == "true", r.FormValue("requirement"), r.RemoteAddr)
 	})
 }
 
 func (h *handler) accessAssign(w http.ResponseWriter, r *http.Request) {
-	h.accessAction(w, r, func(s domain.Session, kind, id string) error {
+	h.accessAction(w, r, "Assignment added", func(s domain.Session, kind, id string) error {
 		subjectKind, subjectID, _ := strings.Cut(r.FormValue("subject"), ":")
 		if subjectID == "" { return fmt.Errorf("choose a user or a group") }
 		return h.backend.AddAppAssignment(r.Context(), s.User.ID, kind, id, subjectKind, subjectID, r.RemoteAddr)
@@ -154,7 +155,7 @@ func (h *handler) accessAssign(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) accessUnassign(w http.ResponseWriter, r *http.Request) {
-	h.accessAction(w, r, func(s domain.Session, kind, id string) error {
+	h.accessAction(w, r, "Assignment removed", func(s domain.Session, kind, id string) error {
 		return h.backend.RemoveAppAssignment(r.Context(), s.User.ID, kind, id, r.FormValue("subject_kind"), r.FormValue("subject_id"), r.RemoteAddr)
 	})
 }
@@ -162,7 +163,7 @@ func (h *handler) accessUnassign(w http.ResponseWriter, r *http.Request) {
 // accessDelete deletes an application of any kind. The form repeats the
 // application's name so a stale or mistaken click cannot delete another one.
 func (h *handler) accessDelete(w http.ResponseWriter, r *http.Request) {
-	h.accessAction(w, r, func(s domain.Session, kind, id string) error {
+	h.accessAction(w, r, "Application deleted", func(s domain.Session, kind, id string) error {
 		app, err := h.backend.App(r.Context(), kind, id)
 		if err != nil { return err }
 		if strings.TrimSpace(r.FormValue("confirm_name")) != app.Name { return fmt.Errorf("type the application name %q to confirm deletion", app.Name) }

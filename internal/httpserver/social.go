@@ -115,25 +115,25 @@ func (h *handler) socialAdmin(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "social.html", data)
 }
 
-func (h *handler) socialAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
-	h.adminAction(w, r, "social.manage", "social.html", "/admin/social", func(s domain.Session) (page, error) { return h.socialAdminData(r, s) }, run)
+func (h *handler) socialAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error) {
+	h.adminAction(w, r, "social.manage", "social.html", "/admin/social", msg, func(s domain.Session) (page, error) { return h.socialAdminData(r, s) }, run)
 }
 
 func (h *handler) socialCreate(w http.ResponseWriter, r *http.Request) {
-	h.socialAction(w, r, func(s domain.Session) error {
+	h.socialAction(w, r, "Social source created", func(s domain.Session) error {
 		return h.backend.CreateSocialSource(r.Context(), s.User.ID, domain.SocialSource{Name: r.FormValue("name"), Issuer: r.FormValue("issuer"), ClientID: r.FormValue("client_id"), ClientSecret: r.FormValue("client_secret"), Scopes: r.FormValue("scopes"), AllowCreate: r.FormValue("allow_create") == "on", AllowedDomains: r.FormValue("allowed_domains")}, r.RemoteAddr)
 	})
 }
 
 func (h *handler) socialStatus(w http.ResponseWriter, r *http.Request) {
-	h.socialAction(w, r, func(s domain.Session) error { return h.backend.SetSocialSourceActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
+	h.socialAction(w, r, "Social source updated", func(s domain.Session) error { return h.backend.SetSocialSourceActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
 }
 
 func (h *handler) socialDelete(w http.ResponseWriter, r *http.Request) {
-	h.socialAction(w, r, func(s domain.Session) error { return h.backend.DeleteSocialSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.socialAction(w, r, "Social source deleted", func(s domain.Session) error { return h.backend.DeleteSocialSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }
 
 func (h *handler) socialTest(w http.ResponseWriter, r *http.Request) {
-	h.socialAction(w, r, func(s domain.Session) error { return h.backend.TestSocialSource(r.Context(), r.FormValue("id")) })
+	h.socialAction(w, r, "Connection test passed", func(s domain.Session) error { return h.backend.TestSocialSource(r.Context(), r.FormValue("id")) })
 }
 

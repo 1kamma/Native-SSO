@@ -30,11 +30,11 @@ func(h *handler)createAuthenticationPolicy(w http.ResponseWriter,r *http.Request
 	session,allowed,err:=h.permission(r,"policies.manage");if err!=nil{h.internalError(w,err);return};if !allowed||!validSessionCSRF(r,session){http.Error(w,"forbidden",http.StatusForbidden);return}
 	priority,priorityErr:=strconv.Atoi(r.FormValue("priority"));maxAge,maxAgeErr:=strconv.Atoi(r.FormValue("max_age_minutes"));if priorityErr!=nil||maxAgeErr!=nil{h.renderPolicyError(w,r,session,"Priority and maximum age must be numbers.");return}
 	policy:=domain.AuthenticationPolicy{Name:strings.TrimSpace(r.FormValue("name")),Priority:priority,Context:r.FormValue("context"),SubjectKind:r.FormValue("subject_kind"),SubjectValue:r.FormValue("subject_value"),Requirement:"mfa",MaxAgeMinutes:maxAge}
-	if _,err=h.backend.CreateAuthenticationPolicy(r.Context(),session.User.ID,policy,r.RemoteAddr);err!=nil{h.renderPolicyError(w,r,session,err.Error());return};http.Redirect(w,r,"/admin/policies",http.StatusSeeOther)
+	if _,err=h.backend.CreateAuthenticationPolicy(r.Context(),session.User.ID,policy,r.RemoteAddr);err!=nil{h.renderPolicyError(w,r,session,err.Error());return};h.flash(w,"Policy created");http.Redirect(w,r,"/admin/policies",http.StatusSeeOther)
 }
 
 func(h *handler)setAuthenticationPolicyStatus(w http.ResponseWriter,r *http.Request){
-	session,allowed,err:=h.permission(r,"policies.manage");if err!=nil{h.internalError(w,err);return};if !allowed||!validSessionCSRF(r,session){http.Error(w,"forbidden",http.StatusForbidden);return};if err=h.backend.SetAuthenticationPolicyActive(r.Context(),session.User.ID,r.FormValue("policy_id"),r.FormValue("active")=="true",r.RemoteAddr);err!=nil{h.renderPolicyError(w,r,session,err.Error());return};http.Redirect(w,r,"/admin/policies",http.StatusSeeOther)
+	session,allowed,err:=h.permission(r,"policies.manage");if err!=nil{h.internalError(w,err);return};if !allowed||!validSessionCSRF(r,session){http.Error(w,"forbidden",http.StatusForbidden);return};if err=h.backend.SetAuthenticationPolicyActive(r.Context(),session.User.ID,r.FormValue("policy_id"),r.FormValue("active")=="true",r.RemoteAddr);err!=nil{h.renderPolicyError(w,r,session,err.Error());return};h.flash(w,"Policy updated");http.Redirect(w,r,"/admin/policies",http.StatusSeeOther)
 }
 
 func(h *handler)renderPolicyError(w http.ResponseWriter,r *http.Request,session domain.Session,problem string){policies,_:=h.backend.ListAuthenticationPolicies(r.Context());h.render(w,"policies.html",page{Title:"Authentication policies",User:&session.User,CSRF:session.CSRFToken,Policies:policies,Error:problem})}

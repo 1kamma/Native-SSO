@@ -121,20 +121,20 @@ func (h *handler) samlSourcesAdmin(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "saml_sources.html", data)
 }
 
-func (h *handler) samlSourceAction(w http.ResponseWriter, r *http.Request, run func(s domain.Session) error) {
-	h.adminAction(w, r, "social.manage", "saml_sources.html", "/admin/saml/sources", func(s domain.Session) (page, error) { return h.samlSourcesData(r, s) }, run)
+func (h *handler) samlSourceAction(w http.ResponseWriter, r *http.Request, msg string, run func(s domain.Session) error) {
+	h.adminAction(w, r, "social.manage", "saml_sources.html", "/admin/saml/sources", msg, func(s domain.Session) (page, error) { return h.samlSourcesData(r, s) }, run)
 }
 
 func (h *handler) samlSourceCreate(w http.ResponseWriter, r *http.Request) {
-	h.samlSourceAction(w, r, func(s domain.Session) error {
+	h.samlSourceAction(w, r, "SAML source created", func(s domain.Session) error {
 		return h.backend.CreateSAMLSource(r.Context(), s.User.ID, domain.SAMLSource{Name: r.FormValue("name"), IdPEntityID: r.FormValue("idp_entity_id"), SSOURL: r.FormValue("sso_url"), IdPCertPEM: r.FormValue("idp_cert"), UsernameAttr: r.FormValue("username_attr"), EmailAttr: r.FormValue("email_attr"), DisplayAttr: r.FormValue("display_attr"), AllowCreate: r.FormValue("allow_create") == "on", AllowedDomains: r.FormValue("allowed_domains")}, r.RemoteAddr)
 	})
 }
 
 func (h *handler) samlSourceStatus(w http.ResponseWriter, r *http.Request) {
-	h.samlSourceAction(w, r, func(s domain.Session) error { return h.backend.SetSAMLSourceActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
+	h.samlSourceAction(w, r, "SAML source updated", func(s domain.Session) error { return h.backend.SetSAMLSourceActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
 }
 
 func (h *handler) samlSourceDelete(w http.ResponseWriter, r *http.Request) {
-	h.samlSourceAction(w, r, func(s domain.Session) error { return h.backend.DeleteSAMLSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.samlSourceAction(w, r, "SAML source deleted", func(s domain.Session) error { return h.backend.DeleteSAMLSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }

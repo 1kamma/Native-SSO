@@ -148,8 +148,8 @@ func (h *handler) pkiFill(r *http.Request, data *page) {
 }
 
 // pkiAction runs a PKI mutation that needs one permission.
-func (h *handler) pkiAction(w http.ResponseWriter, r *http.Request, permission, template, redirect string, run func(s domain.Session) error) {
-	h.adminAction(w, r, permission, template, redirect, func(s domain.Session) (page, error) {
+func (h *handler) pkiAction(w http.ResponseWriter, r *http.Request, permission, template, redirect, msg string, run func(s domain.Session) error) {
+	h.adminAction(w, r, permission, template, redirect, msg, func(s domain.Session) (page, error) {
 		d, err := h.pkiPage(r, s, "PKI")
 		h.pkiFill(r, &d)
 		d.PKIRequests, _ = h.backend.ListCertRequests(r.Context(), "")
@@ -160,7 +160,7 @@ func (h *handler) pkiAction(w http.ResponseWriter, r *http.Request, permission, 
 func atoi(v string) int { n, err := strconv.Atoi(strings.TrimSpace(v)); if err != nil { return 0 }; return n }
 
 func (h *handler) pkiCreateCA(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", func(s domain.Session) error {
+	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", "CA created", func(s domain.Session) error {
 		pathLen := -1
 		if v := strings.TrimSpace(r.FormValue("path_len")); v != "" { pathLen = atoi(v) }
 		_, err := h.backend.CreateCA(r.Context(), s.User.ID, store.CAParams{
@@ -172,21 +172,21 @@ func (h *handler) pkiCreateCA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) pkiCAStatus(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", func(s domain.Session) error { return h.backend.SetCAStatus(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("status"), r.RemoteAddr) })
+	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", "CA status updated", func(s domain.Session) error { return h.backend.SetCAStatus(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("status"), r.RemoteAddr) })
 }
 
 func (h *handler) pkiCreateOID(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", func(s domain.Session) error {
+	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", "OID definition created", func(s domain.Session) error {
 		return h.backend.CreateOIDDef(r.Context(), s.User.ID, domain.PKIOIDDef{OID: r.FormValue("oid"), Name: r.FormValue("name"), Description: r.FormValue("description"), ValueType: r.FormValue("value_type"), DefaultValue: r.FormValue("default_value"), Critical: r.FormValue("critical") == "on"}, r.RemoteAddr)
 	})
 }
 
 func (h *handler) pkiDeleteOID(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", func(s domain.Session) error { return h.backend.DeleteOIDDef(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", "OID definition deleted", func(s domain.Session) error { return h.backend.DeleteOIDDef(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }
 
 func (h *handler) pkiCreateProfile(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", func(s domain.Session) error {
+	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", "Profile created", func(s domain.Session) error {
 		_ = r.ParseForm()
 		p := domain.PKIProfile{Name: r.FormValue("name"), KeyUsage: r.Form["key_usage"], ExtKeyUsage: r.Form["ext_key_usage"], MaxValidityDays: atoi(r.FormValue("max_days")), DefaultDays: atoi(r.FormValue("default_days")),
 			AllowedSANTypes: r.Form["san_types"], RequireSAN: r.FormValue("require_san") == "on", RequireCN: r.FormValue("require_cn") == "on", AllowedKeyAlgos: r.Form["key_algos"], MinRSABits: atoi(r.FormValue("min_rsa"))}
@@ -211,21 +211,21 @@ func (h *handler) pkiRequests(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) pkiSubmit(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.request", "pki_requests.html", "/admin/pki/requests", func(s domain.Session) error {
+	h.pkiAction(w, r, "pki.request", "pki_requests.html", "/admin/pki/requests", "Certificate requested", func(s domain.Session) error {
 		_, err := h.backend.SubmitCertRequest(r.Context(), s.User.ID, r.FormValue("ca_id"), r.FormValue("profile_id"), r.FormValue("csr"), atoi(r.FormValue("days")), r.FormValue("renews_id"), r.RemoteAddr)
 		return err
 	})
 }
 
 func (h *handler) pkiApprove(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.approve", "pki_requests.html", "/admin/pki/requests", func(s domain.Session) error {
+	h.pkiAction(w, r, "pki.approve", "pki_requests.html", "/admin/pki/requests", "Certificate issued", func(s domain.Session) error {
 		_, err := h.backend.ApproveCertRequest(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr)
 		return err
 	})
 }
 
 func (h *handler) pkiReject(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.approve", "pki_requests.html", "/admin/pki/requests", func(s domain.Session) error {
+	h.pkiAction(w, r, "pki.approve", "pki_requests.html", "/admin/pki/requests", "Request rejected", func(s domain.Session) error {
 		return h.backend.RejectCertRequest(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("reason"), r.RemoteAddr)
 	})
 }
@@ -263,7 +263,7 @@ func (h *handler) pkiDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) pkiRevoke(w http.ResponseWriter, r *http.Request) {
-	h.pkiAction(w, r, "pki.admin", "pki_certs.html", "/admin/pki/certificates", func(s domain.Session) error {
+	h.pkiAction(w, r, "pki.admin", "pki_certs.html", "/admin/pki/certificates", "Certificate revoked", func(s domain.Session) error {
 		return h.backend.RevokeCertificate(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("reason"), r.RemoteAddr)
 	})
 }

@@ -30,22 +30,22 @@ func (h *handler) radiusPolicy(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "radius_policy.html", data)
 }
 
-func (h *handler) radiusPolicyAction(w http.ResponseWriter, r *http.Request, run func(s domain.Session) error) {
-	h.adminAction(w, r, "radius.manage", "radius_policy.html", "/admin/radius/policy", func(s domain.Session) (page, error) { return h.radiusPolicyData(r, s) }, run)
+func (h *handler) radiusPolicyAction(w http.ResponseWriter, r *http.Request, msg string, run func(s domain.Session) error) {
+	h.adminAction(w, r, "radius.manage", "radius_policy.html", "/admin/radius/policy", msg, func(s domain.Session) (page, error) { return h.radiusPolicyData(r, s) }, run)
 }
 
 func (h *handler) radiusAttributeCreate(w http.ResponseWriter, r *http.Request) {
-	h.radiusPolicyAction(w, r, func(s domain.Session) error {
+	h.radiusPolicyAction(w, r, "Attribute added", func(s domain.Session) error {
 		return h.backend.CreateRADIUSReplyAttribute(r.Context(), s.User.ID, r.FormValue("client_id"), r.FormValue("group_id"), r.FormValue("name"), r.FormValue("value"), r.RemoteAddr)
 	})
 }
 
 func (h *handler) radiusAttributeDelete(w http.ResponseWriter, r *http.Request) {
-	h.radiusPolicyAction(w, r, func(s domain.Session) error { return h.backend.DeleteRADIUSReplyAttribute(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.radiusPolicyAction(w, r, "Attribute deleted", func(s domain.Session) error { return h.backend.DeleteRADIUSReplyAttribute(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }
 
 func (h *handler) radiusClientGroup(w http.ResponseWriter, r *http.Request) {
-	h.radiusPolicyAction(w, r, func(s domain.Session) error {
+	h.radiusPolicyAction(w, r, "Client group updated", func(s domain.Session) error {
 		return h.backend.SetRADIUSClientRequiredGroup(r.Context(), s.User.ID, r.FormValue("client_id"), r.FormValue("group_id"), r.RemoteAddr)
 	})
 }
