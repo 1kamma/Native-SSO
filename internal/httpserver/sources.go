@@ -124,6 +124,20 @@ func (h *handler) inspectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "sources.html", data)
 }
 
+// detectLDAPSource learns the creation options (object classes, group type,
+// POSIX defaults) from the entries already in the directory, saves them and
+// opens the source's settings so they can be reviewed and adjusted.
+func (h *handler) detectLDAPSource(w http.ResponseWriter, r *http.Request) {
+	session, allowed, err := h.permission(r, "ldap.manage")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	id := r.FormValue("source_id")
+	notes, err := h.backend.DetectLDAPSource(r.Context(), session.User.ID, id, r.RemoteAddr)
+	if err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	h.flash(w, "Detected from the directory: "+strings.Join(notes, "; ")+". Review the settings below.")
+	http.Redirect(w, r, "/admin/sources/ldap/"+id, http.StatusSeeOther)
+}
+
 func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "ldap.manage")
 	if err != nil { h.internalError(w, err); return }
@@ -145,7 +159,8 @@ func (h *handler) sourcesPage(r *http.Request, session domain.Session) (page, er
 	canLDAP, err := h.backend.HasPermission(r.Context(), session.User.ID, "ldap.manage"); if err != nil { return page{}, err }
 	canRADIUS, err := h.backend.HasPermission(r.Context(), session.User.ID, "radius.manage"); if err != nil { return page{}, err }
 	users, err := h.backend.ListUsers(r.Context()); if err != nil { return page{}, err }
-	return page{Title: "Directory sources", User: &session.User, CSRF: session.CSRFToken, Users: users, LDAPSources: sources, RADIUSSources: radiusSources, CanManageLDAP: canLDAP, CanManageRADIUS: canRADIUS}, nil
+	fresh := &domain.LDAPSource{Provision: domain.LDAPProvisioning{UserClasses: "inetOrgPerson", UserRDNAttr: "uid", GroupKind: domain.LDAPGroupOfNames, HomeTemplate: "/home/{username}", LoginShell: "/bin/bash"}}
+	return page{Title: "Directory sources", NewLDAPSource: fresh, User: &session.User, CSRF: session.CSRFToken, Users: users, LDAPSources: sources, RADIUSSources: radiusSources, CanManageLDAP: canLDAP, CanManageRADIUS: canRADIUS}, nil
 }
 
 func (h *handler) renderSourcesError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {
@@ -160,7 +175,17 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 	if value := strings.TrimSpace(r.FormValue("sync_interval_minutes")); value != "" {
 		parsed, err := strconv.Atoi(value); if err != nil { return domain.LDAPSource{}, fmt.Errorf("sync interval must be a number of minutes") }; interval = parsed
 	}
-	return domain.LDAPSource{
+	defaultGID, err := optionalInt(r.FormValue("default_gid"), "default GID")
+	if err != nil { return domain.LDAPSource{}, err }
+	firstID, err := optionalInt(r.FormValue("first_id"), "first ID")
+	if err != nil { return domain.LDAPSource{}, err }
+	provisioning := domain.LDAPProvisioning{
+		CreateUsers: r.FormValue("create_users") == "true", CreateGroups: r.FormValue("create_groups") == "true",
+		UserClasses: strings.TrimSpace(r.FormValue("user_classes")), UserRDNAttr: strings.TrimSpace(r.FormValue("user_rdn_attr")), UserExtraAttrs: strings.TrimSpace(r.FormValue("user_extra_attrs")),
+		GroupKind: strings.TrimSpace(r.FormValue("group_kind")), GroupExtraClasses: strings.TrimSpace(r.FormValue("group_extra_classes")), GroupExtraAttrs: strings.TrimSpace(r.FormValue("group_extra_attrs")),
+		HomeTemplate: strings.TrimSpace(r.FormValue("home_template")), LoginShell: strings.TrimSpace(r.FormValue("login_shell")), DefaultGID: defaultGID, FirstID: firstID,
+	}
+	source := domain.LDAPSource{
 		Name: strings.TrimSpace(r.FormValue("name")), URL: strings.TrimSpace(r.FormValue("url")), StartTLS: r.FormValue("start_tls") == "true", Active: r.FormValue("active") == "true",
 		BaseDN: base, UserBaseDN: valueOr(r.FormValue("user_base_dn"), base), GroupBaseDN: valueOr(r.FormValue("group_base_dn"), base),
 		UserFilter: valueOr(r.FormValue("user_filter"), "(objectClass=inetOrgPerson)"), GroupFilter: valueOr(r.FormValue("group_filter"), "(objectClass=groupOfNames)"),
@@ -168,7 +193,13 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 		GroupNameAttr: valueOr(r.FormValue("group_name_attr"), "cn"), GroupMemberAttr: valueOr(r.FormValue("group_member_attr"), "member"),
 		BindDN: strings.TrimSpace(r.FormValue("bind_dn")), BindPassword: r.FormValue("bind_password"), CAPEM: strings.TrimSpace(r.FormValue("ca_pem")), SyncIntervalMinutes: interval,
 		WriteProfile: r.FormValue("write_profile") == "true", PasswordWrite: strings.TrimSpace(r.FormValue("password_write")),
-	}, nil
+		WriteGroups: r.FormValue("write_groups") == "true",
+		Provision: provisioning,
+	}
+	if preset := strings.TrimSpace(r.FormValue("preset")); preset != "" {
+		if err := ldapsource.ApplyPreset(&source, preset); err != nil { return domain.LDAPSource{}, err }
+	}
+	return source, nil
 }
 
 func (h *handler) renderEditSourceError(w http.ResponseWriter, session domain.Session, source domain.LDAPSource, problem string) {

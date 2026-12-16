@@ -51,18 +51,29 @@ func (s *Store) refs(ctx context.Context, statement, arg string) ([]domain.Ref, 
 
 // RemoveGroupMember removes a direct membership.
 func (s *Store) RemoveGroupMember(ctx context.Context, actorID, groupID, userID, remote string) error {
+	// A directory group is changed in the directory first, so a refusal leaves both sides as they were.
+	sourceID, err := s.writeLDAPMember(ctx, groupID, userID, false)
+	if err != nil { return err }
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1 AND user_id=$2`), groupID, userID)
 	if err != nil { return err }
 	if n, _ := result.RowsAffected(); n == 0 { return fmt.Errorf("membership not found") }
-	return s.Audit(ctx, actorID, "group.member_removed", remote, map[string]any{"group_id": groupID, "user_id": userID})
+	return s.Audit(ctx, actorID, "group.member_removed", remote, withSource(map[string]any{"group_id": groupID, "user_id": userID}, sourceID))
 }
 
 // RemoveGroupChild removes a nesting link between two groups.
 func (s *Store) RemoveGroupChild(ctx context.Context, actorID, parentID, childID, remote string) error {
+	sourceID, err := s.writeLDAPChild(ctx, parentID, childID, false)
+	if err != nil { return err }
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM group_parents WHERE parent_group_id=$1 AND child_group_id=$2`), parentID, childID)
 	if err != nil { return err }
 	if n, _ := result.RowsAffected(); n == 0 { return fmt.Errorf("nesting link not found") }
-	return s.Audit(ctx, actorID, "group.child_removed", remote, map[string]any{"parent_group_id": parentID, "child_group_id": childID})
+	return s.Audit(ctx, actorID, "group.child_removed", remote, withSource(map[string]any{"parent_group_id": parentID, "child_group_id": childID}, sourceID))
+}
+
+// withSource records which directory a change was also written to.
+func withSource(payload map[string]any, sourceID string) map[string]any {
+	if sourceID != "" { payload["ldap_source_id"] = sourceID }
+	return payload
 }
 
 // DeleteRole removes a role; its permissions and assignments cascade.
@@ -125,11 +136,13 @@ func (s *Store) CreateGroup(ctx context.Context, actorID, name, description, rem
 }
 
 func (s *Store) AddGroupMember(ctx context.Context, actorID, groupID, userID, remote string) error {
+	sourceID, err := s.writeLDAPMember(ctx, groupID, userID, true)
+	if err != nil { return err }
 	result, err := s.db.ExecContext(ctx, s.query(`INSERT INTO group_memberships(user_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), userID, groupID)
 	if err != nil { return err }
 	changed, err := result.RowsAffected()
 	if err != nil { return err }
-	if changed > 0 { return s.Audit(ctx, actorID, "group.member_added", remote, map[string]any{"group_id": groupID, "user_id": userID}) }
+	if changed > 0 { return s.Audit(ctx, actorID, "group.member_added", remote, withSource(map[string]any{"group_id": groupID, "user_id": userID}, sourceID)) }
 	return nil
 }
 
@@ -142,8 +155,10 @@ func (s *Store) AddGroupChild(ctx context.Context, actorID, parentID, childID, r
     ) SELECT COUNT(*) FROM descendants WHERE id=$2`), childID, parentID).Scan(&exists)
 	if err != nil { return err }
 	if exists > 0 { return fmt.Errorf("group nesting would create a cycle") }
+	sourceID, err := s.writeLDAPChild(ctx, parentID, childID, true)
+	if err != nil { return err }
 	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO group_parents(parent_group_id,child_group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), parentID, childID)
-	if err == nil { _ = s.Audit(ctx, actorID, "group.child_added", remote, map[string]any{"parent_group_id": parentID, "child_group_id": childID}) }
+	if err == nil { _ = s.Audit(ctx, actorID, "group.child_added", remote, withSource(map[string]any{"parent_group_id": parentID, "child_group_id": childID}, sourceID)) }
 	return err
 }
 

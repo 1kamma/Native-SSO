@@ -40,8 +40,8 @@ func Validate(source domain.LDAPSource) error {
 	default:
 		return fmt.Errorf("unknown password write-back mode %q", source.PasswordWrite)
 	}
-	if (source.WriteProfile || source.PasswordWrite != "") && source.BindDN == "" { return fmt.Errorf("write-back requires a bind DN with write access to the directory") }
-	return nil
+	if (source.WriteProfile || source.PasswordWrite != "" || source.WriteGroups || source.Provision.CreateUsers || source.Provision.CreateGroups) && source.BindDN == "" { return fmt.Errorf("write-back requires a bind DN with write access to the directory") }
+	return ValidateProvisioning(source)
 }
 
 func Inspect(source domain.LDAPSource) (Inspection, error) {
@@ -60,7 +60,7 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 	defer connection.Close()
 	users, err := search(connection, source.UserBaseDN, source.UserFilter, []string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr})
 	if err != nil { return domain.ExternalLDAPSnapshot{}, fmt.Errorf("user search failed: %w", err) }
-	groups, err := search(connection, source.GroupBaseDN, source.GroupFilter, []string{source.GroupNameAttr, source.GroupMemberAttr})
+	groups, err := search(connection, source.GroupBaseDN, source.GroupFilter, []string{source.GroupNameAttr, source.GroupMemberAttr, "member", "uniqueMember", "memberUid"})
 	if err != nil { return domain.ExternalLDAPSnapshot{}, fmt.Errorf("group search failed: %w", err) }
 	result := domain.ExternalLDAPSnapshot{}
 	for _, entry := range users.Entries {
@@ -70,7 +70,7 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 	}
 	for _, entry := range groups.Entries {
 		name := strings.TrimSpace(entry.GetAttributeValue(source.GroupNameAttr)); if name == "" { continue }
-		result.Groups = append(result.Groups, domain.ExternalLDAPGroup{DN: entry.DN, Name: name, Members: entry.GetAttributeValues(source.GroupMemberAttr)})
+		result.Groups = append(result.Groups, domain.ExternalLDAPGroup{DN: entry.DN, Name: name, Members: groupMembers(entry, source.GroupMemberAttr)})
 	}
 	return result, nil
 }
@@ -186,4 +186,20 @@ func search(connection *ldap.Conn, baseDN, filter string, attributes []string) (
 	for _, attribute := range attributes { attribute = strings.TrimSpace(attribute); if attribute != "" && !seen[attribute] { seen[attribute] = true; clean = append(clean, attribute) } }
 	request := ldap.NewSearchRequest(baseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 20, false, filter, clean, nil)
 	return connection.SearchWithPaging(request, 500)
+}
+
+// groupMembers merges every membership attribute of a group entry: the
+// configured one plus member (groupOfNames), uniqueMember and memberUid
+// (posixGroup), so one source can mix group types. Values that match no user
+// or group are ignored when the directory is synchronized.
+func groupMembers(entry *ldap.Entry, configured string) []string {
+	var members []string
+	seen := map[string]bool{}
+	for _, attribute := range []string{configured, "member", "uniqueMember", "memberUid"} {
+		if strings.TrimSpace(attribute) == "" { continue }
+		for _, value := range attrValues(entry, attribute) {
+			if key := strings.ToLower(value); !seen[key] { seen[key] = true; members = append(members, value) }
+		}
+	}
+	return members
 }

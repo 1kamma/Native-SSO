@@ -249,7 +249,9 @@ func (h *handler) proxyAdminData(r *http.Request, session domain.Session) (page,
 	apps, err := h.backend.ListProxyApps(r.Context())
 	if err != nil { return page{}, err }
 	groups, err := h.backend.ListGroups(r.Context())
-	return page{Title: "Proxy applications", User: &session.User, CSRF: session.CSRFToken, ProxyApps: apps, Groups: groups}, err
+	if err != nil { return page{}, err }
+	data := page{Title: "Proxy applications", User: &session.User, CSRF: session.CSRFToken, ProxyApps: apps, Groups: groups}
+	return data, h.attachAccess(r, session, "/admin/proxy", &data)
 }
 
 func (h *handler) proxyAdmin(w http.ResponseWriter, r *http.Request) {

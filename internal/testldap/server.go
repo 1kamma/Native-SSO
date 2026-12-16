@@ -55,6 +55,13 @@ func (s *Server) Add(dn string, attributes map[string][]string, writer bool) {
 	if writer { s.writers[strings.ToLower(dn)] = true }
 }
 
+// Has reports whether an entry exists.
+func (s *Server) Has(dn string) bool {
+	s.mu.Lock(); defer s.mu.Unlock()
+	_, ok := s.entries[strings.ToLower(dn)]
+	return ok
+}
+
 // Get returns an attribute's current values.
 func (s *Server) Get(dn, attribute string) []string {
 	s.mu.Lock(); defer s.mu.Unlock()
@@ -84,6 +91,8 @@ func (s *Server) serve(connection net.Conn) {
 			s.search(connection, id, op)
 		case 6: // modify
 			write(connection, id, result(7, s.modify(bound, op)))
+		case 8: // add
+			write(connection, id, result(9, s.add(bound, op)))
 		case 23: // extended
 			write(connection, id, result(24, s.extended(bound, op)))
 		default:
@@ -94,11 +103,13 @@ func (s *Server) serve(connection net.Conn) {
 
 func (s *Server) search(connection net.Conn, id int64, op *ber.Packet) {
 	base := strings.ToLower(str(op.Children[0]))
+	scope, _ := op.Children[1].Value.(int64)
 	var conditions [][2]string
 	equalities(op.Children[6], &conditions)
 	s.mu.Lock()
 	var matches []*ber.Packet
 	for dn, entry := range s.entries {
+		if scope == 0 && dn != base { continue }
 		if dn != base && !strings.HasSuffix(dn, ","+base) { continue }
 		if !matchAll(entry, conditions) { continue }
 		response := ber.Encode(ber.ClassApplication, ber.TypeConstructed, 4, nil, "")
@@ -133,10 +144,33 @@ func (s *Server) modify(bound string, op *ber.Packet) int {
 		for _, value := range change.Children[1].Children[1].Children { values = append(values, str(value)) }
 		switch operation {
 		case 0: entry[name] = append(entry[name], values...)
-		case 1: delete(entry, name)
+		case 1:
+			if len(values) == 0 { delete(entry, name); break }
+			var kept []string
+			for _, have := range entry[name] {
+				drop := false
+				for _, value := range values { if strings.EqualFold(have, value) { drop = true } }
+				if !drop { kept = append(kept, have) }
+			}
+			if len(kept) == 0 { delete(entry, name) } else { entry[name] = kept }
 		case 2: if len(values) == 0 { delete(entry, name) } else { entry[name] = values }
 		}
 	}
+	return 0
+}
+
+// add creates an entry; the parent need not exist. Writers only.
+func (s *Server) add(bound string, op *ber.Packet) int {
+	s.mu.Lock(); defer s.mu.Unlock()
+	if !s.writers[bound] { return 50 }
+	dn := strings.ToLower(str(op.Children[0]))
+	if _, ok := s.entries[dn]; ok { return 68 }
+	entry := map[string][]string{}
+	for _, attribute := range op.Children[1].Children {
+		name := strings.ToLower(str(attribute.Children[0]))
+		for _, value := range attribute.Children[1].Children { entry[name] = append(entry[name], str(value)) }
+	}
+	s.entries[dn] = entry
 	return 0
 }
 
@@ -164,12 +198,15 @@ func equalities(filter *ber.Packet, out *[][2]string) {
 		for _, child := range filter.Children { equalities(child, out) }
 	case 3:
 		*out = append(*out, [2]string{strings.ToLower(str(filter.Children[0])), str(filter.Children[1])})
+	case 7: // presence
+		*out = append(*out, [2]string{strings.ToLower(filter.Data.String()), "*"})
 	}
 }
 
 func matchAll(entry map[string][]string, conditions [][2]string) bool {
 	for _, condition := range conditions {
 		found := false
+		if condition[1] == "*" { if len(entry[condition[0]]) == 0 { return false }; continue }
 		for _, value := range entry[condition[0]] { if strings.EqualFold(value, condition[1]) { found = true } }
 		if !found { return false }
 	}

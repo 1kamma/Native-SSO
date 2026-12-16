@@ -35,6 +35,24 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 
+  // ── Open what a #fragment points at ────────────────────────────────────────
+  // After changing an application's access the server returns to
+  // /admin/applications#oidc-<id>: open the collapsed row and the section.
+  (function () {
+    var id = decodeURIComponent((location.hash || '').slice(1));
+    var target = id && document.getElementById(id);
+    if (!target) { return; }
+    for (var el = target; el; el = el.parentElement) {
+      if (el.tagName === 'TR' && el.hasAttribute('data-expand-row')) {
+        el.hidden = false;
+        var main = el.previousElementSibling && el.previousElementSibling.querySelector('[data-row-toggle]');
+        if (main) { main.textContent = 'Close \u2191'; }
+      }
+      if (el.tagName === 'DETAILS') { el.open = true; }
+    }
+    target.scrollIntoView({ block: 'center' });
+  })();
+
   // ── Confirm before submit ──────────────────────────────────────────────────
   document.querySelectorAll('[data-confirm]').forEach(function (btn) {
     btn.addEventListener('click', function (e) {

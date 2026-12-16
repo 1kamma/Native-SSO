@@ -145,6 +145,54 @@ type LDAPSource struct {
 	// PasswordWrite selects how password resets are written to the directory:
 	// "" (disabled), LDAPPasswordModify or LDAPPasswordAD.
 	PasswordWrite string
+	// WriteGroups pushes group membership and nesting changes made in NativeSSO
+	// to the directory (member / uniqueMember for groupOfNames and
+	// groupOfUniqueNames, memberUid for posixGroup).
+	WriteGroups bool
+	// Provision says how users and groups are created in the directory.
+	Provision LDAPProvisioning
+}
+
+// LDAP group kinds NativeSSO can create and maintain in a directory.
+const (
+	LDAPGroupOfNames       = "groupOfNames"
+	LDAPGroupOfUniqueNames = "groupOfUniqueNames"
+	LDAPPosixGroup         = "posixGroup"
+	LDAPADGroup            = "group"
+)
+
+// LDAPProvisioning configures creating users and groups directly in an LDAP
+// directory. Lists are comma separated; ExtraAttrs hold one "attribute=value"
+// per line, where {username}, {displayname}, {email}, {uidnumber},
+// {gidnumber}, {home} and {name} are replaced.
+type LDAPProvisioning struct {
+	CreateUsers      bool
+	CreateGroups     bool
+	UserClasses      string // e.g. "inetOrgPerson" or "inetOrgPerson,posixAccount,shadowAccount"
+	UserRDNAttr      string // empty: the username attribute
+	UserExtraAttrs   string
+	GroupKind        string // one of the LDAPGroup* constants
+	GroupExtraClasses string
+	GroupExtraAttrs  string
+	HomeTemplate     string // posixAccount homeDirectory, default /home/{username}
+	LoginShell       string // posixAccount loginShell, default /bin/bash
+	DefaultGID       int    // posixAccount gidNumber; 0 uses the user's own uidNumber
+	FirstID          int    // lowest uidNumber/gidNumber handed out, default 10000
+}
+
+// LDAPNewUser is the input for creating a user in a directory.
+type LDAPNewUser struct {
+	Username, Email, DisplayName, GivenName, Surname, Password string
+	UIDNumber, GIDNumber int // 0: allocate
+	HomeDirectory, LoginShell string
+	ExtraAttrs string
+}
+
+// LDAPNewGroup is the input for creating a group in a directory.
+type LDAPNewGroup struct {
+	Name, Description, Kind string
+	GIDNumber int // 0: allocate (posixGroup)
+	ExtraAttrs string
 }
 
 const (

@@ -496,3 +496,12 @@ CREATE TABLE IF NOT EXISTS oidc_client_options (
     client_id TEXT PRIMARY KEY REFERENCES oidc_clients(id) ON DELETE CASCADE, pkce_optional BOOLEAN NOT NULL DEFAULT false
 );
 INSERT INTO nativesso_schema(version) VALUES (43) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_provisioning (
+    source_id TEXT PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    write_groups BOOLEAN NOT NULL DEFAULT false, create_users BOOLEAN NOT NULL DEFAULT false, create_groups BOOLEAN NOT NULL DEFAULT false,
+    user_classes TEXT NOT NULL DEFAULT '', user_rdn_attr TEXT NOT NULL DEFAULT '', user_extra_attrs TEXT NOT NULL DEFAULT '',
+    group_kind TEXT NOT NULL DEFAULT '', group_extra_classes TEXT NOT NULL DEFAULT '', group_extra_attrs TEXT NOT NULL DEFAULT '',
+    home_template TEXT NOT NULL DEFAULT '', login_shell TEXT NOT NULL DEFAULT '',
+    default_gid INTEGER NOT NULL DEFAULT 0, first_id INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO nativesso_schema(version) VALUES (44) ON CONFLICT (version) DO NOTHING;
