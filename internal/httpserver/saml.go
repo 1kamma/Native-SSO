@@ -54,7 +54,7 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) samlSecurity(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, func(s domain.Session) error {
+	h.samlAction(w, r, "Security settings saved", func(s domain.Session) error {
 		return h.backend.SetSAMLServiceProviderSecurity(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("slo_url"), r.FormValue("signing_cert"), r.RemoteAddr)
 	})
 }
@@ -175,11 +175,11 @@ func (h *handler) samlAdmin(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "saml.html", data)
 }
 
-func (h *handler) samlAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
-	h.samlActionTo(w, r, run, func() string { return "/admin/saml" })
+func (h *handler) samlAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error) {
+	h.samlActionTo(w, r, msg, run, func() string { return "/admin/saml" })
 }
 
-func (h *handler) samlActionTo(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error, next func() string) {
+func (h *handler) samlActionTo(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error, next func() string) {
 	session, allowed, err := h.permission(r, "applications.write")
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
@@ -190,12 +190,13 @@ func (h *handler) samlActionTo(w http.ResponseWriter, r *http.Request, run func(
 		h.render(w, "saml.html", data)
 		return
 	}
+	if msg != "" { h.flash(w, msg) }
 	http.Redirect(w, r, next(), http.StatusSeeOther)
 }
 
 func (h *handler) samlCreate(w http.ResponseWriter, r *http.Request) {
 	entityID := strings.TrimSpace(r.FormValue("entity_id"))
-	h.samlActionTo(w, r, func(s domain.Session) error {
+	h.samlActionTo(w, r, "SAML provider created", func(s domain.Session) error {
 		return h.backend.CreateSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("entity_id"), r.FormValue("name"), r.FormValue("acs_url"), r.FormValue("name_id_format"), r.RemoteAddr)
 	}, func() string {
 		// Show the new provider's connection details right after it is registered.
@@ -205,20 +206,19 @@ func (h *handler) samlCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) samlStatus(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, func(s domain.Session) error {
+	h.samlAction(w, r, "SAML provider updated", func(s domain.Session) error {
 		return h.backend.SetSAMLServiceProviderActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr)
 	})
 }
 
 func (h *handler) samlDelete(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, func(s domain.Session) error { return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.samlAction(w, r, "SAML provider deleted", func(s domain.Session) error { return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }
 
-
 func (h *handler) samlKeyStage(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, func(s domain.Session) error { return h.backend.StageSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
+	h.samlAction(w, r, "Signing key staged", func(s domain.Session) error { return h.backend.StageSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
 }
 
 func (h *handler) samlKeyActivate(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, func(s domain.Session) error { return h.backend.ActivateSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
+	h.samlAction(w, r, "Signing key activated", func(s domain.Session) error { return h.backend.ActivateSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
 }
