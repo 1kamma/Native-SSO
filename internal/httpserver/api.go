@@ -167,6 +167,9 @@ func (h *handler) registerAPI() {
 	for _, route := range apiRoutes {
 		h.mux.HandleFunc(route.Method+" /api/v1"+route.Path, h.apiHandler(route))
 	}
+	h.mux.HandleFunc("GET /api/v1/openapi.json", h.openAPIDocument)
+	h.mux.HandleFunc("GET /api/docs", h.swaggerUI)
+	h.mux.HandleFunc("GET /static/swagger/{file}", h.swaggerAsset)
 }
 
 // rawJSON embeds a stored JSON payload as-is, falling back to a string.

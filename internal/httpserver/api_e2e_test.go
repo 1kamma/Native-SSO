@@ -86,3 +86,32 @@ func TestRESTAPI(t *testing.T) {
 	for _, e := range events["items"].([]any) { if e.(map[string]any)["event"] == "user.created" { found = true } }
 	if !found { t.Error("user.created not in the audit log") }
 }
+
+func TestOpenAPIAndSwaggerUI(t *testing.T) {
+	f := newOIDCFixture(t)
+	resp, err := http.Get(f.issuer + "/api/v1/openapi.json")
+	if err != nil { t.Fatal(err) }
+	defer resp.Body.Close()
+	var spec struct {
+		OpenAPI string                                `json:"openapi"`
+		Paths   map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err = json.NewDecoder(resp.Body).Decode(&spec); err != nil || resp.StatusCode != http.StatusOK || spec.OpenAPI != "3.0.3" { t.Fatalf("spec: %d %v", resp.StatusCode, err) }
+	for _, route := range apiRoutes {
+		if _, ok := spec.Paths[route.Path][strings.ToLower(route.Method)]; !ok { t.Errorf("%s %s missing from the spec", route.Method, route.Path) }
+	}
+	if _, ok := spec.Paths["/whoami"]["get"]; !ok { t.Error("whoami missing") }
+	page, err := http.Get(f.issuer + "/api/docs")
+	if err != nil { t.Fatal(err) }
+	body, _ := io.ReadAll(page.Body)
+	page.Body.Close()
+	if page.StatusCode != http.StatusOK || !strings.Contains(string(body), "swagger-ui-bundle.js") || !strings.Contains(page.Header.Get("Content-Security-Policy"), "style-src 'self' 'unsafe-inline'") { t.Errorf("docs page: %d csp=%q", page.StatusCode, page.Header.Get("Content-Security-Policy")) }
+	for _, file := range []string{"swagger-ui-bundle.js", "swagger-ui.css", "init.js"} {
+		asset, err := http.Get(f.issuer + "/static/swagger/" + file)
+		if err != nil { t.Fatal(err) }
+		data, _ := io.ReadAll(asset.Body)
+		asset.Body.Close()
+		if asset.StatusCode != http.StatusOK || len(data) < 50 { t.Errorf("%s: %d (%d bytes)", file, asset.StatusCode, len(data)) }
+	}
+	if asset, _ := http.Get(f.issuer + "/static/swagger/LICENSE-swagger-ui.txt"); asset.StatusCode != http.StatusNotFound { t.Error("only known assets should be served") }
+}

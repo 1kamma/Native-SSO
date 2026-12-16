@@ -273,3 +273,30 @@ Four permissions separate duties: `pki.admin` (authorities, profiles, OIDs, reti
 6. **Revocation and trust** — `/pki/crl/<id>.crl`, `/pki/ocsp/<id>`, `/pki/ca/<id>.crt`,
    `/pki/chain/<id>.pem`, `/pki/bundle.pem`; all embedded in issued certificates.
 7. **Inspect** (`/admin/pki/inspect`) — paste a chain; see details and whether it chains to your bundle.
+
+## 9. REST API and Swagger (`/api/docs`)
+
+NativeSSO serves a JSON REST API under `/api/v1` and an interactive Swagger UI at `/api/docs`
+(the OpenAPI 3 document is at `/api/v1/openapi.json`). Both are served without a login; calls
+need a service-account token (`Authorization: Bearer …`) whose role grants the permission
+shown on each endpoint. Covered: users, groups (members and nesting), roles and assignments,
+service accounts, OIDC clients, SAML providers, proxy applications, audit events and scheduled
+tasks. Administrator users and administrator groups cannot be changed over the API, and
+`DELETE /users/{id}` deactivates. Changes are audited with the service account named in the
+event's `request` details.
+
+## 10. Custom certificates and keys
+
+On the SAML page, paste your own certificate and RSA private key (PKCS#1 or PKCS#8, 2048 bits or
+more, no passphrase) under *Custom signing certificate*. It is staged so service providers can
+import it from the metadata, then activated with *Activate the staged key*. *Custom OIDC token
+signing key* imports an RSA key as the ID-token signing key; the previous key stays in the JWKS
+for 24 hours. Per-provider SAML request-signing certificates are set on each SAML provider.
+
+## 11. Audit details from proxy headers
+
+When the TCP peer is in `NATIVESSO_TRUSTED_PROXIES` (default: loopback), the client address is
+read from `X-Forwarded-For`, `X-Real-IP` or `Forwarded` (the right-most address that is not itself
+a trusted proxy), and used for the audit log, login rate limits and sessions. The user agent,
+`X-Request-Id`, forwarded host/protocol and `X-SSL-Client-*` / `X-Forwarded-Client-Cert` headers are
+stored in the `request` field of every audit event. Headers from other peers are ignored.
