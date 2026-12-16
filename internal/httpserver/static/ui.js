@@ -1,5 +1,12 @@
+// Apply saved theme before first paint
+(function () {
+  var t = localStorage.getItem('theme');
+  if (t) { document.documentElement.setAttribute('data-theme', t); }
+}());
+
 document.addEventListener('DOMContentLoaded', function () {
-  // Mobile nav hamburger
+
+  // ── Mobile nav hamburger ────────────────────────────────────────────────────
   var navToggle = document.getElementById('nav-toggle');
   if (navToggle) {
     navToggle.addEventListener('click', function () {
@@ -7,19 +14,146 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
-  // Expand/collapse a sibling <tr hidden> when a [data-row-toggle] button is clicked
+  // ── Dark / light mode toggle ────────────────────────────────────────────────
+  var themeToggle = document.getElementById('theme-toggle');
+  if (themeToggle) {
+    themeToggle.addEventListener('click', function () {
+      var next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', next);
+      localStorage.setItem('theme', next);
+    });
+  }
+
+  // ── Expand/collapse a sibling <tr hidden> ──────────────────────────────────
   document.querySelectorAll('[data-row-toggle]').forEach(function (btn) {
     btn.addEventListener('click', function () {
-      var row = btn.closest('tr').nextElementSibling;
-      row.hidden = !row.hidden;
-      btn.textContent = row.hidden ? (btn.dataset.openLabel || 'Manage \u2193') : 'Close \u2191';
+      var expand = btn.closest('tr').nextElementSibling;
+      expand.hidden = !expand.hidden;
+      btn.textContent = expand.hidden
+        ? (btn.dataset.openLabel || 'Manage \u2193')
+        : 'Close \u2191';
     });
   });
 
-  // Confirm before form submit when button carries [data-confirm]
+  // ── Confirm before submit ──────────────────────────────────────────────────
   document.querySelectorAll('[data-confirm]').forEach(function (btn) {
     btn.addEventListener('click', function (e) {
       if (!window.confirm(btn.dataset.confirm)) { e.preventDefault(); }
     });
   });
+
+  // ── Pagination helpers ─────────────────────────────────────────────────────
+  // "Main rows" are either [data-main-row] elements or all non-expand <tr>s.
+  // Rows with data-search-match="0" are excluded from page slot counting.
+  function mainRows(tbody) {
+    var r = Array.from(tbody.querySelectorAll('[data-main-row]'));
+    return r.length ? r : Array.from(tbody.querySelectorAll('tr:not([data-expand-row])'));
+  }
+
+  function applyPagination(tbody, page) {
+    var pageSize = parseInt(tbody.dataset.pageSize, 10) || 25;
+    var all = mainRows(tbody);
+    var matching = all.filter(function (r) { return r.dataset.searchMatch !== '0'; });
+    var totalPages = Math.max(1, Math.ceil(matching.length / pageSize));
+    page = Math.max(1, Math.min(page, totalPages));
+    tbody.dataset.currentPage = String(page);
+
+    var start = (page - 1) * pageSize;
+    var end   = start + pageSize;
+
+    all.forEach(function (row) {
+      var idx = matching.indexOf(row);
+      var show = idx >= start && idx < end; // also false when idx === -1 (search-filtered)
+      row.hidden = !show;
+      // Keep the expand-row in sync: hide it when its parent is hidden
+      var sib = row.nextElementSibling;
+      if (sib && sib.hasAttribute('data-expand-row') && !show) {
+        sib.hidden = true;
+        var btn = row.querySelector('[data-row-toggle]');
+        if (btn) { btn.textContent = btn.dataset.openLabel || 'Manage \u2193'; }
+      }
+    });
+
+    // Build / update pagination controls
+    var table = tbody.closest('table');
+    var ctrl = table.nextElementSibling;
+    if (!ctrl || !ctrl.classList.contains('pagination')) {
+      ctrl = document.createElement('div');
+      ctrl.className = 'pagination';
+      table.insertAdjacentElement('afterend', ctrl);
+    }
+    ctrl.innerHTML = '';
+    if (totalPages <= 1) { return; }
+
+    var info = document.createElement('span');
+    info.className = 'page-info';
+    info.textContent = matching.length + ' rows \u00b7 page ' + page + ' / ' + totalPages;
+    ctrl.appendChild(info);
+
+    ['← Prev', 'Next →'].forEach(function (label, i) {
+      var btn = document.createElement('button');
+      btn.className = 'secondary';
+      btn.textContent = label;
+      btn.disabled = i === 0 ? page <= 1 : page >= totalPages;
+      btn.addEventListener('click', function () { applyPagination(tbody, page + (i === 0 ? -1 : 1)); });
+      ctrl.appendChild(btn);
+    });
+  }
+
+  document.querySelectorAll('tbody[data-paginate]').forEach(function (tbody) {
+    applyPagination(tbody, 1);
+  });
+
+  // ── Live search filter ─────────────────────────────────────────────────────
+  document.querySelectorAll('[data-search-table]').forEach(function (input) {
+    var table = document.getElementById(input.dataset.searchTable);
+    if (!table) { return; }
+    var tbody = table.querySelector('tbody');
+    input.addEventListener('input', function () {
+      var q = input.value.trim().toLowerCase();
+      mainRows(tbody).forEach(function (row) {
+        var match = !q || row.textContent.toLowerCase().includes(q);
+        row.dataset.searchMatch = match ? '1' : '0';
+      });
+      if (tbody.hasAttribute('data-paginate')) {
+        applyPagination(tbody, 1);
+      } else {
+        // No pagination: just show/hide directly
+        mainRows(tbody).forEach(function (row) {
+          var show = row.dataset.searchMatch !== '0';
+          row.hidden = !show;
+          var sib = row.nextElementSibling;
+          if (sib && sib.hasAttribute('data-expand-row') && !show) {
+            sib.hidden = true;
+            var btn = row.querySelector('[data-row-toggle]');
+            if (btn) { btn.textContent = btn.dataset.openLabel || 'Manage \u2193'; }
+          }
+        });
+      }
+    });
+  });
+
+  // ── Flash toast ────────────────────────────────────────────────────────────
+  // Go sets a short-lived non-HttpOnly cookie "flash=<urlencoded message>".
+  (function () {
+    var m = document.cookie.match(/(?:^|;\s*)flash=([^;]+)/);
+    if (!m) { return; }
+    document.cookie = 'flash=;Max-Age=0;Path=/;SameSite=Lax';
+    var msg = '';
+    try { msg = decodeURIComponent(m[1]); } catch (_) { msg = m[1]; }
+    var toast = document.createElement('div');
+    toast.className = 'toast';
+    var text = document.createElement('span');
+    text.textContent = msg;
+    var close = document.createElement('button');
+    close.className = 'toast-close';
+    close.textContent = '\u00d7';
+    close.addEventListener('click', function () { toast.remove(); });
+    toast.appendChild(text);
+    toast.appendChild(close);
+    document.body.appendChild(toast);
+    setTimeout(function () { toast.classList.add('toast-out'); }, 3800);
+    setTimeout(function () { if (toast.parentNode) { toast.remove(); } }, 4400);
+  }());
+
 });

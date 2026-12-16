@@ -18,6 +18,7 @@ func (h *handler) accountSecurity(w http.ResponseWriter, r *http.Request) {
 func (h *handler) updateOwnProfile(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r); if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if err := h.backend.UpdateOwnDisplayName(r.Context(), session.User.ID, r.FormValue("display_name"), r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	h.flash(w, "Profile updated")
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 
@@ -28,6 +29,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 	if r.FormValue("new_password") != r.FormValue("confirm_password") { h.renderAccountSecurityError(w, r, session, "The new password and its confirmation differ."); return }
 	if err := h.backend.ChangeOwnPassword(r.Context(), session.User.ID, r.FormValue("current_password"), r.FormValue("second_factor"), r.FormValue("new_password"), r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
 	h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+	h.flash(w, "Password changed. Please sign in again.")
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -38,6 +40,7 @@ func (h *handler) setMFAPreference(w http.ResponseWriter, r *http.Request) {
 	always := r.FormValue("mode") == "always"
 	if status, err := h.backend.MFAStatus(r.Context(), session.User.ID); err != nil { h.internalError(w, err); return } else if !always && status.Always { if err := h.verifyAccountSecurity(r, session, r.FormValue("verification")); err != nil { h.renderAccountSecurityError(w, r, session, "Your current password, authenticator code, or recovery code is required to relax sign-in requirements."); return } }
 	if err := h.backend.SetMFAAlways(r.Context(), session.User.ID, always, r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	h.flash(w, "Sign-in requirement updated")
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 
@@ -51,6 +54,7 @@ func (h *handler) revokeSession(w http.ResponseWriter, r *http.Request) {
 		err = h.backend.RevokeUserSession(r.Context(), session.User.ID, id, cookie.Value, r.RemoteAddr)
 	}
 	if err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	h.flash(w, "Session ended")
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 
@@ -81,6 +85,7 @@ func (h *handler) activateTOTP(w http.ResponseWriter, r *http.Request) {
 func (h *handler) disableMFA(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r); if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if err := h.backend.DisableMFA(r.Context(), session.User.ID, strings.TrimSpace(r.FormValue("code")), r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	h.flash(w, "Authenticator disabled")
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 

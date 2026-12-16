@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -676,10 +677,11 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error()})
 		return
 	}
+	h.flash(w, "User created")
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
-func (h *handler) userAction(w http.ResponseWriter, r *http.Request, run func(session domain.Session) error) {
+func (h *handler) userAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error) {
 	session, allowed, err := h.permission(r, "users.write")
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
@@ -690,6 +692,7 @@ func (h *handler) userAction(w http.ResponseWriter, r *http.Request, run func(se
 		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error(), CanGrantAdmin: canGrant})
 		return
 	}
+	h.flash(w, msg)
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
@@ -697,27 +700,27 @@ func (h *handler) userAction(w http.ResponseWriter, r *http.Request, run func(se
 // and the caller must themselves be an administrator: holding users.write alone
 // must never be a path to full control.
 func (h *handler) setUserAdmin(w http.ResponseWriter, r *http.Request) {
-	h.userAction(w, r, func(session domain.Session) error {
+	h.userAction(w, r, "Administrator role updated", func(session domain.Session) error {
 		if ok, err := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID); err != nil { return err } else if !ok { return fmt.Errorf("only administrators can grant or remove administrator rights") }
 		return h.backend.SetUserAdmin(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("admin") == "true", r.RemoteAddr)
 	})
 }
 
 func (h *handler) setUserStatus(w http.ResponseWriter, r *http.Request) {
-	h.userAction(w, r, func(session domain.Session) error {
+	h.userAction(w, r, "Account status updated", func(session domain.Session) error {
 		return h.backend.SetUserActive(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("active") == "true", r.RemoteAddr)
 	})
 }
 
 func (h *handler) resetUserPassword(w http.ResponseWriter, r *http.Request) {
-	h.userAction(w, r, func(session domain.Session) error {
+	h.userAction(w, r, "Password reset", func(session domain.Session) error {
 		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil { return err }
 		return h.backend.SetUserPassword(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("password"), r.RemoteAddr)
 	})
 }
 
 func (h *handler) updateUserProfile(w http.ResponseWriter, r *http.Request) {
-	h.userAction(w, r, func(session domain.Session) error {
+	h.userAction(w, r, "Profile saved", func(session domain.Session) error {
 		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil { return err }
 		return h.backend.UpdateUserProfile(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("email"), r.FormValue("display_name"), r.RemoteAddr)
 	})
@@ -754,6 +757,7 @@ func (h *handler) uiJS(w http.ResponseWriter, r *http.Request) { data, err := as
 func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Issuer = h.config.Issuer; data.Brand = brandOf(w); data.Recovery = h.emailEnabled(context.Background()); setFormActionCSP(w, h.formActionCSP(name, data)); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if w.Header().Get("Cache-Control") == "" { w.Header().Set("Cache-Control", "no-store") }; if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
 func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
 func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }
+func (h *handler) flash(w http.ResponseWriter, msg string) { http.SetCookie(w, &http.Cookie{Name: "flash", Value: url.QueryEscape(msg), Path: "/", MaxAge: 10, Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: false, SameSite: http.SameSiteLaxMode}) }
 func validDoubleSubmit(r *http.Request, name string) bool { if err := r.ParseForm(); err != nil { return false }; cookie, err := r.Cookie(name); if err != nil { return false }; a, b := []byte(cookie.Value), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
 func validSessionCSRF(r *http.Request, session domain.Session) bool { if err := r.ParseForm(); err != nil { return false }; a, b := []byte(session.CSRFToken), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
 // formCSRF returns the double-submit token for an anonymous form, reusing the
