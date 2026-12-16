@@ -31,6 +31,9 @@ func (fakeBackend) ListUsers(context.Context) ([]domain.User, error) { return ni
 func (fakeBackend) CreateUser(context.Context, string, string, string, string, string, string) error { return nil }
 func (fakeBackend) ListGroups(context.Context) ([]domain.Group, error) { return nil, nil }
 func (fakeBackend) CreateGroup(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) CreateLDAPUser(context.Context, string, string, domain.LDAPNewUser, string) error { return nil }
+func (fakeBackend) CreateLDAPGroup(context.Context, string, string, domain.LDAPNewGroup, string) error { return nil }
+func (fakeBackend) DetectLDAPSource(context.Context, string, string, string) ([]string, error) { return nil, nil }
 func (fakeBackend) AddGroupMember(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) AddGroupChild(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) ListRoles(context.Context) ([]domain.Role, error) { return nil, nil }

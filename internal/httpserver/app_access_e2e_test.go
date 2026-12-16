@@ -118,3 +118,44 @@ func TestSAMLApplicationAccess(t *testing.T) {
 	loc, _ := url.Parse(resp.Header.Get("Location"))
 	if resp.StatusCode != http.StatusSeeOther || loc.Path != "/step-up" || !strings.HasPrefix(loc.Query().Get("next"), "/saml/sso?") { t.Fatalf("mfa requirement: %d %s", resp.StatusCode, loc) }
 }
+
+// Access is managed on the application's own page, and a group that already
+// has access is no longer offered in that application's picker.
+func TestAccessSectionOnApplicationPage(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateGroup(ctx, admin.ID, "Staff", "", "")
+	f.db.CreateGroup(ctx, admin.ID, "Ops", "", "")
+	groups, _ := f.db.ListGroups(ctx)
+	var staff string
+	for _, g := range groups { if g.Name == "Staff" { staff = g.ID } }
+	f.login()
+
+	_, pg := f.page("/admin/applications")
+	if !strings.Contains(pg, `id="oidc-`+f.clientID+`"`) || !strings.Contains(pg, "Open to all users") || !strings.Contains(pg, `action="/admin/access/assign"`) { t.Fatal("the application page has no access section") }
+	if !strings.Contains(pg, `<option value="group:`+staff+`">Staff</option>`) { t.Fatal("Staff is not offered before it is assigned") }
+
+	resp, body := f.post("/admin/access/assign", url.Values{"app_kind": {"oidc"}, "app_id": {f.clientID}, "subject": {"group:" + staff}, "return": {"/admin/applications"}})
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/admin/applications#oidc-"+f.clientID { t.Fatalf("assign from the application page: %d %q %s", resp.StatusCode, resp.Header.Get("Location"), body) }
+	_, pg = f.page("/admin/applications")
+	if strings.Contains(pg, `<option value="group:`+staff+`">Staff</option>`) { t.Error("an assigned group is still offered in the picker") }
+	if !strings.Contains(pg, `<option value="group:`) { t.Error("the unassigned groups disappeared from the picker") }
+	if !strings.Contains(pg, `<form method="post" action="/admin/access/unassign">`) { t.Error("the assignment cannot be removed from the application page") }
+
+	// Removing it offers it again.
+	if resp, _ = f.post("/admin/access/unassign", url.Values{"app_kind": {"oidc"}, "app_id": {f.clientID}, "subject_kind": {"group"}, "subject_id": {staff}, "return": {"/admin/applications"}}); resp.StatusCode != http.StatusSeeOther { t.Fatalf("unassign: %d", resp.StatusCode) }
+	if _, pg = f.page("/admin/applications"); !strings.Contains(pg, `<option value="group:`+staff+`">Staff</option>`) { t.Error("a removed group is not offered again") }
+
+	// A return address outside the application pages is ignored; a failure comes back with a message.
+	if resp, _ = f.post("/admin/access/settings", url.Values{"app_kind": {"oidc"}, "app_id": {f.clientID}, "restricted": {"false"}, "return": {"https://evil.example/"}}); resp.Header.Get("Location") != "/admin/access#oidc-"+f.clientID { t.Errorf("open redirect: %q", resp.Header.Get("Location")) }
+	resp, _ = f.post("/admin/access/assign", url.Values{"app_kind": {"oidc"}, "app_id": {f.clientID}, "subject": {"group:"}, "return": {"/admin/applications"}})
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(strings.Join(resp.Header.Values("Set-Cookie"), ";"), "Access+not+changed") && !strings.Contains(strings.Join(resp.Header.Values("Set-Cookie"), ";"), "Access%20not%20changed") { t.Errorf("failed change from the application page: %d %v", resp.StatusCode, resp.Header.Values("Set-Cookie")) }
+
+	// Proxy applications carry the same section on their own page.
+	if err := f.db.CreateProxyApp(ctx, admin.ID, domain.ProxyApp{Name: "Wiki", ExternalURL: "https://wiki.example.com", Mode: "forward", SessionHours: 8}, "https://sso.example.com", ""); err != nil { t.Fatal(err) }
+	if _, pg = f.page("/admin/proxy"); !strings.Contains(pg, `id="proxy-`) || !strings.Contains(pg, `action="/admin/access/settings"`) { t.Error("the proxy application page has no access section") }
+
+	// The test-access page no longer repeats the per-application controls.
+	if _, pg = f.page("/admin/access"); strings.Contains(pg, `action="/admin/access/assign"`) { t.Error("the test page still carries per-application assignment forms") }
+}

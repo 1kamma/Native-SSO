@@ -250,7 +250,9 @@ func (h *handler) applications(w http.ResponseWriter, r *http.Request) {
 	if !scope.Any() { h.rejectAdmin(w, r, session); return }
 	clients, err := h.visibleClients(r, scope)
 	if err != nil { h.internalError(w, err); return }
-	h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken})
+	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
+	if err = h.attachAccess(r, session, "/admin/applications", &data); err != nil { h.internalError(w, err); return }
+	h.render(w, "applications.html", data)
 }
 
 func (h *handler) visibleClients(r *http.Request, scope domain.Scope) ([]domain.OIDCClient, error) {
@@ -271,6 +273,7 @@ func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
 	if listErr != nil { h.internalError(w, listErr); return }
 	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
 	if err != nil { data.Error = err.Error() } else { data.Client, data.ClientSecret = &client, secret }
+	_ = h.attachAccess(r, session, "/admin/applications", &data)
 	h.render(w, "applications.html", data)
 }
 
@@ -301,6 +304,7 @@ func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
 	} else {
 		for i := range clients { if clients[i].ID == id { data.Client, data.ClientSecret = &clients[i], newSecret } }
 	}
+	_ = h.attachAccess(r, session, "/admin/applications", &data)
 	h.render(w, "applications.html", data)
 }
 
@@ -320,7 +324,9 @@ func (h *handler) setClaimMapping(w http.ResponseWriter, r *http.Request) {
 		clients, listErr := h.visibleClients(r, readScope)
 		if listErr != nil { h.internalError(w, listErr); return }
 		w.WriteHeader(http.StatusBadRequest)
-		h.render(w, "applications.html", page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken, Error: err.Error()})
+		data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken, Error: err.Error()}
+		_ = h.attachAccess(r, session, "/admin/applications", &data)
+		h.render(w, "applications.html", data)
 		return
 	}
 	h.flash(w, "Claim mapping saved")

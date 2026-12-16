@@ -46,14 +46,20 @@ func (h *handler) groups(w http.ResponseWriter, r *http.Request) {
 	groups, users, err := h.visibleGroups(r, scope)
 	if err != nil { h.internalError(w, err); return }
 	canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
-	h.render(w, "groups.html", page{Title: "Groups", User: &session.User, Groups: groups, Users: users, CSRF: session.CSRFToken, CanGrantAdmin: canGrant})
+	h.render(w, "groups.html", page{Title: "Groups", User: &session.User, Groups: groups, Users: users, CSRF: session.CSRFToken, CanGrantAdmin: canGrant, CreateSources: h.creatableSources(r.Context(), false)})
 }
 
 func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "groups.write")
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	err = h.backend.CreateGroup(r.Context(), session.User.ID, r.FormValue("name"), r.FormValue("description"), r.RemoteAddr)
+	if sourceID := r.FormValue("directory"); sourceID != "" {
+		gid, gidErr := optionalInt(r.FormValue("gid_number"), "GID number")
+		err = gidErr
+		if err == nil { err = h.backend.CreateLDAPGroup(r.Context(), session.User.ID, sourceID, domain.LDAPNewGroup{Name: r.FormValue("name"), Description: r.FormValue("description"), Kind: r.FormValue("group_kind"), GIDNumber: gid, ExtraAttrs: r.FormValue("extra_attrs")}, r.RemoteAddr) }
+	} else {
+		err = h.backend.CreateGroup(r.Context(), session.User.ID, r.FormValue("name"), r.FormValue("description"), r.RemoteAddr)
+	}
 	if err != nil { h.renderGroupsError(w, r, session, err); return }
 	h.flash(w, "Group created")
 	http.Redirect(w, r, "/admin/groups", http.StatusSeeOther)
@@ -88,7 +94,7 @@ func (h *handler) renderGroupsError(w http.ResponseWriter, r *http.Request, sess
 	scope, _ := h.backend.ScopeFor(r.Context(), session.User.ID, "groups.read", "group")
 	groups, users, _ := h.visibleGroups(r, scope)
 	canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
-	h.render(w, "groups.html", page{Title: "Groups", User: &session.User, Groups: groups, Users: users, CSRF: session.CSRFToken, Error: problem.Error(), CanGrantAdmin: canGrant})
+	h.render(w, "groups.html", page{Title: "Groups", User: &session.User, Groups: groups, Users: users, CSRF: session.CSRFToken, Error: problem.Error(), CanGrantAdmin: canGrant, CreateSources: h.creatableSources(r.Context(), false)})
 }
 
 func (h *handler) roles(w http.ResponseWriter, r *http.Request) {

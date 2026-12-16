@@ -19,6 +19,7 @@ import (
 
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
+	"nativesso/internal/ldapsource"
 	"nativesso/internal/saml"
 	"nativesso/internal/store"
 	"nativesso/internal/socialoidc"
@@ -179,6 +180,9 @@ type Backend interface {
 	SMTPSettings(context.Context) (domain.SMTPSettings, error)
 	SaveSMTPSettings(context.Context, string, domain.SMTPSettings, string) error
 	CreateUser(context.Context, string, string, string, string, string, string) error
+	CreateLDAPUser(context.Context, string, string, domain.LDAPNewUser, string) error
+	CreateLDAPGroup(context.Context, string, string, domain.LDAPNewGroup, string) error
+	DetectLDAPSource(context.Context, string, string, string) ([]string, error)
 	ListGroups(context.Context) ([]domain.Group, error)
 	CreateGroup(context.Context, string, string, string, string) error
 	AddGroupMember(context.Context, string, string, string, string) error
@@ -301,6 +305,9 @@ type page struct {
 	LDAPSources []domain.LDAPSource
 	InspectedLDAPSource *domain.LDAPSource
 	EditLDAPSource *domain.LDAPSource
+	AccessPanels map[string]*accessPanel
+	NewLDAPSource *domain.LDAPSource
+	CreateSources []domain.LDAPSource
 	LDAPUserSamples []string
 	LDAPGroupSamples []string
 	RADIUSSources []domain.RADIUSSource
@@ -364,7 +371,7 @@ type sessionKey struct{}
 func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
-		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "requirementLabel": requirementLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }}).ParseFS(assets, "templates/*.html")),
+		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "requirementLabel": requirementLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
 		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{},
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
@@ -496,6 +503,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/sources/ldap/{id}", h.updateLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/ldap/inspect", h.inspectLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/ldap/sync", h.syncLDAPSource)
+	h.mux.HandleFunc("POST /admin/sources/ldap/detect", h.detectLDAPSource)
 	h.mux.HandleFunc("POST /admin/sources/radius", h.createRADIUSSource)
 	h.mux.HandleFunc("GET /admin/sources/radius/{id}", h.editRADIUSSource)
 	h.mux.HandleFunc("POST /admin/sources/radius/{id}", h.updateRADIUSSource)
@@ -664,17 +672,51 @@ func (h *handler) admin(w http.ResponseWriter, r *http.Request) {
 	users, err := h.backend.ListUsers(r.Context())
 	if err != nil { h.internalError(w, err); return }
 	canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
-	h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, CanGrantAdmin: canGrant})
+	h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, CanGrantAdmin: canGrant, CreateSources: h.creatableSources(r.Context(), true)})
+}
+
+func firstError(errs ...error) error { for _, err := range errs { if err != nil { return err } }; return nil }
+
+// optionalInt reads a non-negative whole number from a form; blank is 0.
+func optionalInt(value, label string) (int, error) {
+	value = strings.TrimSpace(value)
+	if value == "" { return 0, nil }
+	number, err := strconv.Atoi(value)
+	if err != nil || number < 0 { return 0, fmt.Errorf("%s must be a whole number", label) }
+	return number, nil
+}
+
+// creatableSources lists the enabled LDAP sources that allow creating users
+// (or groups) directly in the directory, for the create forms.
+func (h *handler) creatableSources(ctx context.Context, users bool) []domain.LDAPSource {
+	sources, err := h.backend.ListLDAPSources(ctx)
+	if err != nil { return nil }
+	var out []domain.LDAPSource
+	for _, source := range sources {
+		if source.Active && ((users && source.Provision.CreateUsers) || (!users && source.Provision.CreateGroups)) { out = append(out, source) }
+	}
+	return out
 }
 
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "users.write")
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	err = h.backend.CreateUser(r.Context(), session.User.ID, strings.TrimSpace(r.FormValue("username")), strings.TrimSpace(r.FormValue("email")), strings.TrimSpace(r.FormValue("display_name")), r.FormValue("password"), r.RemoteAddr)
+	username, email, display := strings.TrimSpace(r.FormValue("username")), strings.TrimSpace(r.FormValue("email")), strings.TrimSpace(r.FormValue("display_name"))
+	if sourceID := r.FormValue("directory"); sourceID != "" {
+		uid, uidErr := optionalInt(r.FormValue("uid_number"), "UID number")
+		gid, gidErr := optionalInt(r.FormValue("gid_number"), "GID number")
+		err = firstError(uidErr, gidErr)
+		if err == nil {
+			err = h.backend.CreateLDAPUser(r.Context(), session.User.ID, sourceID, domain.LDAPNewUser{Username: username, Email: email, DisplayName: display, GivenName: strings.TrimSpace(r.FormValue("given_name")), Surname: strings.TrimSpace(r.FormValue("surname")), Password: r.FormValue("password"), UIDNumber: uid, GIDNumber: gid, HomeDirectory: r.FormValue("home_directory"), LoginShell: r.FormValue("login_shell"), ExtraAttrs: r.FormValue("extra_attrs")}, r.RemoteAddr)
+		}
+	} else {
+		err = h.backend.CreateUser(r.Context(), session.User.ID, username, email, display, r.FormValue("password"), r.RemoteAddr)
+	}
 	if err != nil {
 		users, _ := h.backend.ListUsers(r.Context())
-		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error()})
+		w.WriteHeader(http.StatusBadRequest)
+		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error(), CreateSources: h.creatableSources(r.Context(), true)})
 		return
 	}
 	h.flash(w, "User created")
@@ -689,7 +731,7 @@ func (h *handler) userAction(w http.ResponseWriter, r *http.Request, msg string,
 		users, _ := h.backend.ListUsers(r.Context())
 		canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
 		w.WriteHeader(http.StatusBadRequest)
-		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error(), CanGrantAdmin: canGrant})
+		h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, Error: err.Error(), CanGrantAdmin: canGrant, CreateSources: h.creatableSources(r.Context(), true)})
 		return
 	}
 	h.flash(w, msg)

@@ -15,6 +15,8 @@ profile of another administrator: with `users.write` alone that would be a path 
 Users synchronized from an **LDAP source** sign in against the directory. Their password reset and profile
 edit are written to the directory when the source enables [write-back](#ldap-write-back), and refused
 otherwise, because a local change would be ignored at sign-in or undone by the next synchronization.
+The same holds for **group membership and nesting** of directory groups, and users and groups can be
+**created directly in the directory**: see [writing groups and creating entries](#writing-groups-and-creating-entries).
 Users provisioned by a SCIM source are edited at the source.
 
 **Administrators.** *Make administrator* / *Remove administrator* (on the users page, visible only to
@@ -137,8 +139,13 @@ Clients by CIDR with per-client secrets; PAP. Users with a second factor receive
 and vendor-specific) per client/group; accounting sessions are tracked and listed. CHAP, MS-CHAPv2
 and EAP are not supported. Run with `nativesso radius`.
 
-### Application access (`/admin/access`)
-One page for every OIDC application, SAML provider and proxy application:
+### Application access (on each application's page)
+Every OIDC application (`/admin/applications`, under *Manage*), SAML provider (`/admin/saml`) and proxy
+application (`/admin/proxy`) has an **Access** section on its own page:
+
+* A user or group that already has access is no longer offered in that application's *Assign* list; it
+  returns when you remove the assignment.
+* `/admin/access` (*Test access* in the menu) only explains why a given user can or cannot use an application.
 
 * **Who may use it.** *All users* (the default, and the behaviour before this page existed) or *Only
   assigned users and groups*. Assign users, or groups, which include the members of their nested groups.
@@ -181,9 +188,42 @@ Off by default, and set per LDAP source on its edit page:
   NativeSSO sessions and tokens end.
 
 Write-back uses the source's bind account, so that account needs write access. **Give it the narrowest rights
-the directory allows:** reset-password and the two profile attributes, on the users NativeSSO manages only,
-never on privileged accounts such as Domain Admins. Usernames, group memberships and new accounts are not written.
-Every change is audited with the source's ID.
+the directory allows:** reset-password, the two profile attributes, and (if you turn on the options below)
+group membership and entry creation, on the subtrees NativeSSO manages only, never on privileged accounts
+such as Domain Admins. Every change is audited with the source's ID.
+
+### Writing groups and creating entries
+Also off by default and set on the source's edit page, under *Write to the directory*:
+
+* **Group membership.** Adding a synchronized user to a directory group, removing them, or nesting groups
+  writes the change to the directory first (and only then saves it here). The attribute follows the group's
+  object classes: `member` for `groupOfNames` and Active Directory groups, `uniqueMember` for
+  `groupOfUniqueNames`, `memberUid` (the username) for `posixGroup`; a group with several of those classes is
+  updated in each. Because `groupOfNames` cannot be empty, removing the last member leaves the group's own DN as
+  a placeholder, as the synchronization already expects. Without this switch such changes are refused,
+  since the next synchronization would undo them. Only users of the same directory can join a directory
+  group, and a `posixGroup` cannot contain groups.
+* **Creating users and groups.** With *Allow creating users/groups* on, the *Create user* and *Create group*
+  forms offer *Create in: LDAP: <source>*. The entry is added to the directory and linked at once, so the user
+  can sign in without waiting for a synchronization; an optional password is set in the directory (Password
+  Modify, or `unicodePwd` for Active Directory) and nothing is kept here. If setting the password fails the new
+  entry is removed again.
+* **Object classes and attributes.** Per source: user object classes (for example
+  `inetOrgPerson,posixAccount,shadowAccount`), the attribute that names the entry (`uid`, or `cn` for Active
+  Directory), the default group type (`groupOfNames`, `groupOfUniqueNames`, `posixGroup` or Active Directory
+  `group`, changeable per group), extra group classes, and **extra attributes** (one `attribute=value` per line,
+  with `{username}`, `{displayname}`, `{email}`, `{uidnumber}`, `{gidnumber}`, `{home}`, `{name}`). With
+  `posixAccount`, `uidNumber`/`gidNumber` are allocated (one above the highest in use, starting at 10000 unless
+  set) and the home directory and shell come from the source's pattern; both can be overridden per user. Each
+  create form has the same fields for one-off values.
+* **Automatic configuration.** *Apply a preset* (OpenLDAP/389 DS, POSIX, Active Directory) sets filters,
+  attribute names and creation options together; *Detect from directory* reads an existing user and group and
+  saves their object classes, group type and POSIX defaults on the source. Review both on the edit page.
+
+Number allocation is not atomic: two simultaneous creations can pick the same number unless the directory
+enforces uniqueness (most do). Synchronization now also reads `member`, `uniqueMember` and `memberUid` from
+every group, so one source can mix group types (set the group filter to match them, for example
+`(|(objectClass=groupOfNames)(objectClass=posixGroup))`).
 
 **Linking rule (social and SAML):** an external identity is never attached to an existing local
 account by name or email. Users link explicitly from *Account security*; accounts created by a
@@ -191,7 +231,7 @@ provider have no password and cannot unlink their only provider.
 
 ## 5. Protecting applications without SSO — proxy outpost (`/admin/proxy`, `proxy.manage`)
 Register an application (external URL, mode, optional required group, session length). The required group
-becomes a group assignment; manage who may use it, and its sign-in requirement, on [Application access](#application-access-adminaccess).
+becomes a group assignment; manage who may use it, and its sign-in requirement, in the *Access* section on the application's own page ([Application access](#application-access-on-each-applications-page)).
 *Forward* mode: your reverse proxy calls `/outpost.nativesso/auth` (or `/auth/nginx`).
 *Proxy* mode: NativeSSO forwards to the upstream. Route `/outpost.nativesso/` on the application's
 host to NativeSSO. Group membership is re-checked on every request. Identity headers:

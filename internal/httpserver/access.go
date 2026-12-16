@@ -72,6 +72,56 @@ type accessRow struct {
 	CanChange bool
 }
 
+// accessPanel is one application's access section, shown on the page of the
+// application itself. FreeGroups and FreeUsers hold only those not assigned
+// yet, so a subject that already has access never appears in the picker.
+type accessPanel struct {
+	Row        accessRow
+	CSRF       string
+	Return     string
+	FreeGroups []domain.Group
+	FreeUsers  []domain.User
+}
+
+// accessReturns are the pages that embed access sections; a form may ask to be
+// sent back to one of them (and only these) after a change.
+var accessReturns = map[string]bool{"/admin/applications": true, "/admin/saml": true, "/admin/proxy": true, "/admin/access": true}
+
+func safeAccessReturn(value string) string {
+	if accessReturns[value] { return value }
+	return "/admin/access"
+}
+
+// attachAccess fills data.AccessPanels with an access section for each
+// application the caller can see, for the page at returnTo. It adds nothing
+// when the caller has no access to applications, so pages work as before.
+func (h *handler) attachAccess(r *http.Request, session domain.Session, returnTo string, data *page) error {
+	view, allowed, err := h.accessViewFor(r)
+	if err != nil || !allowed { return err }
+	all, err := h.backend.ListAppAccess(r.Context())
+	if err != nil { return err }
+	var users []domain.User
+	var groups []domain.Group
+	data.AccessPanels = map[string]*accessPanel{}
+	for _, access := range all {
+		if !view.canSee(access.Kind, access.ID) { continue }
+		row := accessRow{AppAccess: access, CanChange: view.canChange(access.Kind, access.ID)}
+		panel := &accessPanel{Row: row, CSRF: session.CSRFToken, Return: returnTo}
+		if row.CanChange {
+			if users == nil {
+				if users, err = h.backend.ListUsers(r.Context()); err != nil { return err }
+				if groups, err = h.backend.ListGroups(r.Context()); err != nil { return err }
+			}
+			assigned := map[string]bool{}
+			for _, a := range access.Assignments { assigned[a.SubjectKind+":"+a.SubjectID] = true }
+			for _, group := range groups { if !assigned["group:"+group.ID] { panel.FreeGroups = append(panel.FreeGroups, group) } }
+			for _, user := range users { if !assigned["user:"+user.ID] { panel.FreeUsers = append(panel.FreeUsers, user) } }
+		}
+		data.AccessPanels[access.Kind+":"+access.ID] = panel
+	}
+	return nil
+}
+
 func kindLabel(kind string) string {
 	return map[string]string{domain.AppOIDC: "OIDC", domain.AppSAML: "SAML", domain.AppProxy: "Proxy"}[kind]
 }
@@ -95,7 +145,7 @@ func (h *handler) accessPageData(r *http.Request, view accessView) (page, error)
 	if err != nil { return page{}, err }
 	groups, err := h.backend.ListGroups(r.Context())
 	if err != nil { return page{}, err }
-	return page{Title: "Application access", User: &view.session.User, CSRF: view.session.CSRFToken, AccessRows: rows, Users: users, Groups: groups}, nil
+	return page{Title: "Test access", User: &view.session.User, CSRF: view.session.CSRFToken, AccessRows: rows, Users: users, Groups: groups}, nil
 }
 
 func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +177,14 @@ func (h *handler) accessAction(w http.ResponseWriter, r *http.Request, msg strin
 	if err != nil { h.internalError(w, err); return }
 	kind, id := r.FormValue("app_kind"), r.FormValue("app_id")
 	if !allowed || !validSessionCSRF(r, view.session) || !view.canChange(kind, id) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	back := safeAccessReturn(r.FormValue("return"))
 	if err = run(view.session, kind, id); err != nil {
+		if back != "/admin/access" {
+			// The change was made from an application's own page: return there and say why it failed.
+			h.flash(w, "Access not changed: "+err.Error())
+			http.Redirect(w, r, back+"#"+kind+"-"+id, http.StatusSeeOther)
+			return
+		}
 		data, pageErr := h.accessPageData(r, view)
 		if pageErr != nil { h.internalError(w, pageErr); return }
 		data.Error = err.Error()
@@ -137,7 +194,7 @@ func (h *handler) accessAction(w http.ResponseWriter, r *http.Request, msg strin
 	}
 	if kind == domain.AppProxy { h.clearProxyCache() }
 	if msg != "" { h.flash(w, msg) }
-	http.Redirect(w, r, "/admin/access#"+kind+"-"+id, http.StatusSeeOther)
+	http.Redirect(w, r, back+"#"+kind+"-"+id, http.StatusSeeOther)
 }
 
 func (h *handler) accessSettings(w http.ResponseWriter, r *http.Request) {

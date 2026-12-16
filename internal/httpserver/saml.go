@@ -163,6 +163,7 @@ func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, 
 	if created := r.URL.Query().Get("created"); created != "" {
 		for i := range providers { if providers[i].ID == created { data.SAMLCreated = &providers[i] } }
 	}
+	if err = h.attachAccess(r, session, "/admin/saml", &data); err != nil { return page{}, err }
 	return data, nil
 }
 
