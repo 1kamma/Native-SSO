@@ -140,6 +140,8 @@ type Backend interface {
 	Audit(context.Context, string, string, string, map[string]any) error
 	SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error
 	StageSAMLKey(context.Context, string, string) error
+	StageSAMLCustomKey(context.Context, string, string, string, string) error
+	ImportSigningKey(context.Context, string, string, string) (string, error)
 	ActivateSAMLKey(context.Context, string, string) error
 	SAMLExtraCerts(context.Context) ([][]byte, error)
 	SAMLKeyStatus(context.Context) (bool, error)
@@ -386,6 +388,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
 	h.mux.HandleFunc("POST /admin/saml/key/stage", h.samlKeyStage)
 	h.mux.HandleFunc("POST /admin/saml/key/activate", h.samlKeyActivate)
+	h.mux.HandleFunc("POST /admin/saml/key/import", h.samlKeyImport)
+	h.mux.HandleFunc("POST /admin/oidc/key/import", h.oidcKeyImport)
 	h.registerSCIM()
 	h.mux.HandleFunc("GET /login/social/callback", h.socialCallback)
 	h.mux.HandleFunc("GET /login/saml/{id}", h.samlSourceStart)

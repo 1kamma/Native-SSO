@@ -162,6 +162,8 @@ func (fakeBackend) Audit(context.Context, string, string, string, map[string]any
 func (fakeBackend) SigningPublicKeys(context.Context) ([]store.PublicSigningKey, error) { return nil, context.Canceled }
 func (fakeBackend) SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error { return nil }
 func (fakeBackend) StageSAMLKey(context.Context, string, string) error { return nil }
+func (fakeBackend) StageSAMLCustomKey(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) ImportSigningKey(context.Context, string, string, string) (string, error) { return "", nil }
 func (fakeBackend) ActivateSAMLKey(context.Context, string, string) error { return nil }
 func (fakeBackend) SAMLExtraCerts(context.Context) ([][]byte, error) { return nil, nil }
 func (fakeBackend) SAMLKeyStatus(context.Context) (bool, error) { return false, nil }

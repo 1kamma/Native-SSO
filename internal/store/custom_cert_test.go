@@ -1,0 +1,61 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testPair(t *testing.T, notAfter time.Time) (certPEM, keyPEM string, key *rsa.PrivateKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil { t.Fatal(err) }
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "custom.example"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil { t.Fatal(err) }
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), key
+}
+
+func TestParseCustomKeyPair(t *testing.T) {
+	certPEM, keyPEM, key := testPair(t, time.Now().AddDate(1, 0, 0))
+	if _, err := ParseCustomKeyPair(certPEM, keyPEM); err != nil { t.Fatalf("valid pair rejected: %v", err) }
+	pkcs8, _ := x509.MarshalPKCS8PrivateKey(key)
+	if _, err := ParseCustomKeyPair(certPEM, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))); err != nil { t.Fatalf("PKCS#8 rejected: %v", err) }
+	_, otherKey, _ := testPair(t, time.Now().AddDate(1, 0, 0))
+	if _, err := ParseCustomKeyPair(certPEM, otherKey); err == nil || !strings.Contains(err.Error(), "does not match") { t.Fatalf("mismatched key accepted: %v", err) }
+	expired, expiredKey, _ := testPair(t, time.Now().Add(-time.Minute))
+	if _, err := ParseCustomKeyPair(expired, expiredKey); err == nil || !strings.Contains(err.Error(), "expired") { t.Fatalf("expired accepted: %v", err) }
+	if _, err := ParseCustomKeyPair("junk", keyPEM); err == nil { t.Fatal("junk certificate accepted") }
+	if _, err := ParseCustomPrivateKey("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----"); err == nil { t.Fatal("encrypted key accepted") }
+}
+
+func TestStageCustomKeyAndActivate(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "custom.db")
+	certPEM, keyPEM, _ := testPair(t, time.Now().AddDate(1, 0, 0))
+	if err := database.StageSAMLCustomKey(ctx, "", certPEM, keyPEM, "127.0.0.1:1"); err != nil { t.Fatal(err) }
+	if staged, _ := database.SAMLKeyStatus(ctx); !staged { t.Fatal("not staged") }
+	if err := database.ActivateSAMLKey(ctx, "", "127.0.0.1:1"); err != nil { t.Fatal(err) }
+	id, err := database.SAMLIdentity(ctx)
+	if err != nil { t.Fatal(err) }
+	if subjectOf(id.CertDER) != "CN=custom.example" { t.Fatalf("active certificate is %q", subjectOf(id.CertDER)) }
+	if err := database.StageSAMLCustomKey(ctx, "", certPEM, "bad", "127.0.0.1:1"); err == nil { t.Fatal("bad key staged") }
+}
+
+func TestImportSigningKeyBecomesNewest(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "oidckey.db")
+	_, keyPEM, key := testPair(t, time.Now().AddDate(1, 0, 0))
+	kid, err := database.ImportSigningKey(ctx, "", keyPEM, "127.0.0.1:1")
+	if err != nil { t.Fatal(err) }
+	got, gotKID, err := database.SigningKey(ctx)
+	if err != nil { t.Fatal(err) }
+	if gotKID != kid || got.N.Cmp(key.N) != 0 { t.Fatal("imported key is not the signing key") }
+}

@@ -223,3 +223,18 @@ func (h *handler) samlKeyStage(w http.ResponseWriter, r *http.Request) {
 func (h *handler) samlKeyActivate(w http.ResponseWriter, r *http.Request) {
 	h.samlAction(w, r, "Signing key activated", func(s domain.Session) error { return h.backend.ActivateSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
 }
+
+// samlKeyImport stages an uploaded certificate and private key as the next SAML signing identity.
+func (h *handler) samlKeyImport(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, "Custom signing key staged", func(s domain.Session) error {
+		return h.backend.StageSAMLCustomKey(r.Context(), s.User.ID, r.FormValue("certificate"), r.FormValue("private_key"), r.RemoteAddr)
+	})
+}
+
+// oidcKeyImport makes an uploaded RSA private key the OIDC token signing key.
+func (h *handler) oidcKeyImport(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, "OIDC signing key imported", func(s domain.Session) error {
+		_, err := h.backend.ImportSigningKey(r.Context(), s.User.ID, r.FormValue("private_key"), r.RemoteAddr)
+		return err
+	})
+}
