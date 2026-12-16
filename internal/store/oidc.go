@@ -2,15 +2,12 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
+	"crypto"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
@@ -18,6 +15,7 @@ import (
 	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/keys"
 )
 
 func (s *Store) CreateOIDCClient(ctx context.Context, actorID, name string, redirectURIs []string, confidential bool, remote string) (domain.OIDCClient, string, error) {
@@ -236,16 +234,17 @@ func (s *Store) UserByAccessToken(ctx context.Context, token string) (domain.Use
 	return user, scope, err
 }
 
-func (s *Store) SigningKey(ctx context.Context) (*rsa.PrivateKey, string, error) {
+func (s *Store) SigningKey(ctx context.Context) (crypto.Signer, string, error) {
 	key, kid, err := s.readSigningKey(ctx)
 	if err == nil { return key, kid, nil }
 	if !errors.Is(err, sql.ErrNoRows) { return nil, "", err }
-	key, err = rsa.GenerateKey(rand.Reader, 2048)
+	key, err = keys.Generate("rsa")
 	if err != nil { return nil, "", err }
 	kid, err = randomToken(12)
 	if err != nil { return nil, "", err }
-	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem) VALUES($1,$2)`), kid, string(encoded))
+	encoded, err := keys.MarshalPrivate(key)
+	if err != nil { return nil, "", err }
+	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem) VALUES($1,$2)`), kid, encoded)
 	if err != nil {
 		if existing, existingID, readErr := s.readSigningKey(ctx); readErr == nil { return existing, existingID, nil }
 		return nil, "", err
@@ -253,14 +252,13 @@ func (s *Store) SigningKey(ctx context.Context) (*rsa.PrivateKey, string, error)
 	return key, kid, nil
 }
 
-func (s *Store) readSigningKey(ctx context.Context) (*rsa.PrivateKey, string, error) {
+func (s *Store) readSigningKey(ctx context.Context) (crypto.Signer, string, error) {
 	var kid, encoded string
 	err := s.db.QueryRowContext(ctx, `SELECT kid,private_key_pem FROM oidc_signing_keys WHERE active=true ORDER BY created_at DESC LIMIT 1`).Scan(&kid, &encoded)
 	if err != nil { return nil, "", err }
-	block, _ := pem.Decode([]byte(encoded))
-	if block == nil { return nil, "", fmt.Errorf("invalid signing key") }
-	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	return key, kid, err
+	key, err := keys.ParsePrivate(encoded)
+	if err != nil { return nil, "", fmt.Errorf("stored signing key %s: %w", kid, err) }
+	return key, kid, nil
 }
 
 func cleanRedirectURIs(values []string) []string {

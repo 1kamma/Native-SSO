@@ -2,7 +2,8 @@ package oidc
 
 import (
 	"crypto"
-	"crypto/rand"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,12 +13,16 @@ import (
 	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/keys"
 )
 
 var rawURL = base64.RawURLEncoding
 
-func SignIDToken(key *rsa.PrivateKey, kid, issuer, audience, nonce string, user domain.User, now time.Time, extra map[string]any) (string, error) {
-	header, err := json.Marshal(map[string]any{"alg": "RS256", "kid": kid, "typ": "JWT"})
+// SignIDToken signs with the key's own algorithm: RS256, ES256/ES384/ES512 or EdDSA.
+func SignIDToken(key crypto.Signer, kid, issuer, audience, nonce string, user domain.User, now time.Time, extra map[string]any) (string, error) {
+	alg, err := keys.For(key.Public())
+	if err != nil { return "", err }
+	header, err := json.Marshal(map[string]any{"alg": alg.JWS, "kid": kid, "typ": "JWT"})
 	if err != nil { return "", err }
 	claims := map[string]any{
 		"iss": issuer, "sub": user.ID, "aud": audience,
@@ -36,25 +41,43 @@ func SignIDToken(key *rsa.PrivateKey, kid, issuer, audience, nonce string, user 
 	payload, err := json.Marshal(claims)
 	if err != nil { return "", err }
 	unsigned := rawURL.EncodeToString(header) + "." + rawURL.EncodeToString(payload)
-	digest := sha256.Sum256([]byte(unsigned))
-	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	signature, err := keys.Sign(key, alg, []byte(unsigned))
 	if err != nil { return "", err }
 	return unsigned + "." + rawURL.EncodeToString(signature), nil
 }
 
 // AccessTokenHash returns the at_hash claim: the base64url encoding of the left
-// half of the SHA-256 digest of the access token.
-func AccessTokenHash(accessToken string) string {
-	sum := sha256.Sum256([]byte(accessToken))
+// half of the digest of the access token, using the hash of the ID token's
+// signing algorithm (SHA-256 for RS256/ES256, SHA-384 for ES384, SHA-512 for
+// ES512 and EdDSA).
+func AccessTokenHash(accessToken string, alg keys.Algorithm) string {
+	h := alg.Hash
+	if h == 0 { h = crypto.SHA512 }
+	hash := h.New()
+	hash.Write([]byte(accessToken))
+	sum := hash.Sum(nil)
 	return rawURL.EncodeToString(sum[:len(sum)/2])
 }
 
-func PublicJWK(key *rsa.PublicKey, kid string) map[string]any {
-	return map[string]any{
-		"kty": "RSA", "use": "sig", "alg": "RS256", "kid": kid,
-		"n": rawURL.EncodeToString(key.N.Bytes()),
-		"e": rawURL.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+// PublicJWK describes a verification key as a JSON Web Key: RSA, EC (P-256,
+// P-384, P-521) or OKP (Ed25519).
+func PublicJWK(pub crypto.PublicKey, kid string) map[string]any {
+	alg, err := keys.For(pub)
+	if err != nil { return nil }
+	jwk := map[string]any{"use": "sig", "alg": alg.JWS, "kid": kid}
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		jwk["kty"], jwk["n"], jwk["e"] = "RSA", rawURL.EncodeToString(k.N.Bytes()), rawURL.EncodeToString(big.NewInt(int64(k.E)).Bytes())
+	case *ecdsa.PublicKey:
+		size := (k.Curve.Params().BitSize + 7) / 8
+		x, y := make([]byte, size), make([]byte, size)
+		k.X.FillBytes(x)
+		k.Y.FillBytes(y)
+		jwk["kty"], jwk["crv"], jwk["x"], jwk["y"] = "EC", k.Curve.Params().Name, rawURL.EncodeToString(x), rawURL.EncodeToString(y)
+	case ed25519.PublicKey:
+		jwk["kty"], jwk["crv"], jwk["x"] = "OKP", "Ed25519", rawURL.EncodeToString(k)
 	}
+	return jwk
 }
 
 func VerifyPKCE(verifier, challenge string) bool {

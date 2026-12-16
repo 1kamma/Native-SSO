@@ -3,7 +3,7 @@ package httpserver
 import (
 	"database/sql"
 	"context"
-	"crypto/rsa"
+	"crypto"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -206,7 +206,7 @@ func (fakeBackend) SaveSMTPSettings(context.Context, string, domain.SMTPSettings
 func (fakeBackend) RevokeOIDCToken(context.Context, string, string, string) error { return nil }
 func (fakeBackend) RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error) { return domain.RefreshGrant{}, "", "", context.Canceled }
 func (fakeBackend) UserByAccessToken(context.Context, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }
-func (fakeBackend) SigningKey(context.Context) (*rsa.PrivateKey, string, error) { return nil, "", context.Canceled }
+func (fakeBackend) SigningKey(context.Context) (crypto.Signer, string, error) { return nil, "", context.Canceled }
 func (fakeBackend) LDAPSettings(_ context.Context, defaults domain.LDAPSettings) (domain.LDAPSettings, error) { return defaults, nil }
 func (fakeBackend) UpdateLDAPSettings(context.Context, string, domain.LDAPSettings, string) error { return nil }
 func (fakeBackend) RADIUSSettings(_ context.Context, defaults domain.RADIUSSettings) (domain.RADIUSSettings, error) { return defaults, nil }

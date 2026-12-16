@@ -65,6 +65,7 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	spID := sps[0].ID
 	spKey, err := saml.NewIdentity()
 	if err != nil { t.Fatal(err) }
+	rsaKey := spKey.Key.(*rsa.PrivateKey)
 	if err = f.db.SetSAMLServiceProviderSecurity(ctx, admin.ID, spID, "http://not-https.example.com/slo", "", ""); err == nil { t.Fatal("accepted an insecure SLO URL") }
 	if err = f.db.SetSAMLServiceProviderSecurity(ctx, admin.ID, spID, spSLO, "not a certificate", ""); err == nil { t.Fatal("accepted garbage as a certificate") }
 	if err = f.db.SetSAMLServiceProviderSecurity(ctx, admin.ID, spID, spSLO, certPEM(spKey.CertDER), ""); err != nil { t.Fatal(err) }
@@ -75,13 +76,13 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	// unsigned request from a provider that registered a certificate: refused
 	if resp, _ := get("SAMLRequest=" + url.QueryEscape(deflateB64(authnXML("_a")))); resp.StatusCode != http.StatusBadRequest { t.Errorf("unsigned: %d", resp.StatusCode) }
 	// correctly signed: accepted
-	good := signedQuery("SAMLRequest", deflateB64(authnXML("_b")), "relay-1", spKey.Key)
+	good := signedQuery("SAMLRequest", deflateB64(authnXML("_b")), "relay-1", rsaKey)
 	if resp, body := get(good); resp.StatusCode != http.StatusOK || !strings.Contains(body, "SAMLResponse") { t.Fatalf("signed request: %d %s", resp.StatusCode, body) }
 	// tampered RelayState, wrong key
 	tampered := strings.Replace(good, "relay-1", "relay-2", 1)
 	if resp, _ := get(tampered); resp.StatusCode != http.StatusBadRequest { t.Errorf("tampered query: %d", resp.StatusCode) }
 	other, _ := saml.NewIdentity()
-	if resp, _ := get(signedQuery("SAMLRequest", deflateB64(authnXML("_c")), "", other.Key)); resp.StatusCode != http.StatusBadRequest { t.Errorf("wrong signing key: %d", resp.StatusCode) }
+	if resp, _ := get(signedQuery("SAMLRequest", deflateB64(authnXML("_c")), "", other.Key.(*rsa.PrivateKey))); resp.StatusCode != http.StatusBadRequest { t.Errorf("wrong signing key: %d", resp.StatusCode) }
 	// a signature over a different message cannot be replayed onto a new request
 	parts := strings.Split(good, "&")
 	forged := "SAMLRequest=" + url.QueryEscape(deflateB64(authnXML("_forged"))) + "&" + strings.Join(parts[1:], "&")
@@ -105,7 +106,7 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	_ = anon.db.CreateSAMLServiceProvider(ctx, aAdmin.ID, spEntity, "Example SP", spACS, "email", "")
 	aSPs, _ := anon.db.ListSAMLServiceProviders(ctx)
 	_ = anon.db.SetSAMLServiceProviderSecurity(ctx, aAdmin.ID, aSPs[0].ID, spSLO, certPEM(spKey.CertDER), "")
-	signedQ := signedQuery("SAMLRequest", deflateB64(authnXML("_d")), "r", spKey.Key)
+	signedQ := signedQuery("SAMLRequest", deflateB64(authnXML("_d")), "r", rsaKey)
 	resp, _ := anon.page("/saml/sso?" + signedQ)
 	loc, _ := url.Parse(resp.Header.Get("Location"))
 	if loc.Path != "/login" { t.Fatalf("anonymous: %v", loc) }
@@ -117,12 +118,12 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 		return f.page("/saml/slo?" + signedQuery("SAMLRequest", deflateB64(xml), relay, key))
 	}
 	if resp, _ := f.page("/saml/slo?SAMLRequest=" + url.QueryEscape(deflateB64(logoutRequestXML("_x", spEntity, "admin@example.com")))); resp.StatusCode != http.StatusBadRequest { t.Errorf("unsigned logout: %d", resp.StatusCode) }
-	resp, _ = logout(logoutRequestXML("_y", spEntity, "someone-else@example.com"), "", spKey.Key)
+	resp, _ = logout(logoutRequestXML("_y", spEntity, "someone-else@example.com"), "", rsaKey)
 	if resp.StatusCode != http.StatusSeeOther { t.Fatalf("mismatched logout: %d", resp.StatusCode) }
 	if r, _ := f.page("/account/security"); r.StatusCode != http.StatusOK { t.Fatal("a logout request for another user ended this session") }
 	if !strings.Contains(decodeLogoutStatus(t, resp.Header.Get("Location")), "Requester") { t.Error("mismatched logout must not report Success") }
 
-	resp, _ = logout(logoutRequestXML("_z", spEntity, "admin@example.com"), "bye", spKey.Key)
+	resp, _ = logout(logoutRequestXML("_z", spEntity, "admin@example.com"), "bye", rsaKey)
 	target := resp.Header.Get("Location")
 	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(target, spSLO+"?") { t.Fatalf("logout: %d %q", resp.StatusCode, target) }
 	if r, _ := f.page("/account/security"); r.StatusCode == http.StatusOK { t.Error("the session survived single logout") }

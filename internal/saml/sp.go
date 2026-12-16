@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/beevik/etree"
-	dsig "github.com/russellhaering/goxmldsig"
 )
 
 // BuildAuthnRequest creates an AuthnRequest and the query string that sends it
@@ -93,12 +92,11 @@ func ParseResponse(xmlData []byte, exp ResponseExpect) (Result, error) {
 	if err := doc.ReadFromBytes(xmlData); err != nil { return Result{}, fmt.Errorf("the response is not valid XML") }
 	root := doc.Root()
 	if root == nil || root.Tag != "Response" || root.NamespaceURI() != nsProtocol { return Result{}, fmt.Errorf("the message is not a SAML Response") }
-	validator := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{exp.Cert}})
 
 	var assertion *etree.Element
 	respSigned := root.FindElement("./Signature") != nil
 	if respSigned {
-		validated, err := validator.Validate(root)
+		validated, err := ValidateSigned(root, exp.Cert)
 		if err != nil { return Result{}, fmt.Errorf("the response signature is invalid: %w", err) }
 		root = validated
 		assertions := root.FindElements("./Assertion")
@@ -108,7 +106,7 @@ func ParseResponse(xmlData []byte, exp ResponseExpect) (Result, error) {
 		assertions := root.FindElements("./Assertion")
 		if len(assertions) != 1 { return Result{}, fmt.Errorf("exactly one assertion is required") }
 		if assertions[0].FindElement("./Signature") == nil { return Result{}, fmt.Errorf("the assertion is not signed") }
-		validated, err := validator.Validate(assertions[0])
+		validated, err := ValidateSigned(assertions[0], exp.Cert)
 		if err != nil { return Result{}, fmt.Errorf("the assertion signature is invalid: %w", err) }
 		assertion = validated
 	}

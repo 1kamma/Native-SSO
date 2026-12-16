@@ -1,6 +1,7 @@
 package store
 
 import (
+	signkeys "nativesso/internal/keys"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -61,7 +62,7 @@ func TestSigningKeyRotationKeepsOldKeysPublishedThenPrunes(t *testing.T) {
 	newKID, err := database.RotateSigningKey(ctx, "", "")
 	if err != nil || newKID == oldKID { t.Fatalf("rotate: %q %v", newKID, err) }
 	signing, kid, _ := database.SigningKey(ctx)
-	if kid != newKID || signing.N.Cmp(oldKey.N) == 0 { t.Fatal("signing did not move to the new key") }
+	if kid != newKID || signkeys.Matches(signing, oldKey.Public()) { t.Fatal("signing did not move to the new key") }
 	keys, _ = database.SigningPublicKeys(ctx)
 	if len(keys) != 2 || keys[0].KID != newKID || keys[1].KID != oldKID { t.Fatalf("both keys must be published, newest first: %v", keys) }
 

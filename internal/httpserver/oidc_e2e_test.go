@@ -19,6 +19,7 @@ import (
 
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
+	"nativesso/internal/keys"
 	protocol "nativesso/internal/oidc"
 	"nativesso/internal/store"
 	"nativesso/internal/testdb"
@@ -250,7 +251,7 @@ func TestOIDCRevocationEndpoint(t *testing.T) {
 	if resp, _ := f.postForm("/oauth2/revoke", url.Values{"token": {access}}, false); resp.StatusCode != http.StatusUnauthorized { t.Errorf("unauthenticated revoke: %d", resp.StatusCode) }
 }
 
-func protocolAtHash(token string) string { return protocol.AccessTokenHash(token) }
+func protocolAtHash(token string) string { return protocol.AccessTokenHash(token, keys.RS256) }
 
 // authorizeRedirect issues an authorization request and returns the redirect target.
 func (f *oidcFixture) authorizeRedirect(params url.Values) (*http.Response, *url.URL) {

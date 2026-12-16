@@ -3,10 +3,6 @@ package saml
 import (
 	"bytes"
 	"compress/flate"
-	"crypto"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -16,11 +12,11 @@ import (
 	"time"
 
 	"github.com/beevik/etree"
-	dsig "github.com/russellhaering/goxmldsig"
+
+	"nativesso/internal/keys"
 )
 
 const (
-	sigAlgRSASHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 	statusSuccess   = "urn:oasis:names:tc:SAML:2.0:status:Success"
 	statusRequester = "urn:oasis:names:tc:SAML:2.0:status:Requester"
 )
@@ -74,14 +70,15 @@ func ParseCertificate(certPEM string) (*x509.Certificate, error) {
 
 // VerifyRedirectSignature checks an HTTP-Redirect binding signature. The signed
 // string is rebuilt from the query exactly as received (not re-encoded), as the
-// specification requires. Only RSA-SHA256 is accepted.
+// specification requires. RSA-SHA256, ECDSA (SHA-256/384/512) and Ed25519 are accepted.
 func VerifyRedirectSignature(rawQuery string, cert *x509.Certificate) error {
 	values := map[string]string{}
 	for _, pair := range strings.Split(rawQuery, "&") {
 		if k, v, ok := strings.Cut(pair, "="); ok { values[k] = v }
 	}
 	sigAlg, _ := url.QueryUnescape(values["SigAlg"])
-	if sigAlg != sigAlgRSASHA256 { return fmt.Errorf("unsupported or missing SigAlg") }
+	alg, known := keys.ByXML(sigAlg)
+	if !known { return fmt.Errorf("unsupported or missing SigAlg") }
 	signature, err := url.QueryUnescape(values["Signature"])
 	if err != nil || signature == "" { return fmt.Errorf("the request is not signed") }
 	sig, err := base64.StdEncoding.DecodeString(signature)
@@ -92,10 +89,7 @@ func VerifyRedirectSignature(rawQuery string, cert *x509.Certificate) error {
 	for _, name := range []string{message, "RelayState", "SigAlg"} {
 		if v, ok := values[name]; ok { signed = append(signed, name+"="+v) }
 	}
-	pub, ok := cert.PublicKey.(*rsa.PublicKey)
-	if !ok { return fmt.Errorf("the registered certificate is not an RSA key") }
-	digest := sha256.Sum256([]byte(strings.Join(signed, "&")))
-	if err = rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil { return fmt.Errorf("signature does not verify") }
+	if err = keys.Verify(cert.PublicKey, alg, []byte(strings.Join(signed, "&")), sig); err != nil { return err }
 	return nil
 }
 
@@ -103,8 +97,7 @@ func VerifyRedirectSignature(rawQuery string, cert *x509.Certificate) error {
 func VerifyEnvelopedSignature(xmlData []byte, cert *x509.Certificate) error {
 	doc := etree.NewDocument()
 	if err := doc.ReadFromBytes(xmlData); err != nil { return err }
-	validator := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{cert}})
-	if _, err := validator.Validate(doc.Root()); err != nil { return fmt.Errorf("signature does not verify: %w", err) }
+	if _, err := ValidateSigned(doc.Root(), cert); err != nil { return fmt.Errorf("signature does not verify: %w", err) }
 	return nil
 }
 
@@ -135,9 +128,10 @@ func (id Identity) LogoutResponseURL(issuer, destination, inResponseTo, relaySta
 	_ = w.Close()
 	parts := []string{"SAMLResponse=" + url.QueryEscape(base64.StdEncoding.EncodeToString(buf.Bytes()))}
 	if relayState != "" { parts = append(parts, "RelayState="+url.QueryEscape(relayState)) }
-	parts = append(parts, "SigAlg="+url.QueryEscape(sigAlgRSASHA256))
-	digest := sha256.Sum256([]byte(strings.Join(parts, "&")))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, id.Key, crypto.SHA256, digest[:])
+	alg, err := keys.For(id.Key.Public())
+	if err != nil { return "", err }
+	parts = append(parts, "SigAlg="+url.QueryEscape(alg.XML))
+	sig, err := keys.Sign(id.Key, alg, []byte(strings.Join(parts, "&")))
 	if err != nil { return "", err }
 	parts = append(parts, "Signature="+url.QueryEscape(base64.StdEncoding.EncodeToString(sig)))
 	sep := "?"

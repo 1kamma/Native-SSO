@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -11,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"nativesso/internal/keys"
+	"nativesso/internal/saml"
 )
 
 func testPair(t *testing.T, notAfter time.Time) (certPEM, keyPEM string, key *rsa.PrivateKey) {
@@ -57,7 +63,7 @@ func TestImportSigningKeyBecomesNewest(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	got, gotKID, err := database.SigningKey(ctx)
 	if err != nil { t.Fatal(err) }
-	if gotKID != kid || got.N.Cmp(key.N) != 0 { t.Fatal("imported key is not the signing key") }
+	if gotKID != kid || !keys.Matches(got, key.Public()) { t.Fatal("imported key is not the signing key") }
 }
 
 func TestAuditStoresRequestHeaders(t *testing.T) {
@@ -69,4 +75,74 @@ func TestAuditStoresRequestHeaders(t *testing.T) {
 	for _, want := range []string{`"k":"v"`, `"user_agent":"UA/1"`, `"client_cert_fingerprint":"AB:CD"`} {
 		if !strings.Contains(payload, want) { t.Errorf("payload %s lacks %s", payload, want) }
 	}
+}
+
+func pairOf(t *testing.T, kind string) (certPEM, keyPEM string, key crypto.Signer) {
+	t.Helper()
+	key, err := keys.Generate(kind)
+	if err != nil { t.Fatal(err) }
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(11), Subject: pkix.Name{CommonName: "custom." + kind}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0)}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, key.Public(), key)
+	if err != nil { t.Fatal(err) }
+	keyPEM, err = keys.MarshalPrivate(key)
+	if err != nil { t.Fatal(err) }
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), keyPEM, key
+}
+
+func TestCustomKeysOfEveryTypeBecomeActive(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []string{"rsa", "p256", "p384", "p521", "ed25519"} {
+		t.Run(kind, func(t *testing.T) {
+			database := openTestStore(t, "kinds-"+kind+".db")
+			certPEM, keyPEM, key := pairOf(t, kind)
+
+			// SAML: stage, activate, read back the identity that signs
+			if err := database.StageSAMLCustomKey(ctx, "", certPEM, keyPEM, "127.0.0.1:1"); err != nil { t.Fatal(err) }
+			if err := database.ActivateSAMLKey(ctx, "", "127.0.0.1:1"); err != nil { t.Fatal(err) }
+			id, err := database.SAMLIdentity(ctx)
+			if err != nil || !keys.Matches(id.Key, key.Public()) { t.Fatalf("active SAML key is not the imported one: %v", err) }
+			if _, err = id.SignedResponse(saml.Assertion{Issuer: "i", Audience: "a", Recipient: "https://sp/acs", NameID: "n", NameIDFormat: saml.NameIDEmail, AuthnInstant: time.Now()}, time.Now()); err != nil { t.Fatalf("cannot sign with the imported key: %v", err) }
+
+			// OIDC: import becomes the signing key and is published
+			kid, err := database.ImportSigningKey(ctx, "", keyPEM, "127.0.0.1:1")
+			if err != nil { t.Fatal(err) }
+			got, gotKID, err := database.SigningKey(ctx)
+			if err != nil || gotKID != kid || !keys.Matches(got, key.Public()) { t.Fatalf("OIDC signing key: %v", err) }
+			published, err := database.SigningPublicKeys(ctx)
+			if err != nil || published[0].KID != kid { t.Fatalf("published keys: %v", err) }
+			// rotation keeps the type the operator chose
+			newKID, err := database.RotateSigningKey(ctx, "", "task")
+			if err != nil { t.Fatal(err) }
+			rotated, rotatedKID, _ := database.SigningKey(ctx)
+			if rotatedKID != newKID || keys.Describe(rotated.Public()) != keys.Describe(key.Public()) { t.Errorf("rotation changed the key type from %s to %s", keys.Describe(key.Public()), keys.Describe(rotated.Public())) }
+			if keys.Matches(rotated, key.Public()) { t.Error("rotation reused the old key") }
+		})
+	}
+}
+
+func TestSAMLProviderCertificateTypes(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "spcerts.db")
+	if err := database.CreateSAMLServiceProvider(ctx, "", "https://sp.example", "SP", "https://sp.example/acs", "email", ""); err != nil { t.Fatal(err) }
+	sps, _ := database.ListSAMLServiceProviders(ctx)
+	for _, kind := range []string{"rsa", "p256", "p384", "p521", "ed25519"} {
+		certPEM, _, _ := pairOf(t, kind)
+		if err := database.SetSAMLServiceProviderSecurity(ctx, "", sps[0].ID, "", certPEM, ""); err != nil { t.Errorf("%s certificate refused: %v", kind, err) }
+	}
+	// a P-224 certificate is not supported
+	p224, _ := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "p224"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0)}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &p224.PublicKey, p224)
+	if err != nil { t.Skipf("cannot build a P-224 certificate here: %v", err) }
+	if err = database.SetSAMLServiceProviderSecurity(ctx, "", sps[0].ID, "", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), ""); err == nil { t.Error("P-224 certificate accepted") }
+}
+
+func TestCustomKeyPairValidationAcrossTypes(t *testing.T) {
+	certPEM, _, _ := pairOf(t, "p384")
+	_, otherKey, _ := pairOf(t, "p384")
+	if _, err := ParseCustomKeyPair(certPEM, otherKey); err == nil || !strings.Contains(err.Error(), "does not match") { t.Errorf("mismatched EC key: %v", err) }
+	_, edKey, _ := pairOf(t, "ed25519")
+	if _, err := ParseCustomKeyPair(certPEM, edKey); err == nil { t.Error("Ed25519 key accepted for a P-384 certificate") }
+	edCert, edKey2, _ := pairOf(t, "ed25519")
+	if _, err := ParseCustomKeyPair(edCert, edKey2); err != nil { t.Errorf("valid Ed25519 pair: %v", err) }
 }

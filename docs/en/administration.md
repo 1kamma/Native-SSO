@@ -287,11 +287,28 @@ event's `request` details.
 
 ## 10. Custom certificates and keys
 
-On the SAML page, paste your own certificate and RSA private key (PKCS#1 or PKCS#8, 2048 bits or
-more, no passphrase) under *Custom signing certificate*. It is staged so service providers can
-import it from the metadata, then activated with *Activate the staged key*. *Custom OIDC token
-signing key* imports an RSA key as the ID-token signing key; the previous key stays in the JWKS
-for 24 hours. Per-provider SAML request-signing certificates are set on each SAML provider.
+Supported key types, everywhere a key or certificate is configured (SAML signing, OIDC signing and
+per-provider request-signing certificates): **RSA** (2048 bits or more), **ECDSA** on **P-256, P-384 and
+P-521**, and **Ed25519**. Private keys may be PKCS#1, SEC 1 or PKCS#8 PEM, without a passphrase.
+
+| Key | SAML signature (`SigAlg`) | OIDC `alg` | JWK |
+|---|---|---|---|
+| RSA | RSA-SHA256 | RS256 | `RSA` |
+| ECDSA P-256 | ECDSA-SHA256 | ES256 | `EC` / `P-256` |
+| ECDSA P-384 | ECDSA-SHA384 | ES384 | `EC` / `P-384` |
+| ECDSA P-521 | ECDSA-SHA512 | ES512 | `EC` / `P-521` |
+| Ed25519 | `eddsa-ed25519` (RFC 9231) | EdDSA | `OKP` / `Ed25519` |
+
+On the SAML page, paste your own certificate and private key under *Custom signing certificate*. It is
+staged so service providers can import it from the metadata, then activated with *Activate the staged
+key*. *Custom OIDC token signing key* imports a key as the ID-token signing key; the discovery document
+(`id_token_signing_alg_values_supported`) and JWKS follow it, and the previous key stays in the JWKS for
+24 hours. The scheduled key-rotation task replaces the OIDC key with a generated one **of the same type**;
+disable the task to keep an imported key. A provider's request-signing certificate, set on each SAML
+provider, may be any supported type; its requests are verified with the matching algorithm.
+
+Some service providers cannot verify ECDSA or Ed25519 SAML signatures (Ed25519 in particular is rarely
+supported): check the provider before activating such a key. The default generated identity stays RSA 2048.
 
 ## 11. Audit details from proxy headers
 

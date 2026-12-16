@@ -2,21 +2,23 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"database/sql"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"nativesso/internal/keys"
 )
 
 // PublicSigningKey is a published OIDC verification key.
 type PublicSigningKey struct {
 	KID string
-	Key *rsa.PublicKey
+	Key crypto.PublicKey
 }
 
 // keyRetirementGrace is how long a replaced signing key stays published, so
@@ -33,25 +35,42 @@ func (s *Store) SigningPublicKeys(ctx context.Context) ([]PublicSigningKey, erro
 	for rows.Next() {
 		var kid, encoded string
 		if err = rows.Scan(&kid, &encoded); err != nil { return nil, err }
-		block, _ := pem.Decode([]byte(encoded))
-		if block == nil { continue }
-		key, perr := x509.ParsePKCS1PrivateKey(block.Bytes)
+		key, perr := keys.ParsePrivate(encoded)
 		if perr != nil { continue }
-		out = append(out, PublicSigningKey{KID: kid, Key: &key.PublicKey})
+		out = append(out, PublicSigningKey{KID: kid, Key: key.Public()})
 	}
 	return out, rows.Err()
 }
 
-// RotateSigningKey makes a fresh key the signing key. The previous one stays
+// kindOf names the generator for a key of the same type as pub, so rotation keeps an operator's chosen algorithm.
+func kindOf(pub crypto.PublicKey) string {
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		switch k.Curve {
+		case elliptic.P384(): return "p384"
+		case elliptic.P521(): return "p521"
+		}
+		return "p256"
+	case ed25519.PublicKey:
+		return "ed25519"
+	}
+	return "rsa"
+}
+
+// RotateSigningKey makes a fresh key the signing key, of the same type as the
+// current one (RSA, ECDSA curve or Ed25519). The previous one stays
 // published until PruneRetiredSigningKeys removes it after the grace period.
 func (s *Store) RotateSigningKey(ctx context.Context, actorID, remote string) (string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	kind := "rsa"
+	if current, _, err := s.readSigningKey(ctx); err == nil { kind = kindOf(current.Public()) }
+	key, err := keys.Generate(kind)
 	if err != nil { return "", err }
 	kid, err := randomToken(12)
 	if err != nil { return "", err }
-	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	encoded, err := keys.MarshalPrivate(key)
+	if err != nil { return "", err }
 	// created_at is set explicitly so the new key is strictly newer than the old one even within one second
-	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem,created_at) VALUES($1,$2,$3)`), kid, string(encoded), time.Now().UTC().Add(time.Millisecond)); err != nil { return "", err }
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem,created_at) VALUES($1,$2,$3)`), kid, encoded, time.Now().UTC().Add(time.Millisecond)); err != nil { return "", err }
 	_ = s.Audit(ctx, actorID, "oidc.signing_key_rotated", remote, map[string]any{"kid": kid})
 	return kid, nil
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"nativesso/internal/keys"
 	"nativesso/internal/saml"
 )
 
@@ -21,16 +22,17 @@ func (s *Store) SAMLIdentity(ctx context.Context) (saml.Identity, error) {
 	read := func() (saml.Identity, error) {
 		var keyPEM, certPEM string
 		if err := s.db.QueryRowContext(ctx, `SELECT private_key_pem,certificate_pem FROM saml_idp_keys WHERE id=1`).Scan(&keyPEM, &certPEM); err != nil { return saml.Identity{}, err }
-		kb, _ := pem.Decode([]byte(keyPEM))
 		cb, _ := pem.Decode([]byte(certPEM))
-		if kb == nil || cb == nil { return saml.Identity{}, fmt.Errorf("stored SAML identity is corrupt") }
-		key, err := x509.ParsePKCS1PrivateKey(kb.Bytes)
-		return saml.Identity{Key: key, CertDER: cb.Bytes}, err
+		if cb == nil { return saml.Identity{}, fmt.Errorf("stored SAML identity is corrupt") }
+		key, err := keys.ParsePrivate(keyPEM)
+		if err != nil { return saml.Identity{}, fmt.Errorf("stored SAML identity is corrupt: %w", err) }
+		return saml.Identity{Key: key, CertDER: cb.Bytes}, nil
 	}
 	if id, err := read(); err == nil { return id, nil } else if err != sql.ErrNoRows { return saml.Identity{}, err }
 	id, err := saml.NewIdentity()
 	if err != nil { return saml.Identity{}, err }
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(id.Key)})
+	keyPEM, err := keys.MarshalPrivate(id.Key)
+	if err != nil { return saml.Identity{}, err }
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.CertDER})
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_idp_keys(id,private_key_pem,certificate_pem) VALUES(1,$1,$2) ON CONFLICT (id) DO NOTHING`), string(keyPEM), string(certPEM)); err != nil { return saml.Identity{}, err }
 	return read() // another process may have won the race; use whatever is stored
@@ -87,6 +89,7 @@ func (s *Store) SetSAMLServiceProviderSecurity(ctx context.Context, actorID, id,
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil { return fmt.Errorf("invalid certificate: %w", err) }
 		if time.Now().After(cert.NotAfter) { return fmt.Errorf("the certificate has expired") }
+		if err = keys.CheckPublic(cert.PublicKey); err != nil { return fmt.Errorf("the signing certificate: %w", err) }
 	}
 	var n int
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM saml_service_providers WHERE id=$1`), id).Scan(&n); err != nil || n == 0 { return fmt.Errorf("service provider not found") }
@@ -113,7 +116,8 @@ func (s *Store) DeleteSAMLServiceProvider(ctx context.Context, actorID, id, remo
 func (s *Store) UserGroupNames(ctx context.Context, userID string) ([]string, error) { return s.userGroupNames(ctx, userID) }
 
 func pemKeyCert(id saml.Identity) (string, string) {
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(id.Key)})), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.CertDER}))
+	keyPEM, _ := keys.MarshalPrivate(id.Key)
+	return keyPEM, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.CertDER}))
 }
 
 // StageSAMLKey generates the next signing identity and publishes its certificate

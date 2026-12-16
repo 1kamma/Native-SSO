@@ -5,9 +5,9 @@ package saml
 import (
 	"bytes"
 	"compress/flate"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/beevik/etree"
-	dsig "github.com/russellhaering/goxmldsig"
 )
 
 const (
@@ -60,7 +59,7 @@ func DecodeRequest(encoded string) (AuthnRequest, error) {
 
 // Identity is the IdP signing key and certificate.
 type Identity struct {
-	Key     *rsa.PrivateKey
+	Key     crypto.Signer
 	CertDER []byte
 }
 
@@ -127,7 +126,7 @@ func newID() (string, error) {
 func ts(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
 
 // SignedResponse builds a SAML Response whose Assertion carries an enveloped
-// RSA-SHA256 signature using exclusive canonicalization.
+// signature (RSA-SHA256, ECDSA or Ed25519 by key type) using exclusive canonicalization.
 func (id Identity) SignedResponse(a Assertion, now time.Time) ([]byte, error) {
 	if a.Lifetime == 0 { a.Lifetime = 5 * time.Minute }
 	respID, err := newID()
@@ -187,9 +186,7 @@ func (id Identity) SignedResponse(a Assertion, now time.Time) ([]byte, error) {
 		}
 	}
 
-	ctx := dsig.NewDefaultSigningContext(dsig.TLSCertKeyStore(tls.Certificate{Certificate: [][]byte{id.CertDER}, PrivateKey: id.Key}))
-	ctx.Canonicalizer = dsig.MakeC14N10ExclusiveCanonicalizerWithPrefixList("")
-	sig, err := ctx.ConstructSignature(as, true)
+	sig, err := id.signEnveloped(as)
 	if err != nil { return nil, err }
 	// The schema wants the signature directly after the assertion's Issuer.
 	as.InsertChildAt(1, sig)

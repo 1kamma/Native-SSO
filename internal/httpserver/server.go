@@ -2,8 +2,8 @@ package httpserver
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -216,7 +216,7 @@ type Backend interface {
 	DeleteClaimMapping(context.Context, string, string, string, string) error
 	RevokeOIDCToken(context.Context, string, string, string) error
 	UserByAccessToken(context.Context, string) (domain.User, string, error)
-	SigningKey(context.Context) (*rsa.PrivateKey, string, error)
+	SigningKey(context.Context) (crypto.Signer, string, error)
 	SigningPublicKeys(context.Context) ([]store.PublicSigningKey, error)
 	LDAPSettings(context.Context, domain.LDAPSettings) (domain.LDAPSettings, error)
 	UpdateLDAPSettings(context.Context, string, domain.LDAPSettings, string) error

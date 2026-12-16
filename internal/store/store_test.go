@@ -1,6 +1,7 @@
 package store
 
 import (
+	"nativesso/internal/keys"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -281,7 +282,7 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	key, kid, err := database.SigningKey(ctx)
 	if err != nil || key == nil || kid == "" { t.Fatalf("signing key: %q %v", kid, err) }
 	key2, kid2, err := database.SigningKey(ctx)
-	if err != nil || kid2 != kid || key2.N.Cmp(key.N) != 0 { t.Fatal("signing key was not stable") }
+	if err != nil || kid2 != kid || !keys.Matches(key2, key.Public()) { t.Fatal("signing key was not stable") }
 }
 
 func TestSQLiteNestedGroupsRBACAndServiceAccounts(t *testing.T) {

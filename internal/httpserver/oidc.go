@@ -10,12 +10,20 @@ import (
 	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/keys"
 	protocol "nativesso/internal/oidc"
 )
 
 func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 	if !h.config.OIDCEnabled { http.NotFound(w, r); return }
 	issuer := h.config.Issuer
+	// Advertise the algorithms of the keys actually published (RS256 unless the operator chose another key type).
+	algs := []string{}
+	seen := map[string]bool{}
+	if published, err := h.backend.SigningPublicKeys(r.Context()); err == nil {
+		for _, k := range published { if a, aerr := keys.For(k.Key); aerr == nil && !seen[a.JWS] { seen[a.JWS] = true; algs = append(algs, a.JWS) } }
+	}
+	if len(algs) == 0 { algs = []string{"RS256"} }
 	writeObject(w, http.StatusOK, map[string]any{
 		"issuer": issuer,
 		"authorization_endpoint": issuer + "/oauth2/authorize",
@@ -32,7 +40,7 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 		"response_types_supported": []string{"code"},
 		"grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"subject_types_supported": []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"RS256"},
+		"id_token_signing_alg_values_supported": algs,
 		"scopes_supported": []string{"openid", "profile", "email", "groups", "offline_access"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
 		"code_challenge_methods_supported": []string{"S256"},
@@ -42,10 +50,10 @@ func (h *handler) discovery(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) jwks(w http.ResponseWriter, r *http.Request) {
 	if !h.oidcEnabled(w) { return }
-	keys, err := h.backend.SigningPublicKeys(r.Context())
+	signing, err := h.backend.SigningPublicKeys(r.Context())
 	if err != nil { h.internalError(w, err); return }
 	published := []any{}
-	for _, k := range keys { published = append(published, protocol.PublicJWK(k.Key, k.KID)) }
+	for _, k := range signing { if jwk := protocol.PublicJWK(k.Key, k.KID); jwk != nil { published = append(published, jwk) } }
 	writeObject(w, http.StatusOK, map[string]any{"keys": published})
 }
 
@@ -219,7 +227,9 @@ func (h *handler) writeTokenSet(w http.ResponseWriter, r *http.Request, clientID
 	extra, err := h.backend.ResolveClaims(r.Context(), user, clientID, scope)
 	if err != nil { h.internalError(w, err); return }
 	if extra == nil { extra = map[string]any{} }
-	extra["at_hash"] = protocol.AccessTokenHash(access)
+	alg, err := keys.For(key.Public())
+	if err != nil { h.internalError(w, err); return }
+	extra["at_hash"] = protocol.AccessTokenHash(access, alg)
 	if !authTime.IsZero() { extra["auth_time"] = authTime.Unix() }
 	idToken, err := protocol.SignIDToken(key, kid, h.config.Issuer, clientID, nonce, user, time.Now().UTC(), extra)
 	if err != nil { h.internalError(w, err); return }
