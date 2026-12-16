@@ -310,6 +310,8 @@ provider, may be any supported type; its requests are verified with the matching
 Some service providers cannot verify ECDSA or Ed25519 SAML signatures (Ed25519 in particular is rarely
 supported): check the provider before activating such a key. The default generated identity stays RSA 2048.
 
+**Generating keys.** You do not need your own certificate to use another key type. On the SAML page, choose a type (RSA 2048, ECDSA P-256/P-384/P-521, Ed25519) next to *Stage a new key*: NativeSSO generates the key and a ten-year self-signed certificate, publishes it in the metadata, and uses it once you activate it. *Generate an OIDC token signing key* does the same for ID tokens and takes effect at once. Private keys never leave NativeSSO.
+
 ## 11. Audit details from proxy headers
 
 When the TCP peer is in `NATIVESSO_TRUSTED_PROXIES` (default: loopback), the client address is

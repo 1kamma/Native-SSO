@@ -111,7 +111,7 @@ func TestCustomKeysOfEveryTypeBecomeActive(t *testing.T) {
 			published, err := database.SigningPublicKeys(ctx)
 			if err != nil || published[0].KID != kid { t.Fatalf("published keys: %v", err) }
 			// rotation keeps the type the operator chose
-			newKID, err := database.RotateSigningKey(ctx, "", "task")
+			newKID, err := database.RotateSigningKey(ctx, "", "", "task")
 			if err != nil { t.Fatal(err) }
 			rotated, rotatedKID, _ := database.SigningKey(ctx)
 			if rotatedKID != newKID || keys.Describe(rotated.Public()) != keys.Describe(key.Public()) { t.Errorf("rotation changed the key type from %s to %s", keys.Describe(key.Public()), keys.Describe(rotated.Public())) }
@@ -145,4 +145,32 @@ func TestCustomKeyPairValidationAcrossTypes(t *testing.T) {
 	if _, err := ParseCustomKeyPair(certPEM, edKey); err == nil { t.Error("Ed25519 key accepted for a P-384 certificate") }
 	edCert, edKey2, _ := pairOf(t, "ed25519")
 	if _, err := ParseCustomKeyPair(edCert, edKey2); err != nil { t.Errorf("valid Ed25519 pair: %v", err) }
+}
+
+func TestGeneratedKeysOfEveryKind(t *testing.T) {
+	ctx := context.Background()
+	want := map[string]string{"rsa": "RSA 2048", "p256": "ECDSA P-256", "p384": "ECDSA P-384", "p521": "ECDSA P-521", "ed25519": "Ed25519", "": "RSA 2048"}
+	for kind, described := range want {
+		t.Run("saml-"+kind, func(t *testing.T) {
+			database := openTestStore(t, "gen-saml-"+kind+".db")
+			if err := database.StageSAMLKey(ctx, "", kind, "127.0.0.1:1"); err != nil { t.Fatal(err) }
+			if err := database.ActivateSAMLKey(ctx, "", "127.0.0.1:1"); err != nil { t.Fatal(err) }
+			id, err := database.SAMLIdentity(ctx)
+			if err != nil || keys.Describe(id.Key.Public()) != described { t.Fatalf("active key %v (%v), want %s", keys.Describe(id.Key.Public()), err, described) }
+			cert, _ := x509.ParseCertificate(id.CertDER)
+			if keys.Describe(cert.PublicKey) != described { t.Errorf("certificate key %s", keys.Describe(cert.PublicKey)) }
+			if _, err = id.SignedResponse(saml.Assertion{Issuer: "i", Audience: "a", Recipient: "https://sp/acs", NameID: "n", NameIDFormat: saml.NameIDEmail, AuthnInstant: time.Now()}, time.Now()); err != nil { t.Fatal(err) }
+		})
+		t.Run("oidc-"+kind, func(t *testing.T) {
+			database := openTestStore(t, "gen-oidc-"+kind+".db")
+			kid, err := database.RotateSigningKey(ctx, "", kind, "127.0.0.1:1")
+			if err != nil { t.Fatal(err) }
+			key, gotKID, err := database.SigningKey(ctx)
+			if err != nil || gotKID != kid || keys.Describe(key.Public()) != described { t.Fatalf("signing key %s (%v), want %s", keys.Describe(key.Public()), err, described) }
+		})
+	}
+	database := openTestStore(t, "gen-bad.db")
+	if err := database.StageSAMLKey(ctx, "", "dsa", ""); err == nil { t.Error("unknown SAML key kind accepted") }
+	if _, err := database.RotateSigningKey(ctx, "", "dsa", ""); err == nil { t.Error("unknown OIDC key kind accepted") }
+	if staged, _ := database.SAMLKeyStatus(ctx); staged { t.Error("a failed generation left a staged key") }
 }

@@ -59,7 +59,7 @@ func TestSigningKeyRotationKeepsOldKeysPublishedThenPrunes(t *testing.T) {
 	keys, _ := database.SigningPublicKeys(ctx)
 	if len(keys) != 1 || keys[0].KID != oldKID { t.Fatalf("initial keys: %v", keys) }
 
-	newKID, err := database.RotateSigningKey(ctx, "", "")
+	newKID, err := database.RotateSigningKey(ctx, "", "", "")
 	if err != nil || newKID == oldKID { t.Fatalf("rotate: %q %v", newKID, err) }
 	signing, kid, _ := database.SigningKey(ctx)
 	if kid != newKID || signkeys.Matches(signing, oldKey.Public()) { t.Fatal("signing did not move to the new key") }

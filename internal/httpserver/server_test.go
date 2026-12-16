@@ -161,7 +161,8 @@ func (fakeBackend) SCIMDeleteGroup(context.Context, string, string) error { retu
 func (fakeBackend) Audit(context.Context, string, string, string, map[string]any) error { return nil }
 func (fakeBackend) SigningPublicKeys(context.Context) ([]store.PublicSigningKey, error) { return nil, context.Canceled }
 func (fakeBackend) SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error { return nil }
-func (fakeBackend) StageSAMLKey(context.Context, string, string) error { return nil }
+func (fakeBackend) StageSAMLKey(context.Context, string, string, string) error { return nil }
+func (fakeBackend) RotateSigningKey(context.Context, string, string, string) (string, error) { return "", nil }
 func (fakeBackend) StageSAMLCustomKey(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) ImportSigningKey(context.Context, string, string, string) (string, error) { return "", nil }
 func (fakeBackend) ActivateSAMLKey(context.Context, string, string) error { return nil }

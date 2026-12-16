@@ -7,7 +7,6 @@ import (
 	"compress/flate"
 	"crypto"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -18,6 +17,8 @@ import (
 	"time"
 
 	"github.com/beevik/etree"
+
+	"nativesso/internal/keys"
 )
 
 const (
@@ -63,14 +64,17 @@ type Identity struct {
 	CertDER []byte
 }
 
-// NewIdentity creates a 2048-bit key and a ten-year self-signed certificate.
-func NewIdentity() (Identity, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+// NewIdentity creates a 2048-bit RSA key and a ten-year self-signed certificate.
+func NewIdentity() (Identity, error) { return NewIdentityOf("rsa") }
+
+// NewIdentityOf creates a key of the given kind (see keys.Kinds) and a ten-year self-signed certificate.
+func NewIdentityOf(kind string) (Identity, error) {
+	key, err := keys.Generate(kind)
 	if err != nil { return Identity{}, err }
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	if err != nil { return Identity{}, err }
 	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "NativeSSO SAML IdP"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil { return Identity{}, err }
 	return Identity{Key: key, CertDER: der}, nil
 }

@@ -150,3 +150,45 @@ func TestSAMLWithEveryKeyType(t *testing.T) {
 }
 
 func protocolAtHashFor(token string, alg keys.Algorithm) string { return protocol.AccessTokenHash(token, alg) }
+
+// TestKeyGenerationForms drives the admin forms that generate a key of the chosen type.
+func TestKeyGenerationForms(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	_, page := f.page("/admin/saml")
+	for _, option := range []string{`value="rsa"`, `value="p256"`, `value="p384"`, `value="p521"`, `value="ed25519"`} {
+		if strings.Count(page, option) < 2 { t.Errorf("both key type selectors need %s", option) }
+	}
+	csrf := f.hidden(page, "csrf")
+	post := func(path, kind string) *http.Response {
+		resp, _ := f.postForm(path, url.Values{"csrf": {csrf}, "key_type": {kind}}, false)
+		return resp
+	}
+	for _, kind := range []string{"p256", "p384", "p521", "ed25519"} {
+		want, _ := keys.For(mustGenerate(t, kind).Public())
+		if resp := post("/admin/oidc/key/generate", kind); resp.StatusCode != http.StatusSeeOther { t.Fatalf("generate %s: %d", kind, resp.StatusCode) }
+		jr, err := http.Get(f.issuer + "/oauth2/jwks")
+		if err != nil { t.Fatal(err) }
+		var set struct{ Keys []map[string]any }
+		_ = json.NewDecoder(jr.Body).Decode(&set)
+		jr.Body.Close()
+		if set.Keys[0]["alg"] != want.JWS { t.Errorf("after generating %s the JWKS leads with %v", kind, set.Keys[0]["alg"]) }
+
+		if resp := post("/admin/saml/key/stage", kind); resp.StatusCode != http.StatusSeeOther { t.Fatalf("stage %s: %d", kind, resp.StatusCode) }
+		if resp := post("/admin/saml/key/activate", ""); resp.StatusCode != http.StatusSeeOther { t.Fatalf("activate %s: %d", kind, resp.StatusCode) }
+		id, err := f.db.SAMLIdentity(context.Background())
+		if err != nil { t.Fatal(err) }
+		if got, _ := keys.For(id.Key.Public()); got != want { t.Errorf("SAML key after staging %s is %s", kind, got.JWS) }
+	}
+	if resp := post("/admin/saml/key/stage", "dsa"); resp.StatusCode != http.StatusBadRequest { t.Errorf("unknown key type: %d", resp.StatusCode) }
+	if resp := post("/admin/oidc/key/generate", "dsa"); resp.StatusCode != http.StatusBadRequest { t.Errorf("unknown OIDC key type: %d", resp.StatusCode) }
+	// no choice made keeps RSA
+	if resp := post("/admin/oidc/key/generate", ""); resp.StatusCode != http.StatusSeeOther { t.Errorf("default: %d", resp.StatusCode) }
+}
+
+func mustGenerate(t *testing.T, kind string) crypto.Signer {
+	t.Helper()
+	k, err := keys.Generate(kind)
+	if err != nil { t.Fatal(err) }
+	return k
+}

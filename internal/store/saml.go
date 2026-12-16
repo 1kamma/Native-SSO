@@ -120,16 +120,18 @@ func pemKeyCert(id saml.Identity) (string, string) {
 	return keyPEM, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.CertDER}))
 }
 
-// StageSAMLKey generates the next signing identity and publishes its certificate
-// in the metadata without using it yet, so service providers can import it ahead
-// of time. Staging again replaces an earlier staged key.
-func (s *Store) StageSAMLKey(ctx context.Context, actorID, remote string) error {
+// StageSAMLKey generates the next signing identity (kind: rsa, p256, p384, p521
+// or ed25519; empty means rsa) and publishes its certificate in the metadata
+// without using it yet, so service providers can import it ahead of time.
+// Staging again replaces an earlier staged key.
+func (s *Store) StageSAMLKey(ctx context.Context, actorID, kind, remote string) error {
+	if kind == "" { kind = "rsa" }
 	if _, err := s.SAMLIdentity(ctx); err != nil { return err }
-	id, err := saml.NewIdentity()
+	id, err := saml.NewIdentityOf(kind)
 	if err != nil { return err }
 	keyPEM, certPEM := pemKeyCert(id)
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_idp_staged(id,private_key_pem,certificate_pem) VALUES(1,$1,$2) ON CONFLICT(id) DO UPDATE SET private_key_pem=excluded.private_key_pem,certificate_pem=excluded.certificate_pem,staged_at=CURRENT_TIMESTAMP`), keyPEM, certPEM); err != nil { return err }
-	return s.Audit(ctx, actorID, "saml.key_staged", remote, map[string]any{})
+	return s.Audit(ctx, actorID, "saml.key_staged", remote, map[string]any{"generated": true, "type": keys.Describe(id.Key.Public())})
 }
 
 // ActivateSAMLKey makes the staged identity the signing identity. The previous

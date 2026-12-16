@@ -57,12 +57,15 @@ func kindOf(pub crypto.PublicKey) string {
 	return "rsa"
 }
 
-// RotateSigningKey makes a fresh key the signing key, of the same type as the
-// current one (RSA, ECDSA curve or Ed25519). The previous one stays
-// published until PruneRetiredSigningKeys removes it after the grace period.
-func (s *Store) RotateSigningKey(ctx context.Context, actorID, remote string) (string, error) {
-	kind := "rsa"
-	if current, _, err := s.readSigningKey(ctx); err == nil { kind = kindOf(current.Public()) }
+// RotateSigningKey generates a fresh key and makes it the signing key. kind is
+// rsa, p256, p384, p521 or ed25519; empty keeps the type of the current key.
+// The previous key stays published until PruneRetiredSigningKeys removes it
+// after the grace period.
+func (s *Store) RotateSigningKey(ctx context.Context, actorID, kind, remote string) (string, error) {
+	if kind == "" {
+		kind = "rsa"
+		if current, _, err := s.readSigningKey(ctx); err == nil { kind = kindOf(current.Public()) }
+	}
 	key, err := keys.Generate(kind)
 	if err != nil { return "", err }
 	kid, err := randomToken(12)
@@ -71,7 +74,7 @@ func (s *Store) RotateSigningKey(ctx context.Context, actorID, remote string) (s
 	if err != nil { return "", err }
 	// created_at is set explicitly so the new key is strictly newer than the old one even within one second
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem,created_at) VALUES($1,$2,$3)`), kid, encoded, time.Now().UTC().Add(time.Millisecond)); err != nil { return "", err }
-	_ = s.Audit(ctx, actorID, "oidc.signing_key_rotated", remote, map[string]any{"kid": kid})
+	_ = s.Audit(ctx, actorID, "oidc.signing_key_rotated", remote, map[string]any{"kid": kid, "type": keys.Describe(key.Public())})
 	return kid, nil
 }
 
@@ -96,7 +99,7 @@ func (s *Store) runKeyRotation(ctx context.Context, maxAgeDays int) (string, err
 		return fmt.Sprintf("no signing key yet; pruned %d", pruned), nil
 	}
 	if time.Since(newest) < time.Duration(maxAgeDays)*24*time.Hour { return fmt.Sprintf("signing key is %d days old; pruned %d retired keys", int(time.Since(newest).Hours()/24), pruned), nil }
-	kid, err := s.RotateSigningKey(ctx, "", "task")
+	kid, err := s.RotateSigningKey(ctx, "", "", "task")
 	if err != nil { return "", err }
 	return fmt.Sprintf("rotated to key %s; pruned %d retired keys", kid, pruned), nil
 }

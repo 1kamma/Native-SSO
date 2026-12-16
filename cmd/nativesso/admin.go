@@ -46,7 +46,7 @@ func runAdmin(args []string) error {
 	defer database.Close()
 	switch command {
 	case "rotate-signing-key":
-		kid, err := database.RotateSigningKey(ctx, "", "cli")
+		kid, err := database.RotateSigningKey(ctx, "", "", "cli")
 		if err != nil { return err }
 		fmt.Printf("new signing key %s is now active; the previous key stays published for 24 hours\n", kid)
 	case "rotate-encryption-key":

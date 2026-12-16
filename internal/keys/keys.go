@@ -112,6 +112,12 @@ func Matches(signer crypto.Signer, pub crypto.PublicKey) bool {
 	return ok && e.Equal(pub)
 }
 
+// Kind is a key type an operator can ask NativeSSO to generate.
+type Kind struct{ ID, Label string }
+
+// Kinds lists the generatable key types, in the order a selector shows them.
+var Kinds = []Kind{{"rsa", "RSA 2048"}, {"p256", "ECDSA P-256"}, {"p384", "ECDSA P-384"}, {"p521", "ECDSA P-521"}, {"ed25519", "Ed25519"}}
+
 // Generate makes a new key: "rsa" (2048 bits), "p256", "p384", "p521" or "ed25519".
 func Generate(kind string) (crypto.Signer, error) {
 	switch kind {

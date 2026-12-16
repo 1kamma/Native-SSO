@@ -217,7 +217,7 @@ func (h *handler) samlDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) samlKeyStage(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, "Signing key staged", func(s domain.Session) error { return h.backend.StageSAMLKey(r.Context(), s.User.ID, r.RemoteAddr) })
+	h.samlAction(w, r, "Signing key staged", func(s domain.Session) error { return h.backend.StageSAMLKey(r.Context(), s.User.ID, r.FormValue("key_type"), r.RemoteAddr) })
 }
 
 func (h *handler) samlKeyActivate(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +228,16 @@ func (h *handler) samlKeyActivate(w http.ResponseWriter, r *http.Request) {
 func (h *handler) samlKeyImport(w http.ResponseWriter, r *http.Request) {
 	h.samlAction(w, r, "Custom signing key staged", func(s domain.Session) error {
 		return h.backend.StageSAMLCustomKey(r.Context(), s.User.ID, r.FormValue("certificate"), r.FormValue("private_key"), r.RemoteAddr)
+	})
+}
+
+// oidcKeyGenerate makes a freshly generated key of the chosen type the OIDC token signing key.
+func (h *handler) oidcKeyGenerate(w http.ResponseWriter, r *http.Request) {
+	h.samlAction(w, r, "OIDC signing key generated", func(s domain.Session) error {
+		kind := r.FormValue("key_type")
+		if kind == "" { kind = "rsa" }
+		_, err := h.backend.RotateSigningKey(r.Context(), s.User.ID, kind, r.RemoteAddr)
+		return err
 	})
 }
 
