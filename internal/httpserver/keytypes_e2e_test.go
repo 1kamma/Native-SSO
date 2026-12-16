@@ -192,3 +192,15 @@ func mustGenerate(t *testing.T, kind string) crypto.Signer {
 	if err != nil { t.Fatal(err) }
 	return k
 }
+
+// TestAPIDocsAreLinkedFromTheAdminUI makes sure the REST API and Swagger can be found without knowing the URL.
+func TestAPIDocsAreLinkedFromTheAdminUI(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	for _, page := range []string{"/admin", "/admin/audit", "/admin/service-accounts", "/admin/saml"} {
+		resp, body := f.page(page)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(body, `href="/api/docs"`) { t.Errorf("%s does not link to the API docs (%d)", page, resp.StatusCode) }
+	}
+	if _, body := f.page("/admin/service-accounts"); !strings.Contains(body, `/api/v1/openapi.json`) { t.Error("the service accounts page should point at the OpenAPI document") }
+	if resp, body := f.page("/api/docs"); resp.StatusCode != http.StatusOK || !strings.Contains(body, "swagger-ui") { t.Errorf("docs page: %d", resp.StatusCode) }
+}
