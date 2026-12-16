@@ -47,7 +47,7 @@ document.addEventListener('DOMContentLoaded', function () {
   // Rows with data-search-match="0" are excluded from page slot counting.
   function mainRows(tbody) {
     var r = Array.from(tbody.querySelectorAll('[data-main-row]'));
-    return r.length ? r : Array.from(tbody.querySelectorAll('tr:not([data-expand-row])'));
+    return r.length ? r : Array.from(tbody.querySelectorAll('tr:not([data-expand-row]):not([data-empty-search])'));
   }
 
   function applyPagination(tbody, page) {
