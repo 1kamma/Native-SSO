@@ -131,7 +131,11 @@ methods. The same list appears next to the one-time secret after registering, an
 **Connection details** for each application. **Require PKCE** (under Manage, confidential
 applications only) can be set to *optional* for software that cannot send PKCE, such as memos;
 the client secret still protects the code exchange, PKCE is still verified when sent, and a
-verifier sent for a code issued without a challenge is refused. Public clients always need PKCE. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
+verifier sent for a code issued without a challenge is refused. Public clients always need PKCE.
+**Skip consent screen** can be enabled per application (under Manage, all client types) to bypass
+the user-facing authorization page for trusted first-party apps; authorization codes are then
+issued immediately without user interaction. When `prompt=consent` is passed the screen is still
+shown. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
 
 ### SAML 2.0 identity provider (`/admin/saml`) — `applications.read/write`
 Requires `NATIVESSO_SAML_ENABLED=true`. Give service providers `/saml/metadata`, register each one
@@ -285,6 +289,11 @@ HAProxy) are in [reverse-proxy.md](reverse-proxy.md).
 
 ## 6. Automation and messaging
 
+* **Session settings** (`/admin/session-settings`, administrators only): **session lifetime**
+  (5–44640 minutes, default 720 / 12 h) and **idle timeout** (0 = disabled, 1–10080 minutes).
+  When idle timeout is set, sessions inactive for that long are invalidated server-side on the
+  next request; the browser also runs a client-side timer and auto-submits the sign-out form
+  after the same period of mouse/keyboard inactivity.
 * **Email** (`/admin/email`, administrators only): host, port, encryption (STARTTLS, implicit TLS, or none for
   a loopback relay), from address, and credentials. Saved settings take precedence over the `NATIVESSO_SMTP_*`
   environment variables and apply within seconds without a restart; *Clear saved settings* returns to the
