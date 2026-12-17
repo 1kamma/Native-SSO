@@ -273,12 +273,19 @@ type Backend interface {
 	CreateAuthenticationPolicy(context.Context, string, domain.AuthenticationPolicy, string) (domain.AuthenticationPolicy, error)
 	SetAuthenticationPolicyActive(context.Context, string, string, bool, string) error
 	EvaluateAuthenticationPolicy(context.Context, string, string) (domain.AuthenticationDecision, error)
+	SessionSettings(context.Context) (domain.SessionSettings, error)
+	SaveSessionSettings(context.Context, string, domain.SessionSettings, string) error
+	TouchSessionIdle(context.Context, string, int) (bool, error)
+	SetOIDCClientSkipConsent(context.Context, string, string, bool, string) error
 }
 
 type handler struct {
 	smtpMu        sync.Mutex
 	smtpEnabled   bool
 	smtpCheckedAt time.Time
+	sessionMu        sync.Mutex
+	sessionSettings  domain.SessionSettings
+	sessionSettingsAt time.Time
 	proxyMu    sync.Mutex
 	proxyHosts map[string]proxyHostEntry
 	config    config.Config
@@ -390,6 +397,7 @@ type page struct {
 	RecoveryCodes []string
 	Passkeys []domain.PasskeyCredential
 	Policies []domain.AuthenticationPolicy
+	SessionSettings *domain.SessionSettings
 }
 
 type sessionKey struct{}
@@ -563,16 +571,50 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/branding", h.brandingAdmin)
 	h.mux.HandleFunc("POST /admin/branding", h.brandingSave)
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
+	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
+	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
 	return clientInfo(cfg.TrustedProxies, h.proxyIntercept(securityHeaders(h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
 
+func (h *handler) cachedSessionSettings(ctx context.Context) domain.SessionSettings {
+	h.sessionMu.Lock()
+	defer h.sessionMu.Unlock()
+	if !h.sessionSettingsAt.IsZero() && time.Since(h.sessionSettingsAt) < 30*time.Second {
+		return h.sessionSettings
+	}
+	ss, err := h.backend.SessionSettings(ctx)
+	if err == nil {
+		h.sessionSettings = ss
+		h.sessionSettingsAt = time.Now()
+	} else if h.sessionSettingsAt.IsZero() {
+		h.sessionSettings = domain.SessionSettings{SessionLifetimeMinutes: 720}
+	}
+	return h.sessionSettings
+}
+
+func (h *handler) sessionLifetime(ctx context.Context) time.Duration {
+	ss := h.cachedSessionSettings(ctx)
+	if ss.SessionLifetimeMinutes <= 0 { return 12 * time.Hour }
+	return time.Duration(ss.SessionLifetimeMinutes) * time.Minute
+}
+
 func (h *handler) loadSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie("nativesso_session"); err == nil {
 			if session, err := h.backend.Session(r.Context(), cookie.Value); err == nil {
-				r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+				ss := h.cachedSessionSettings(r.Context())
+				active, _ := h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
+				if active {
+					r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+					if ss.IdleTimeoutMinutes > 0 {
+						h.setCookie(w, "nativesso_idle_hint", strconv.Itoa(ss.IdleTimeoutMinutes), time.Duration(ss.IdleTimeoutMinutes)*time.Minute, false)
+					}
+				} else {
+					h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+					h.setCookie(w, "nativesso_idle_hint", "", -time.Hour, false)
+				}
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -672,9 +714,10 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domai
 		fail("This account requires multifactor authentication, but no usable factor is enrolled. Contact an administrator.")
 		return
 	}
-	token, _, err := h.backend.CreateSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr)
+	lt := h.sessionLifetime(r.Context())
+	token, _, err := h.backend.CreateSession(r.Context(), user.ID, lt, r.RemoteAddr)
 	if err != nil { h.internalError(w, err); return }
-	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
+	h.setCookie(w, "nativesso_session", token, lt, true)
 	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
@@ -690,9 +733,10 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie("nativesso_mfa_challenge"); if err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
 	user, next, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
 	if err != nil { h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."}); return }
-	token, _, err := h.backend.CreateAssuredSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr,"totp"); if err != nil { h.internalError(w, err); return }
+	lt := h.sessionLifetime(r.Context())
+	token, _, err := h.backend.CreateAssuredSession(r.Context(), user.ID, lt, r.RemoteAddr,"totp"); if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
-	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
+	h.setCookie(w, "nativesso_session", token, lt, true)
 	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
@@ -702,6 +746,7 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	if cookie, err := r.Cookie("nativesso_session"); err == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
 	h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+	h.setCookie(w, "nativesso_idle_hint", "", -time.Hour, false)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

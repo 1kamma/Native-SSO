@@ -287,6 +287,28 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }());
 
+  // ── Idle logout timer ──────────────────────────────────────────────────────
+  // The server sets nativesso_idle_hint=<minutes> (non-HttpOnly) while a
+  // session is active. If the user is idle for that many minutes we submit the
+  // logout form automatically. Activity on any tab resets the timer.
+  (function () {
+    var m = document.cookie.match(/(?:^|;\s*)nativesso_idle_hint=(\d+)/);
+    if (!m) { return; }
+    var minutes = parseInt(m[1], 10);
+    if (!minutes || minutes <= 0) { return; }
+    var deadline = Date.now() + minutes * 60 * 1000;
+    function touch() { deadline = Date.now() + minutes * 60 * 1000; }
+    ['mousedown', 'keydown', 'touchstart', 'scroll', 'click'].forEach(function (e) {
+      document.addEventListener(e, touch, { passive: true });
+    });
+    setInterval(function () {
+      if (Date.now() >= deadline) {
+        var form = document.querySelector('form[action="/logout"]');
+        if (form) { form.submit(); } else { location.href = '/login'; }
+      }
+    }, 15000);
+  }());
+
   // ── Flash toast ────────────────────────────────────────────────────────────
   // Go sets a short-lived non-HttpOnly cookie "flash=<urlencoded message>".
   (function () {

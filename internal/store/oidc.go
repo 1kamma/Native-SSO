@@ -51,14 +51,14 @@ func (s *Store) CreateOIDCClient(ctx context.Context, actorID, name string, redi
 }
 
 func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id ORDER BY lower(c.name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id ORDER BY lower(c.name)`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var clients []domain.OIDCClient
 	for rows.Next() {
 		var client domain.OIDCClient
 		var redirects []byte
-		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional); err != nil { return nil, err }
+		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent); err != nil { return nil, err }
 		client.PKCEOptional = client.PKCEOptional && client.Confidential
 		if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil { return nil, err }
 		clients = append(clients, client)
@@ -73,12 +73,20 @@ func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error
 func (s *Store) OIDCClient(ctx context.Context, id string) (domain.OIDCClient, error) {
 	var client domain.OIDCClient
 	var redirects []byte
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id WHERE c.id=$1`), id).
-		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id WHERE c.id=$1`), id).
+		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent)
 	if err != nil { return domain.OIDCClient{}, err }
 	client.PKCEOptional = client.PKCEOptional && client.Confidential
 	if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil { return domain.OIDCClient{}, err }
 	return client, nil
+}
+
+// SetOIDCClientSkipConsent enables or disables the consent screen bypass for a client.
+func (s *Store) SetOIDCClientSkipConsent(ctx context.Context, actorID, id string, skip bool, remote string) error {
+	if _, err := s.OIDCClient(ctx, id); err != nil { return fmt.Errorf("application not found") }
+	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_consent(client_id,skip_consent) VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET skip_consent=excluded.skip_consent`), id, skip); err != nil { return err }
+	_ = s.Audit(ctx, actorID, "oidc.client_consent_changed", remote, map[string]any{"client_id": id, "skip_consent": skip})
+	return nil
 }
 
 func (s *Store) AuthenticateOIDCClient(ctx context.Context, id, secret string) (domain.OIDCClient, error) {

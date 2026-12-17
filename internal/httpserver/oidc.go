@@ -77,12 +77,13 @@ func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 	if authErr != nil { h.failAuthorization(w, r, authErr); return }
 	reply := func(code, description string) { h.failAuthorization(w, r, &authError{code: code, description: description, redirectURI: params["redirect_uri"], state: params["state"]}) }
 	prompts := strings.Fields(params["prompt"])
-	promptNone, promptLogin := false, false
+	promptNone, promptLogin, promptConsent := false, false, false
 	for _, prompt := range prompts {
 		switch prompt {
 		case "none": promptNone = true
 		case "login": promptLogin = true
-		case "consent", "select_account":
+		case "consent": promptConsent = true
+		case "select_account":
 		default: reply("invalid_request", "unsupported prompt value"); return
 		}
 	}
@@ -113,6 +114,13 @@ func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.enforceAppAccess(w, r, session, domain.AppOIDC, client.ID, r.URL.RequestURI(), !promptNone, reply) { return }
+	// Skip the consent screen for trusted clients unless the client explicitly requests it.
+	if client.SkipConsent && !promptConsent {
+		code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"], session.AuthenticatedAt)
+		if err != nil { h.internalError(w, err); return }
+		h.redirectAuthorization(w, r, params["redirect_uri"], params["state"], code, "", "")
+		return
+	}
 	if promptNone { reply("consent_required", "user consent is required"); return }
 	h.render(w, "authorize.html", page{Title: "Authorize application", User: &session.User, Client: &client, CSRF: session.CSRFToken, Authorize: params})
 }
@@ -301,6 +309,7 @@ func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
 	case "rotate": newSecret, err = h.backend.RotateOIDCClientSecret(r.Context(), session.User.ID, id, r.RemoteAddr)
 	case "delete": err = h.backend.DeleteOIDCClient(r.Context(), session.User.ID, id, r.RemoteAddr)
 	case "pkce": err = h.backend.SetOIDCClientPKCEOptional(r.Context(), session.User.ID, id, r.FormValue("require_pkce") != "true", r.RemoteAddr)
+	case "consent": err = h.backend.SetOIDCClientSkipConsent(r.Context(), session.User.ID, id, r.FormValue("skip_consent") == "true", r.RemoteAddr)
 	default: err = fmt.Errorf("unknown action")
 	}
 	if err == nil && newSecret == "" { h.flash(w, "Application updated"); http.Redirect(w, r, "/admin/applications", http.StatusSeeOther); return }

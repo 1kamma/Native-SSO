@@ -532,3 +532,19 @@ CREATE TABLE IF NOT EXISTS ldap_user_states (
     PRIMARY KEY (source_id, user_id)
 );
 INSERT INTO nativesso_schema(version) VALUES (47) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS session_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    session_lifetime_minutes INTEGER NOT NULL DEFAULT 720 CHECK (session_lifetime_minutes BETWEEN 5 AND 44640),
+    idle_timeout_minutes INTEGER NOT NULL DEFAULT 0 CHECK (idle_timeout_minutes = 0 OR idle_timeout_minutes BETWEEN 1 AND 10080),
+    updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+INSERT INTO session_settings(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS session_idle (
+    session_hash bytea PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+    idle_reset_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS oidc_client_consent (
+    client_id TEXT PRIMARY KEY REFERENCES oidc_clients(id) ON DELETE CASCADE,
+    skip_consent BOOLEAN NOT NULL DEFAULT false
+);
+INSERT INTO nativesso_schema(version) VALUES (48) ON CONFLICT (version) DO NOTHING;

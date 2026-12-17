@@ -262,6 +262,10 @@ func (fakeBackend) ListAuthenticationPolicies(context.Context) ([]domain.Authent
 func (fakeBackend) CreateAuthenticationPolicy(_ context.Context,_ string,policy domain.AuthenticationPolicy,_ string)(domain.AuthenticationPolicy,error){return policy,nil}
 func (fakeBackend) SetAuthenticationPolicyActive(context.Context,string,string,bool,string)error{return nil}
 func (fakeBackend) EvaluateAuthenticationPolicy(context.Context,string,string)(domain.AuthenticationDecision,error){return domain.AuthenticationDecision{},nil}
+func (fakeBackend) SessionSettings(context.Context) (domain.SessionSettings, error) { return domain.SessionSettings{SessionLifetimeMinutes: 720}, nil }
+func (fakeBackend) SaveSessionSettings(context.Context, string, domain.SessionSettings, string) error { return nil }
+func (fakeBackend) TouchSessionIdle(_ context.Context, _ string, _ int) (bool, error) { return true, nil }
+func (fakeBackend) SetOIDCClientSkipConsent(context.Context, string, string, bool, string) error { return nil }
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)

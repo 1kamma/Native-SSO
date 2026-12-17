@@ -320,6 +320,9 @@ type OIDCClient struct {
 	// PKCEOptional lets a confidential client that cannot send PKCE use the
 	// code flow without it. Public clients always need PKCE.
 	PKCEOptional bool
+	// SkipConsent bypasses the user-facing consent screen for trusted first-party
+	// applications. The authorization code is issued immediately.
+	SkipConsent bool
 }
 
 // ClaimMapping adds a custom claim to ID tokens and userinfo for one client.
@@ -631,4 +634,12 @@ type UserAPIToken struct {
 	ID, Name            string
 	CreatedAt, ExpiresAt time.Time
 	LastUsedAt          *time.Time
+}
+
+// SessionSettings configure the session lifetime and idle timeout.
+// SessionLifetimeMinutes 0 falls back to the default 720 (12 h).
+// IdleTimeoutMinutes 0 disables idle enforcement.
+type SessionSettings struct {
+	SessionLifetimeMinutes int
+	IdleTimeoutMinutes     int
 }
