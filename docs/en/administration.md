@@ -52,12 +52,24 @@ acts as a global one, and write does not imply read. Roles can be deleted and un
 
 Permission names: `users.read/write`, `groups.read/write`, `applications.read/write`,
 `service-accounts.read/write`, `audit.read`, `roles.manage`, `policies.manage`, `ldap.manage`,
-`radius.manage`, `tasks.manage`, `notifications.manage`, `scim.manage`, `social.manage`,
+`radius.manage`, `sources.sync`, `tasks.manage`, `notifications.manage`, `scim.manage`, `social.manage`,
 `proxy.manage`, `branding.manage`, `pki.admin`, `pki.request`, `pki.approve`, `pki.read`.
+
+`sources.sync` grants the right to trigger LDAP source synchronisations (via the web UI or the API)
+without full `ldap.manage`; useful for automation service accounts.
 
 ### Service accounts (`/admin/service-accounts`)
 Machine identities with a bearer token (shown once) and roles. *Disable* blocks the token;
 *Rotate token* issues a new one and revokes the old. Used by SCIM and by `/api/v1/whoami`.
+
+**API: trigger an LDAP source sync** (`ldap.manage` or `sources.sync`):
+
+```
+POST /api/v1/sources/ldap/{id}/sync
+Authorization: Bearer <service-token>
+```
+
+Returns `200 OK` with `{"source_id","users","groups","status"}` on success, or an error object.
 
 ### Audit log (`/admin/audit`) — `audit.read`
 Every administrative and authentication event. Notification rules (below) can forward events.

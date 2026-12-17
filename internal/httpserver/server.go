@@ -552,6 +552,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/policies", h.createAuthenticationPolicy)
 	h.mux.HandleFunc("POST /admin/policies/status", h.setAuthenticationPolicyStatus)
 	h.registerAPI()
+	h.mux.HandleFunc("POST /api/v1/sources/ldap/{id}/sync", h.apiSyncLDAPSource)
 	h.mux.HandleFunc("GET /admin/applications", h.applications)
 	h.mux.HandleFunc("POST /admin/applications", h.createApplication)
 	h.mux.HandleFunc("POST /admin/applications/claims", h.setClaimMapping)

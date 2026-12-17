@@ -193,6 +193,14 @@ curl -H "Authorization: Bearer $NATIVESSO_SERVICE_TOKEN" \
   https://sso.example.com/api/v1/whoami
 ```
 
+Trigger an LDAP source synchronisation from a service account with `ldap.manage`
+or the narrower `sources.sync` permission:
+
+```bash
+curl -X POST -H "Authorization: Bearer $NATIVESSO_SERVICE_TOKEN" \
+  https://sso.example.com/api/v1/sources/ldap/{id}/sync
+```
+
 The issuer must use HTTPS except on loopback. Put TLS in a reverse proxy until
 native TLS configuration is implemented.
 

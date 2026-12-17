@@ -138,8 +138,13 @@ func (h *handler) detectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/sources/ldap/"+id, http.StatusSeeOther)
 }
 
+func (h *handler) ldapSyncPermission(r *http.Request) (domain.Session, bool, error) {
+	session, allowed, err := h.permission(r, "ldap.manage"); if err != nil || allowed { return session, allowed, err }
+	return h.permission(r, "sources.sync")
+}
+
 func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
-	session, allowed, err := h.permission(r, "ldap.manage")
+	session, allowed, err := h.ldapSyncPermission(r)
 	if err != nil { h.internalError(w, err); return }
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	source, err := h.backend.LDAPSource(r.Context(), r.FormValue("source_id"))
@@ -151,6 +156,36 @@ func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	if err = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr); err != nil { h.internalError(w, err); return }
 	h.flash(w, "Directory synchronised")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
+}
+
+// apiSyncLDAPSource triggers an LDAP source synchronisation for a service account with
+// ldap.manage or sources.sync. POST /api/v1/sources/ldap/{id}/sync
+func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
+	value := r.Header.Get("Authorization")
+	if !strings.HasPrefix(value, "Bearer ") { oauthError(w, http.StatusUnauthorized, "invalid_token", "service bearer token is required"); return }
+	account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_token", "service token is invalid"); return }
+	if !serviceHasPermission(permissions, "ldap.manage") && !serviceHasPermission(permissions, "sources.sync") {
+		oauthError(w, http.StatusForbidden, "insufficient_scope", "ldap.manage or sources.sync is required"); return
+	}
+	source, err := h.backend.LDAPSource(r.Context(), r.PathValue("id"))
+	if err != nil { writeObject(w, http.StatusNotFound, map[string]any{"error": "LDAP source not found"}); return }
+	snapshot, err := ldapsource.Fetch(source)
+	if err != nil {
+		_ = h.backend.RecordLDAPSourceInspection(r.Context(), account.ID, source.ID, 0, 0, err.Error(), r.RemoteAddr)
+		writeObject(w, http.StatusBadGateway, map[string]any{"error": err.Error()}); return
+	}
+	if err = h.backend.SyncLDAPSource(r.Context(), account.ID, source.ID, snapshot, r.RemoteAddr); err != nil {
+		writeObject(w, http.StatusInternalServerError, map[string]any{"error": err.Error()}); return
+	}
+	status := "trusted connection; directory synchronization succeeded"
+	_ = h.backend.RecordLDAPSourceInspection(r.Context(), account.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr)
+	writeObject(w, http.StatusOK, map[string]any{"source_id": source.ID, "users": len(snapshot.Users), "groups": len(snapshot.Groups), "status": status})
+}
+
+func serviceHasPermission(permissions []string, name string) bool {
+	for _, p := range permissions { if p == name { return true } }
+	return false
 }
 
 func (h *handler) sourcesPage(r *http.Request, session domain.Session) (page, error) {

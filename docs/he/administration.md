@@ -36,12 +36,23 @@
 אפשר למחוק תפקידים ולבטל הקצאות.
 
 שמות ההרשאות: `users.read/write`, `groups.read/write`, `applications.read/write`, `service-accounts.read/write`, `audit.read`,
-`roles.manage`, `policies.manage`, `ldap.manage`, `radius.manage`, `tasks.manage`, `notifications.manage`, `scim.manage`,
+`roles.manage`, `policies.manage`, `ldap.manage`, `radius.manage`, `sources.sync`, `tasks.manage`, `notifications.manage`, `scim.manage`,
 `social.manage`, `proxy.manage`, `branding.manage`, `pki.admin`, `pki.request`, `pki.approve`, `pki.read`.
+
+`sources.sync` מעניקה הרשאה להפעיל סנכרון מקורות LDAP (דרך ממשק האינטרנט או ה-API) ללא `ldap.manage` המלאה; שימושי לחשבונות שירות לאוטומציה.
 
 ### חשבונות שירות (`/admin/service-accounts`)
 זהויות מכונה עם טוקן bearer (מוצג פעם אחת) ותפקידים. *השבתה* חוסמת את הטוקן; *החלפת טוקן* מנפיקה חדש ומבטלת את הישן.
 משמשים את SCIM ואת `/api/v1/whoami`.
+
+**API: הפעלת סנכרון מקור LDAP** (`ldap.manage` או `sources.sync`):
+
+```
+POST /api/v1/sources/ldap/{id}/sync
+Authorization: Bearer <service-token>
+```
+
+מחזיר `200 OK` עם `{"source_id","users","groups","status"}` בהצלחה, או אובייקט שגיאה.
 
 ### יומן ביקורת (`/admin/audit`) — `audit.read`
 כל אירוע ניהולי ואירוע אימות. כללי התראה (בהמשך) יכולים להעביר אירועים הלאה.
