@@ -227,12 +227,26 @@ func cleanACSURLs(urls []string) ([]string, error) {
 		u = strings.TrimSpace(u)
 		if u == "" || seen[u] { continue }
 		if err := validACS(u); err != nil { return nil, fmt.Errorf("%s: %w", u, err) }
+		if err := validACSWildcard(u); err != nil { return nil, fmt.Errorf("%s: %w", u, err) }
 		seen[u] = true
 		out = append(out, u)
 	}
 	if len(out) == 0 { return nil, fmt.Errorf("at least one ACS URL is required") }
 	if len(out) > 20 { return nil, fmt.Errorf("at most 20 ACS URLs are allowed") }
 	return out, nil
+}
+
+// validACSWildcard allows "*" only in the path and query, so a pattern can
+// never send assertions to another scheme, host or port.
+func validACSWildcard(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil { return err }
+	if u.Fragment != "" || strings.Contains(raw, "#") { return fmt.Errorf("ACS URL must not have a fragment") }
+	star := strings.Index(raw, "*")
+	if star < 0 { return nil }
+	origin := u.Scheme + "://" + u.Host + "/"
+	if strings.Contains(u.Host, "*") || !strings.HasPrefix(raw, origin) || star < len(origin) { return fmt.Errorf("a wildcard (*) is allowed only in the path and query, after %s", origin) }
+	return nil
 }
 
 func (s *Store) replaceACSURLs(ctx context.Context, tx *sql.Tx, id string, urls []string) error {

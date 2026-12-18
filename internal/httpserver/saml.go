@@ -155,7 +155,10 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	if err != nil { http.Error(w, "unknown service provider", http.StatusBadRequest); return }
 	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
 	// The response goes to the ACS URL the request names, if it is registered, or to the default one.
-	acsURL := sp.ACSURL
+	// A request that names no ACS URL gets the first registered one that is not a pattern.
+	acsURL := ""
+	for _, u := range sp.ACSURLs { if !strings.Contains(u, "*") { acsURL = u; break } }
+	if req.ACSURL == "" && acsURL == "" { http.Error(w, "the request names no AssertionConsumerServiceURL, and this service provider has only wildcard ACS URLs", http.StatusBadRequest); return }
 	if req.ACSURL != "" {
 		if !acsRegistered(sp.ACSURLs, req.ACSURL) {
 			slog.Warn("SAML request names an unregistered ACS URL", "sp", sp.EntityID, "requested", req.ACSURL, "registered", sp.ACSURLs)
@@ -338,23 +341,44 @@ func samlAttributes(user domain.User, groups []string, mappings []domain.SAMLAtt
 
 // acsRegistered reports whether a requested ACS URL is one of the registered
 // ones. Scheme and host compare without regard to case and an explicit
-// default port is ignored, since those name the same address; the path and
-// query must match exactly.
+// default port is ignored, since those name the same address. The path and
+// query must match exactly, except that "*" in a registered URL matches any
+// text there; registration keeps "*" out of the scheme, host and port.
 func acsRegistered(registered []string, requested string) bool {
-	want, ok := normalACS(requested)
-	if !ok { return false }
+	wantOrigin, wantRest, ok := normalACS(requested)
+	if !ok || strings.Contains(requested, "*") { return false }
 	for _, item := range registered {
-		if item == requested { return true }
-		if have, ok := normalACS(item); ok && have == want { return true }
+		haveOrigin, haveRest, ok := normalACS(item)
+		if !ok || haveOrigin != wantOrigin { continue }
+		if haveRest == wantRest || (strings.Contains(haveRest, "*") && globMatch(haveRest, wantRest)) { return true }
 	}
 	return false
 }
 
-func normalACS(raw string) (string, bool) {
+// normalACS splits a URL into its normalized origin and its path with query.
+func normalACS(raw string) (string, string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" { return "", false }
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || strings.Contains(raw, "#") { return "", "", false }
 	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
 	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") { port = "" }
 	if port != "" { host += ":" + port }
-	return scheme + "://" + host + u.EscapedPath() + "?" + u.RawQuery, true
+	rest := u.EscapedPath()
+	if rest == "" { rest = "/" }
+	if u.RawQuery != "" || u.ForceQuery { rest += "?" + u.RawQuery }
+	return scheme + "://" + host, rest, true
+}
+
+// globMatch matches value against a pattern in which "*" stands for any text,
+// including "/" and "?".
+func globMatch(pattern, value string) bool {
+	parts := strings.Split(pattern, "*")
+	if !strings.HasPrefix(value, parts[0]) { return false }
+	value = value[len(parts[0]):]
+	last := parts[len(parts)-1]
+	for _, part := range parts[1 : len(parts)-1] {
+		i := strings.Index(value, part)
+		if i < 0 { return false }
+		value = value[i+len(part):]
+	}
+	return strings.HasSuffix(value, last) && len(value) >= len(last)
 }

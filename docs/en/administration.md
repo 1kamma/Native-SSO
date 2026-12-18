@@ -144,7 +144,12 @@ Give service providers `/saml/metadata` and register each one: name, entity ID, 
 (one per line; the first is the default) and NameID format (email or persistent). Under *Manage* you can:
 
 * **Edit** the name, entity ID, ACS URLs and NameID format. A request may name any registered ACS URL;
-  the response is posted there. A request that names none gets the first; an unregistered one is refused.
+  the response is posted there. A request that names none gets the first one without a wildcard; an
+  unregistered one is refused, with an error naming the requested and the registered URLs. Scheme and
+  host compare without regard to case and an explicit `:443`/`:80` is ignored. **Wildcards:** `*` in the
+  path or query matches any text (`https://app.example.com/*` accepts `https://app.example.com/index_sso.php?acs`);
+  it is refused in the scheme, host or port, so a pattern never sends assertions to another site or over
+  plain HTTP.
 * Set a **single logout URL** and a **request-signing certificate** (then unsigned or wrongly signed
   requests are refused).
 * Choose the **attributes released**. With no mappings an assertion carries `uid`, `displayName`, `email`
