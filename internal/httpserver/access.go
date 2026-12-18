@@ -16,6 +16,7 @@ import (
 func (h *handler) registerAccess() {
 	h.mux.HandleFunc("GET /admin/access", h.accessPage)
 	h.mux.HandleFunc("POST /admin/access/settings", h.accessSettings)
+	h.mux.HandleFunc("POST /admin/access/methods", h.accessMethods)
 	h.mux.HandleFunc("POST /admin/access/assign", h.accessAssign)
 	h.mux.HandleFunc("POST /admin/access/unassign", h.accessUnassign)
 	h.mux.HandleFunc("POST /admin/access/delete", h.accessDelete)
@@ -81,6 +82,9 @@ type accessPanel struct {
 	Return     string
 	FreeGroups []domain.Group
 	FreeUsers  []domain.User
+	// Methods offers every sign-in method; MethodNames lists those accepted.
+	Methods     []methodOption
+	MethodNames []string
 }
 
 // accessReturns are the pages that embed access sections; a form may ask to be
@@ -102,11 +106,13 @@ func (h *handler) attachAccess(r *http.Request, session domain.Session, returnTo
 	if err != nil { return err }
 	var users []domain.User
 	var groups []domain.Group
+	methods, err := h.backend.SignInMethods(r.Context())
+	if err != nil { return err }
 	data.AccessPanels = map[string]*accessPanel{}
 	for _, access := range all {
 		if !view.canSee(access.Kind, access.ID) { continue }
 		row := accessRow{AppAccess: access, CanChange: view.canChange(access.Kind, access.ID)}
-		panel := &accessPanel{Row: row, CSRF: session.CSRFToken, Return: returnTo}
+		panel := &accessPanel{Row: row, CSRF: session.CSRFToken, Return: returnTo, Methods: methodOptions(methods, access.Methods), MethodNames: methodLabels(methods, access.Methods)}
 		if row.CanChange {
 			if users == nil {
 				if users, err = h.backend.ListUsers(r.Context()); err != nil { return err }
@@ -163,6 +169,9 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 			data.Error = checkErr.Error()
 		} else {
 			data.AccessDecision = &decision
+			if len(decision.Methods) > 0 {
+				if all, methodsErr := h.backend.SignInMethods(r.Context()); methodsErr == nil { data.AccessMethodNames = methodLabels(all, decision.Methods) }
+			}
 			if status, statusErr := h.backend.MFAStatus(r.Context(), testUser); statusErr == nil { data.MFAStatus = status }
 			for _, user := range data.Users { if user.ID == testUser { u := user; data.DetailUser = &u } }
 		}
@@ -264,6 +273,11 @@ func (h *handler) enforceAppAccess(w http.ResponseWriter, r *http.Request, sessi
 	if !decision.Allowed {
 		_ = h.backend.Audit(r.Context(), session.User.ID, "app_access.denied", r.RemoteAddr, map[string]any{"app_kind": kind, "app_id": id})
 		deny("access_denied", "You do not have access to "+decision.App.Name+". Ask an administrator to assign it to you.")
+		return false
+	}
+	if !methodAllowed(session, decision.Methods) {
+		if !interactive { deny("login_required", decision.App.Name+" requires another sign-in method."); return false }
+		http.Redirect(w, r, h.methodRedirect(next, kind, id, decision.Methods), http.StatusSeeOther)
 		return false
 	}
 	if requirementMet(session, decision.Requirement) { return true }

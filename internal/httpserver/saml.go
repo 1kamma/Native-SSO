@@ -1,6 +1,8 @@
 package httpserver
 
 import (
+	"strconv"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -54,9 +56,62 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) samlSecurity(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, "Security settings saved", func(s domain.Session) error {
+	h.samlSPAction(w, r, "Security settings saved", func(s domain.Session) error {
 		return h.backend.SetSAMLServiceProviderSecurity(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("slo_url"), r.FormValue("signing_cert"), r.RemoteAddr)
 	})
+}
+
+// samlUpdate edits a provider's name, entity ID, ACS URLs and NameID format.
+func (h *handler) samlUpdate(w http.ResponseWriter, r *http.Request) {
+	h.samlSPAction(w, r, "SAML application updated", func(s domain.Session) error {
+		return h.backend.UpdateSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("entity_id"), r.FormValue("name"), strings.Fields(r.FormValue("acs_urls")), r.FormValue("name_id_format"), r.RemoteAddr)
+	})
+}
+
+// samlAttributes adds, replaces or removes an attribute released to a provider.
+func (h *handler) samlAttributes(w http.ResponseWriter, r *http.Request) {
+	h.samlSPAction(w, r, "Attribute mapping saved", func(s domain.Session) error {
+		if r.FormValue("action") == "delete" {
+			return h.backend.DeleteSAMLAttributeMapping(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("attribute"), r.RemoteAddr)
+		}
+		return h.backend.SetSAMLAttributeMapping(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("attribute"), r.FormValue("source"), r.FormValue("value"), r.RemoteAddr)
+	})
+}
+
+// samlSPAction runs a change to one service provider. Providers are managed on
+// the Applications page, so the result is shown there.
+func (h *handler) samlSPAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error) {
+	h.samlSPActionTo(w, r, msg, run, func() string { return "/admin/applications#saml-" + url.PathEscape(r.FormValue("id")) })
+}
+
+func (h *handler) samlSPActionTo(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error, next func() string) {
+	session, allowed, err := h.permission(r, "applications.write")
+	if err != nil { h.internalError(w, err); return }
+	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err = run(session); err != nil {
+		data, pageErr := h.applicationsData(r, session)
+		if pageErr != nil { h.internalError(w, pageErr); return }
+		data.Error = err.Error()
+		w.WriteHeader(http.StatusBadRequest)
+		h.render(w, "applications.html", data)
+		return
+	}
+	if msg != "" { h.flash(w, msg) }
+	http.Redirect(w, r, next(), http.StatusSeeOther)
+}
+
+// samlIdPDetails adds the identity provider's addresses and signing
+// certificate, which every service provider is configured with.
+func (h *handler) samlIdPDetails(ctx context.Context, data *page) {
+	data.MetadataURL, data.SAMLEnabled = h.config.Issuer+"/saml/metadata", h.config.SAMLEnabled
+	// The signing certificate is public (it is in the metadata); show it for providers that want it pasted.
+	if identity, idErr := h.backend.SAMLIdentity(ctx); idErr == nil && len(identity.CertDER) > 0 {
+		data.SAMLCertPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.CertDER}))
+		sum := sha256.Sum256(identity.CertDER)
+		parts := make([]string, len(sum))
+		for i, b := range sum { parts[i] = fmt.Sprintf("%02X", b) }
+		data.SAMLCertSHA256 = strings.Join(parts, ":")
+	}
 }
 
 type samlPost struct{ ACS, Response, RelayState string }
@@ -98,7 +153,12 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), req.Issuer)
 	if err != nil { http.Error(w, "unknown service provider", http.StatusBadRequest); return }
 	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
-	if req.ACSURL != "" && req.ACSURL != sp.ACSURL { http.Error(w, "AssertionConsumerServiceURL does not match the registration", http.StatusBadRequest); return }
+	// The response goes to the ACS URL the request names, if it is registered, or to the default one.
+	acsURL := sp.ACSURL
+	if req.ACSURL != "" {
+		if !containsString(sp.ACSURLs, req.ACSURL) { http.Error(w, "AssertionConsumerServiceURL does not match the registration", http.StatusBadRequest); return }
+		acsURL = req.ACSURL
+	}
 	// keep the query exactly as received so a redirect-binding signature still verifies after sign-in
 	next := "/saml/sso?" + r.URL.RawQuery
 	if r.Method == http.MethodPost { next = "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode() }
@@ -112,7 +172,7 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		if req.IsPassive { http.Error(w, "authentication required", http.StatusForbidden); return }
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
+		http.Redirect(w, r, h.loginURL(r.Context(), next, domain.AppSAML, sp.ID), http.StatusSeeOther)
 		return
 	}
 	if !h.enforceAppAccess(w, r, session, domain.AppSAML, sp.ID, next, !req.IsPassive, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) { return }
@@ -121,10 +181,7 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	groups, err := h.backend.UserGroupNames(r.Context(), session.User.ID)
 	if err != nil { h.internalError(w, err); return }
 	user := session.User
-	attrs := map[string][]string{"uid": {user.Username}, "displayName": {user.DisplayName}}
-	order := []string{"uid", "displayName"}
-	if user.Email != "" { attrs["email"] = []string{user.Email}; order = append(order, "email") }
-	if len(groups) > 0 { attrs["groups"] = groups; order = append(order, "groups") }
+	attrs, order := samlAttributes(user, groups, sp.Attributes)
 	nameID, format := user.ID, saml.NameIDPersistent
 	if sp.NameIDFormat == "email" {
 		if user.Email == "" { http.Error(w, "this account has no email address, which this service provider requires", http.StatusForbidden); return }
@@ -133,17 +190,17 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	index := make([]byte, 16)
 	_, _ = rand.Read(index)
 	response, err := identity.SignedResponse(saml.Assertion{
-		Issuer: h.config.Issuer + "/saml/metadata", Audience: sp.EntityID, Recipient: sp.ACSURL, InResponseTo: req.ID,
+		Issuer: h.config.Issuer + "/saml/metadata", Audience: sp.EntityID, Recipient: acsURL, InResponseTo: req.ID,
 		NameID: nameID, NameIDFormat: format, SessionIndex: "_" + hex.EncodeToString(index), AuthnInstant: session.AuthenticatedAt,
 		Attributes: attrs, AttributeOrder: order,
 	}, time.Now())
 	if err != nil { h.internalError(w, err); return }
 	_ = h.backend.Audit(r.Context(), user.ID, "saml.assertion_issued", r.RemoteAddr, map[string]any{"sp": sp.EntityID})
-	acs, _ := url.Parse(sp.ACSURL)
+	acs, _ := url.Parse(acsURL)
 	// The page must be allowed to post to the SP; every other page keeps form-action 'self'.
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; form-action "+acs.Scheme+"://"+acs.Host+"; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("Cache-Control", "no-store")
-	h.render(w, "saml_post.html", page{Title: "Signing you in", SAMLPost: &samlPost{ACS: sp.ACSURL, Response: base64.StdEncoding.EncodeToString(response), RelayState: relay}})
+	h.render(w, "saml_post.html", page{Title: "Signing you in", SAMLPost: &samlPost{ACS: acsURL, Response: base64.StdEncoding.EncodeToString(response), RelayState: relay}})
 }
 
 func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, error) {
@@ -151,19 +208,8 @@ func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, 
 	if err != nil { return page{}, err }
 	staged, err := h.backend.SAMLKeyStatus(r.Context())
 	if err != nil { return page{}, err }
-	data := page{Title: "SAML", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, MetadataURL: h.config.Issuer + "/saml/metadata", SAMLStaged: staged, SAMLEnabled: h.config.SAMLEnabled}
-	// The signing certificate is public (it is in the metadata); show it for providers that want it pasted.
-	if identity, idErr := h.backend.SAMLIdentity(r.Context()); idErr == nil && len(identity.CertDER) > 0 {
-		data.SAMLCertPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.CertDER}))
-		sum := sha256.Sum256(identity.CertDER)
-		parts := make([]string, len(sum))
-		for i, b := range sum { parts[i] = fmt.Sprintf("%02X", b) }
-		data.SAMLCertSHA256 = strings.Join(parts, ":")
-	}
-	if created := r.URL.Query().Get("created"); created != "" {
-		for i := range providers { if providers[i].ID == created { data.SAMLCreated = &providers[i] } }
-	}
-	if err = h.attachAccess(r, session, "/admin/saml", &data); err != nil { return page{}, err }
+	data := page{Title: "SAML identity provider", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, SAMLStaged: staged}
+	h.samlIdPDetails(r.Context(), &data)
 	return data, nil
 }
 
@@ -197,23 +243,25 @@ func (h *handler) samlActionTo(w http.ResponseWriter, r *http.Request, msg strin
 
 func (h *handler) samlCreate(w http.ResponseWriter, r *http.Request) {
 	entityID := strings.TrimSpace(r.FormValue("entity_id"))
-	h.samlActionTo(w, r, "SAML provider created", func(s domain.Session) error {
-		return h.backend.CreateSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("entity_id"), r.FormValue("name"), r.FormValue("acs_url"), r.FormValue("name_id_format"), r.RemoteAddr)
+	acs := r.FormValue("acs_urls")
+	if acs == "" { acs = r.FormValue("acs_url") }
+	h.samlSPActionTo(w, r, "SAML application created", func(s domain.Session) error {
+		return h.backend.CreateSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("entity_id"), r.FormValue("name"), acs, r.FormValue("name_id_format"), r.RemoteAddr)
 	}, func() string {
 		// Show the new provider's connection details right after it is registered.
-		if sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), entityID); err == nil { return "/admin/saml?created=" + url.QueryEscape(sp.ID) + "#endpoints" }
-		return "/admin/saml"
+		if sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), entityID); err == nil { return "/admin/applications?saml_created=" + url.QueryEscape(sp.ID) + "#saml-" + url.PathEscape(sp.ID) }
+		return "/admin/applications"
 	})
 }
 
 func (h *handler) samlStatus(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, "SAML provider updated", func(s domain.Session) error {
+	h.samlSPAction(w, r, "SAML application updated", func(s domain.Session) error {
 		return h.backend.SetSAMLServiceProviderActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr)
 	})
 }
 
 func (h *handler) samlDelete(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, "SAML provider deleted", func(s domain.Session) error { return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.samlSPAction(w, r, "SAML application deleted", func(s domain.Session) error { return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
 }
 
 func (h *handler) samlKeyStage(w http.ResponseWriter, r *http.Request) {
@@ -247,4 +295,43 @@ func (h *handler) oidcKeyImport(w http.ResponseWriter, r *http.Request) {
 		_, err := h.backend.ImportSigningKey(r.Context(), s.User.ID, r.FormValue("private_key"), r.RemoteAddr)
 		return err
 	})
+}
+
+// samlAttributes builds the attributes of an assertion. Without mappings the
+// default set is sent: uid, displayName, email and groups. With mappings only
+// the mapped attributes are sent; empty values are left out.
+func samlAttributes(user domain.User, groups []string, mappings []domain.SAMLAttributeMapping) (map[string][]string, []string) {
+	attrs := map[string][]string{}
+	var order []string
+	add := func(name string, values ...string) {
+		var kept []string
+		for _, v := range values { if v != "" { kept = append(kept, v) } }
+		if len(kept) == 0 { return }
+		if _, seen := attrs[name]; !seen { order = append(order, name) }
+		attrs[name] = kept
+	}
+	if len(mappings) == 0 {
+		add("uid", user.Username)
+		add("displayName", user.DisplayName)
+		add("email", user.Email)
+		add("groups", groups...)
+		return attrs, order
+	}
+	for _, m := range mappings {
+		switch m.Source {
+		case "user_id": add(m.Attribute, user.ID)
+		case "username": add(m.Attribute, user.Username)
+		case "email": add(m.Attribute, user.Email)
+		case "display_name": add(m.Attribute, user.DisplayName)
+		case "is_admin": add(m.Attribute, strconv.FormatBool(user.IsAdmin))
+		case "groups": add(m.Attribute, groups...)
+		case "static": add(m.Attribute, m.Value)
+		}
+	}
+	return attrs, order
+}
+
+func containsString(list []string, value string) bool {
+	for _, item := range list { if item == value { return true } }
+	return false
 }

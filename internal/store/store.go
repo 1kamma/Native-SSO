@@ -171,14 +171,23 @@ func (s *Store) AuthenticateInteractive(ctx context.Context, username, rawPasswo
 }
 
 func (s *Store) CreateSession(ctx context.Context, userID string, lifetime time.Duration, remote string) (string, string, error) {
-	return s.createSession(ctx,userID,lifetime,remote,"password",false)
+	return s.createSession(ctx,userID,lifetime,remote,"password",false,"password")
+}
+
+// CreateSourcedSession opens a session and records how the user signed in
+// (see domain.Session.Source), so applications can accept only some methods.
+// assured marks a sign-in that already included a second factor.
+func (s *Store) CreateSourcedSession(ctx context.Context, userID string, lifetime time.Duration, remote, method, source string, assured bool) (string, string, error) {
+	if source == "" { source = "password" }
+	return s.createSession(ctx, userID, lifetime, remote, method, assured, source)
 }
 
 func (s *Store) CreateAssuredSession(ctx context.Context,userID string,lifetime time.Duration,remote,method string)(string,string,error){
-	return s.createSession(ctx,userID,lifetime,remote,method,true)
+	source:="password";if method=="passkey"{source="passkey"}
+	return s.createSession(ctx,userID,lifetime,remote,method,true,source)
 }
 
-func (s *Store) createSession(ctx context.Context,userID string,lifetime time.Duration,remote,method string,assured bool)(string,string,error){
+func (s *Store) createSession(ctx context.Context,userID string,lifetime time.Duration,remote,method string,assured bool,source string)(string,string,error){
 	token, err := randomToken(32); if err != nil { return "", "", err }
 	csrf, err := randomToken(32); if err != nil { return "", "", err }
 	digest := sha256.Sum256([]byte(token))
@@ -186,8 +195,9 @@ func (s *Store) createSession(ctx context.Context,userID string,lifetime time.Du
 	_,err=tx.ExecContext(ctx,s.query(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at) VALUES($1,$2,$3,$4)`),digest[:],userID,csrf,time.Now().UTC().Add(lifetime));if err!=nil{return "","",err}
 	var mfaAt any;if assured{mfaAt=time.Now().UTC()}
 	_,err=tx.ExecContext(ctx,s.query(`INSERT INTO session_assurance(session_hash,auth_method,mfa_at) VALUES($1,$2,$3)`),digest[:],method,mfaAt);if err!=nil{return "","",err}
+	if _,err=tx.ExecContext(ctx,s.query(`INSERT INTO session_sources(session_hash,source) VALUES($1,$2)`),digest[:],source);err!=nil{return "","",err}
 	if err=tx.Commit();err!=nil{return "","",err}
-	_ = s.Audit(ctx, userID, "auth.login", remote, map[string]any{"method":method,"mfa":assured})
+	_ = s.Audit(ctx, userID, "auth.login", remote, map[string]any{"method":method,"mfa":assured,"source":source})
 	return token, csrf, err
 }
 
@@ -196,9 +206,11 @@ func (s *Store) Session(ctx context.Context, token string) (domain.Session, erro
 	var authenticatedAt *time.Time
 	var sessionCreatedAt time.Time
 	digest := sha256.Sum256([]byte(token))
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,s.csrf_token,s.expires_at,COALESCE(a.auth_method,'unknown'),a.authenticated_at,s.created_at,a.mfa_at FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN session_assurance a ON a.session_hash=s.token_hash WHERE s.token_hash=$1 AND s.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
-		Scan(&session.User.ID, &session.User.Username, &session.User.Email, &session.User.DisplayName, &session.User.IsAdmin, &session.User.Active, &session.User.CreatedAt, &session.CSRFToken, &session.ExpiresAt, &session.AuthMethod, &authenticatedAt, &sessionCreatedAt, &session.MFAAt)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,s.csrf_token,s.expires_at,COALESCE(a.auth_method,'unknown'),a.authenticated_at,s.created_at,a.mfa_at,COALESCE(src.source,'') FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN session_assurance a ON a.session_hash=s.token_hash LEFT JOIN session_sources src ON src.session_hash=s.token_hash WHERE s.token_hash=$1 AND s.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
+		Scan(&session.User.ID, &session.User.Username, &session.User.Email, &session.User.DisplayName, &session.User.IsAdmin, &session.User.Active, &session.User.CreatedAt, &session.CSRFToken, &session.ExpiresAt, &session.AuthMethod, &authenticatedAt, &sessionCreatedAt, &session.MFAAt, &session.Source)
 	if err == nil {
+		// Sessions opened before sign-in sources were recorded.
+		if session.Source == "" { session.Source = "password"; if session.AuthMethod == "passkey" { session.Source = "passkey" } }
 		session.AuthenticatedAt = sessionCreatedAt
 		if authenticatedAt != nil { session.AuthenticatedAt = *authenticatedAt }
 	}

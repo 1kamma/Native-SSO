@@ -548,3 +548,21 @@ CREATE TABLE IF NOT EXISTS oidc_client_consent (
     skip_consent BOOLEAN NOT NULL DEFAULT false
 );
 INSERT INTO nativesso_schema(version) VALUES (48) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS session_sources (
+    session_hash bytea PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE, source TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mfa_challenge_sources (
+    token_hash bytea PRIMARY KEY REFERENCES mfa_login_challenges(token_hash) ON DELETE CASCADE, source TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_signin_methods (
+    app_kind TEXT NOT NULL, app_id TEXT NOT NULL, method TEXT NOT NULL, PRIMARY KEY (app_kind, app_id, method)
+);
+CREATE TABLE IF NOT EXISTS saml_sp_acs_urls (
+    sp_id TEXT NOT NULL REFERENCES saml_service_providers(id) ON DELETE CASCADE, url TEXT NOT NULL,
+    position INTEGER NOT NULL, PRIMARY KEY (sp_id, url)
+);
+CREATE TABLE IF NOT EXISTS saml_attribute_mappings (
+    sp_id TEXT NOT NULL REFERENCES saml_service_providers(id) ON DELETE CASCADE, attribute TEXT NOT NULL,
+    source TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', PRIMARY KEY (sp_id, attribute)
+);
+INSERT INTO nativesso_schema(version) VALUES (49) ON CONFLICT (version) DO NOTHING;

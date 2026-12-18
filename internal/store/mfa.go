@@ -101,23 +101,30 @@ func (s *Store) DisableMFA(ctx context.Context, userID, code, remote string) err
 	return s.Audit(ctx, userID, "mfa.disabled", remote, map[string]any{})
 }
 
-func (s *Store) CreateMFAChallenge(ctx context.Context, userID, next string, lifetime time.Duration) (string, error) {
+// CreateMFAChallenge starts the second-factor step of a sign-in. source is how
+// the first factor was given; the session opened afterwards records it.
+func (s *Store) CreateMFAChallenge(ctx context.Context, userID, next, source string, lifetime time.Duration) (string, error) {
 	token, err := randomToken(32); if err != nil { return "", err }; digest := sha256.Sum256([]byte(token))
+	if source == "" { source = "password" }
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM mfa_login_challenges WHERE expires_at<=CURRENT_TIMESTAMP`)
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO mfa_login_challenges(token_hash,user_id,next_path,expires_at) VALUES($1,$2,$3,$4)`), digest[:], userID, next, time.Now().UTC().Add(lifetime))
-	return token, err
+	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return "", err }; defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO mfa_login_challenges(token_hash,user_id,next_path,expires_at) VALUES($1,$2,$3,$4)`), digest[:], userID, next, time.Now().UTC().Add(lifetime)); err != nil { return "", err }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO mfa_challenge_sources(token_hash,source) VALUES($1,$2)`), digest[:], source); err != nil { return "", err }
+	return token, tx.Commit()
 }
 
-func (s *Store) CompleteMFAChallenge(ctx context.Context, token, code, remote string) (domain.User, string, error) {
-	var user domain.User; var next string
+func (s *Store) CompleteMFAChallenge(ctx context.Context, token, code, remote string) (domain.User, string, string, error) {
+	var user domain.User; var next, source string
 	digest := sha256.Sum256([]byte(token))
+	_ = s.db.QueryRowContext(ctx, s.query(`SELECT source FROM mfa_challenge_sources WHERE token_hash=$1`), digest[:]).Scan(&source)
+	if source == "" { source = "password" }
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,c.next_path FROM mfa_login_challenges c JOIN users u ON u.id=c.user_id WHERE c.token_hash=$1 AND c.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &next)
-	if err != nil { return domain.User{}, "", fmt.Errorf("verification challenge expired") }
-	if err = s.VerifySecondFactor(ctx, user.ID, code); err != nil { return domain.User{}, "", err }
-	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM mfa_login_challenges WHERE token_hash=$1`), digest[:]); if err != nil { return domain.User{}, "", err }
-	changed, err := result.RowsAffected(); if err != nil || changed != 1 { return domain.User{}, "", fmt.Errorf("verification challenge expired") }
+	if err != nil { return domain.User{}, "", "", fmt.Errorf("verification challenge expired") }
+	if err = s.VerifySecondFactor(ctx, user.ID, code); err != nil { return domain.User{}, "", "", err }
+	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM mfa_login_challenges WHERE token_hash=$1`), digest[:]); if err != nil { return domain.User{}, "", "", err }
+	changed, err := result.RowsAffected(); if err != nil || changed != 1 { return domain.User{}, "", "", fmt.Errorf("verification challenge expired") }
 	_ = s.Audit(ctx, user.ID, "auth.mfa_verified", remote, map[string]any{})
-	return user, next, nil
+	return user, next, source, nil
 }
 
 func (s *Store) encryptMFASecret(userID string, value []byte) ([]byte, []byte, error) {

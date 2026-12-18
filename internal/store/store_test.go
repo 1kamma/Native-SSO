@@ -49,10 +49,15 @@ func TestSQLiteTOTPRecoveryAndLoginChallenge(t *testing.T) {
 	if err = database.VerifySecondFactor(ctx, admin.ID, activationCode); err == nil { t.Fatal("reused enrollment TOTP code") }
 	if err = database.VerifySecondFactor(ctx, admin.ID, recovery[0]); err != nil { t.Fatal(err) }
 	if err = database.VerifySecondFactor(ctx, admin.ID, recovery[0]); err == nil { t.Fatal("reused recovery code") }
-	challenge, err := database.CreateMFAChallenge(ctx, admin.ID, "/admin", time.Minute); if err != nil { t.Fatal(err) }
-	verified, next, err := database.CompleteMFAChallenge(ctx, challenge, recovery[1], "127.0.0.1:1234")
-	if err != nil || verified.ID != admin.ID || next != "/admin" { t.Fatalf("challenge: %#v %q %v", verified, next, err) }
-	if _, _, err = database.CompleteMFAChallenge(ctx, challenge, recovery[2], "127.0.0.1:1234"); err == nil { t.Fatal("reused login challenge") }
+	// The challenge remembers how the first factor was given, for the session opened after it.
+	challenge, err := database.CreateMFAChallenge(ctx, admin.ID, "/admin", "social:abc", time.Minute); if err != nil { t.Fatal(err) }
+	verified, next, source, err := database.CompleteMFAChallenge(ctx, challenge, recovery[1], "127.0.0.1:1234")
+	if err != nil || verified.ID != admin.ID || next != "/admin" || source != "social:abc" { t.Fatalf("challenge: %#v %q %q %v", verified, next, source, err) }
+	token, _, err := database.CreateSourcedSession(ctx, admin.ID, time.Hour, "", "totp", source, true); if err != nil { t.Fatal(err) }
+	if session, sessionErr := database.Session(ctx, token); sessionErr != nil || session.Source != "social:abc" || session.AuthMethod != "totp" || session.MFAAt == nil { t.Fatalf("session: %#v %v", session, sessionErr) }
+	if token, _, err = database.CreateAssuredSession(ctx, admin.ID, time.Hour, "", "passkey"); err != nil { t.Fatal(err) }
+	if session, sessionErr := database.Session(ctx, token); sessionErr != nil || session.Source != "passkey" { t.Fatalf("passkey session: %#v %v", session, sessionErr) }
+	if _, _, _, err = database.CompleteMFAChallenge(ctx, challenge, recovery[2], "127.0.0.1:1234"); err == nil { t.Fatal("reused login challenge") }
 	if err = database.DisableMFA(ctx, admin.ID, recovery[2], "127.0.0.1:1234"); err != nil { t.Fatal(err) }
 	status, err = database.MFAStatus(ctx, admin.ID); if err != nil || status.Enabled { t.Fatalf("disabled status: %#v %v", status, err) }
 }
@@ -100,8 +105,8 @@ func TestPostgresTOTPRecoveryAndLoginChallenge(t *testing.T) {
 	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(encoded); if err != nil { t.Fatal(err) }
 	recovery, err := database.ActivateTOTP(ctx, admin.ID, mfa.Code(secret, time.Now().UTC()), "127.0.0.1:1234")
 	if err != nil || len(recovery) != 10 { t.Fatalf("activation: %#v %v", recovery, err) }
-	challenge, err := database.CreateMFAChallenge(ctx, admin.ID, "/admin", time.Minute); if err != nil { t.Fatal(err) }
-	verified, next, err := database.CompleteMFAChallenge(ctx, challenge, recovery[0], "127.0.0.1:1234")
+	challenge, err := database.CreateMFAChallenge(ctx, admin.ID, "/admin", "password", time.Minute); if err != nil { t.Fatal(err) }
+	verified, next, _, err := database.CompleteMFAChallenge(ctx, challenge, recovery[0], "127.0.0.1:1234")
 	if err != nil || verified.ID != admin.ID || next != "/admin" { t.Fatalf("challenge: %#v %q %v", verified, next, err) }
 	status, err := database.MFAStatus(ctx, admin.ID); if err != nil || !status.Enabled || status.RecoveryCodes != 9 { t.Fatalf("status: %#v %v", status, err) }
 }

@@ -23,7 +23,7 @@ var socialErrorMessages = map[string]string{
 func (h *handler) withSocial(r *http.Request, p page) page {
 	if sources, err := h.backend.ListSocialSources(r.Context(), true); err == nil { p.SocialSources = sources }
 	if sources, err := h.backend.ListSAMLSources(r.Context(), true); err == nil { p.SAMLSources = sources }
-	return p
+	return h.loginFilter(r, p)
 }
 
 func (h *handler) socialRedirectURI() string { return h.config.Issuer + "/login/social/callback" }
@@ -96,7 +96,7 @@ func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 	case err == store.ErrSocialDisabled: fail("social_disabled", nil); return
 	default: h.internalError(w, err); return
 	}
-	h.finishLogin(w, r, user, st.Next, func(message string) {
+	h.finishLogin(w, r, user, st.Next, "social:"+src.ID, func(message string) {
 		http.Redirect(w, r, "/login?error=social_failed", http.StatusSeeOther)
 	})
 }

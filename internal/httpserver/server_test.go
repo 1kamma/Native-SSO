@@ -244,8 +244,17 @@ func (fakeBackend) BeginTOTPEnrollment(context.Context, string, string) (string,
 func (fakeBackend) ActivateTOTP(context.Context, string, string, string) ([]string, error) { return nil, nil }
 func (fakeBackend) VerifySecondFactor(context.Context, string, string) error { return nil }
 func (fakeBackend) DisableMFA(context.Context, string, string, string) error { return nil }
-func (fakeBackend) CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error) { return "", nil }
-func (fakeBackend) CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, error) { return domain.User{}, "", nil }
+func (fakeBackend) CreateMFAChallenge(context.Context, string, string, string, time.Duration) (string, error) { return "", nil }
+func (fakeBackend) CreateSourcedSession(context.Context, string, time.Duration, string, string, string, bool) (string, string, error) { return "", "", nil }
+func (fakeBackend) PasswordSource(context.Context, string) string { return "password" }
+func (fakeBackend) SignInMethods(context.Context) ([]domain.SignInMethod, error) { return nil, nil }
+func (fakeBackend) AppAccess(context.Context, string, string) (domain.AppAccess, error) { return domain.AppAccess{}, nil }
+func (fakeBackend) SetAppSignInMethods(context.Context, string, string, string, []string, string) error { return nil }
+func (fakeBackend) SAMLServiceProvider(context.Context, string) (domain.SAMLServiceProvider, error) { return domain.SAMLServiceProvider{}, nil }
+func (fakeBackend) UpdateSAMLServiceProvider(context.Context, string, string, string, string, []string, string, string) error { return nil }
+func (fakeBackend) SetSAMLAttributeMapping(context.Context, string, string, string, string, string, string) error { return nil }
+func (fakeBackend) DeleteSAMLAttributeMapping(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, string, error) { return domain.User{}, "", "", nil }
 func (fakeBackend) CreatePasskeyChallenge(context.Context, string, string, string, time.Duration) (string, error) { return "", nil }
 func (fakeBackend) PasskeyChallenge(context.Context, string, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }
 func (fakeBackend) DeletePasskeyChallenge(context.Context, string) error { return nil }
@@ -298,7 +307,7 @@ func TestOIDCIsDisabledByDefault(t *testing.T) {
 type mfaLoginBackend struct{ fakeBackend }
 func (mfaLoginBackend) AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error) { return domain.User{ID: "user-1", Username: "alice", Active: true}, nil, nil }
 func (mfaLoginBackend) MFAStatus(context.Context, string) (domain.MFAStatus, error) { return domain.MFAStatus{Enabled: true}, nil }
-func (mfaLoginBackend) CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error) { return "opaque-challenge", nil }
+func (mfaLoginBackend) CreateMFAChallenge(context.Context, string, string, string, time.Duration) (string, error) { return "opaque-challenge", nil }
 
 func TestPasswordLoginRedirectsToMFAChallenge(t *testing.T) {
 	form := url.Values{"csrf": {"csrf-token"}, "username": {"alice"}, "password": {"password"}, "next": {"/admin"}}

@@ -56,7 +56,7 @@ func TestApplicationPagesShowConnectionDetails(t *testing.T) {
 	resp, _ = f.post("/admin/saml", url.Values{"name": {"Payroll"}, "entity_id": {"https://payroll.example/sp"}, "acs_url": {"https://payroll.example/acs"}, "name_id_format": {"email"}})
 	if resp.StatusCode != http.StatusSeeOther { t.Fatalf("SAML register status %d", resp.StatusCode) }
 	location := resp.Header.Get("Location")
-	if !strings.HasPrefix(location, "/admin/saml?created=") { t.Fatalf("redirect %q", location) }
+	if !strings.HasPrefix(location, "/admin/applications?saml_created=") { t.Fatalf("redirect %q", location) }
 	_, page = f.page(location)
 	if !strings.Contains(page, "Payroll registered") || !strings.Contains(page, "<code>https://payroll.example/acs</code>") || strings.Count(page, "<code>"+f.issuer+"/saml/sso</code>") < 2 {
 		t.Error("new service provider notice is missing its details")

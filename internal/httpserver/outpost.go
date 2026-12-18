@@ -166,7 +166,7 @@ func (h *handler) outpostStart(w http.ResponseWriter, r *http.Request) {
 func (h *handler) outpostAuthorize(w http.ResponseWriter, r *http.Request) {
 	if iu, err := url.Parse(h.config.Issuer); err != nil || !strings.EqualFold(iu.Host, r.Host) { http.NotFound(w, r); return }
 	session, signedIn := currentSession(r)
-	if !signedIn { http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther); return }
+	if !signedIn { http.Redirect(w, r, h.loginURL(r.Context(), r.URL.RequestURI(), domain.AppProxy, r.URL.Query().Get("app")), http.StatusSeeOther); return }
 	app, err := h.backend.ProxyAppByID(r.Context(), r.URL.Query().Get("app"))
 	if err != nil { http.NotFound(w, r); return }
 	if !h.enforceAppAccess(w, r, session, domain.AppProxy, app.ID, r.URL.RequestURI(), true, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) { return }

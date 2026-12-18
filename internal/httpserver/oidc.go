@@ -106,11 +106,11 @@ func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 		query.Del("prompt")
 		if maxAge >= 0 { query.Del("max_age") }
 		next.RawQuery = query.Encode()
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(next.RequestURI()), http.StatusSeeOther)
+		http.Redirect(w, r, h.loginURL(r.Context(), next.RequestURI(), domain.AppOIDC, client.ID), http.StatusSeeOther)
 		return
 	}
 	if !ok {
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+		http.Redirect(w, r, h.loginURL(r.Context(), r.URL.RequestURI(), domain.AppOIDC, client.ID), http.StatusSeeOther)
 		return
 	}
 	if !h.enforceAppAccess(w, r, session, domain.AppOIDC, client.ID, r.URL.RequestURI(), !promptNone, reply) { return }
@@ -266,11 +266,30 @@ func (h *handler) applications(w http.ResponseWriter, r *http.Request) {
 	session, scope, err := h.scoped(r, "applications.read", "application")
 	if err != nil { h.internalError(w, err); return }
 	if !scope.Any() { h.rejectAdmin(w, r, session); return }
-	clients, err := h.visibleClients(r, scope)
+	data, err := h.applicationsData(r, session)
 	if err != nil { h.internalError(w, err); return }
-	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
-	if err = h.attachAccess(r, session, "/admin/applications", &data); err != nil { h.internalError(w, err); return }
+	if created := r.URL.Query().Get("saml_created"); created != "" {
+		for i := range data.SAMLProviders { if data.SAMLProviders[i].ID == created { data.SAMLCreated = &data.SAMLProviders[i] } }
+	}
 	h.render(w, "applications.html", data)
+}
+
+// applicationsData builds the Applications page: the OIDC clients the caller
+// may read and, for callers with access to every application, the SAML
+// service providers with the identity provider's connection details.
+func (h *handler) applicationsData(r *http.Request, session domain.Session) (page, error) {
+	scope, err := h.backend.ScopeFor(r.Context(), session.User.ID, "applications.read", "application")
+	if err != nil { return page{}, err }
+	clients, err := h.visibleClients(r, scope)
+	if err != nil { return page{}, err }
+	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
+	if scope.All {
+		if data.SAMLProviders, err = h.backend.ListSAMLServiceProviders(r.Context()); err != nil { return page{}, err }
+		if data.SAMLWrite, err = h.backend.HasPermission(r.Context(), session.User.ID, "applications.write"); err != nil { return page{}, err }
+		h.samlIdPDetails(r.Context(), &data)
+	}
+	if err = h.attachAccess(r, session, "/admin/applications", &data); err != nil { return page{}, err }
+	return data, nil
 }
 
 func (h *handler) visibleClients(r *http.Request, scope domain.Scope) ([]domain.OIDCClient, error) {
@@ -287,11 +306,9 @@ func (h *handler) createApplication(w http.ResponseWriter, r *http.Request) {
 	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
 	confidential := r.FormValue("client_type") == "confidential"
 	client, secret, err := h.backend.CreateOIDCClient(r.Context(), session.User.ID, r.FormValue("name"), strings.Fields(r.FormValue("redirect_uris")), confidential, r.RemoteAddr)
-	clients, listErr := h.backend.ListOIDCClients(r.Context())
+	data, listErr := h.applicationsData(r, session)
 	if listErr != nil { h.internalError(w, listErr); return }
-	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
 	if err != nil { data.Error = err.Error() } else { data.Client, data.ClientSecret = &client, secret }
-	_ = h.attachAccess(r, session, "/admin/applications", &data)
 	h.render(w, "applications.html", data)
 }
 
@@ -313,17 +330,14 @@ func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
 	default: err = fmt.Errorf("unknown action")
 	}
 	if err == nil && newSecret == "" { h.flash(w, "Application updated"); http.Redirect(w, r, "/admin/applications", http.StatusSeeOther); return }
-	readScope, _ := h.backend.ScopeFor(r.Context(), session.User.ID, "applications.read", "application")
-	clients, listErr := h.visibleClients(r, readScope)
+	data, listErr := h.applicationsData(r, session)
 	if listErr != nil { h.internalError(w, listErr); return }
-	data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken}
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		data.Error = err.Error()
 	} else {
-		for i := range clients { if clients[i].ID == id { data.Client, data.ClientSecret = &clients[i], newSecret } }
+		for i := range data.Clients { if data.Clients[i].ID == id { data.Client, data.ClientSecret = &data.Clients[i], newSecret } }
 	}
-	_ = h.attachAccess(r, session, "/admin/applications", &data)
 	h.render(w, "applications.html", data)
 }
 
@@ -339,12 +353,10 @@ func (h *handler) setClaimMapping(w http.ResponseWriter, r *http.Request) {
 		err = h.backend.SetClaimMapping(r.Context(), session.User.ID, r.FormValue("client_id"), r.FormValue("claim"), r.FormValue("source"), r.FormValue("value"), r.RemoteAddr)
 	}
 	if err != nil {
-		readScope, _ := h.backend.ScopeFor(r.Context(), session.User.ID, "applications.read", "application")
-		clients, listErr := h.visibleClients(r, readScope)
+		data, listErr := h.applicationsData(r, session)
 		if listErr != nil { h.internalError(w, listErr); return }
+		data.Error = err.Error()
 		w.WriteHeader(http.StatusBadRequest)
-		data := page{Title: "Applications", User: &session.User, Clients: clients, CSRF: session.CSRFToken, Error: err.Error()}
-		_ = h.attachAccess(r, session, "/admin/applications", &data)
 		h.render(w, "applications.html", data)
 		return
 	}

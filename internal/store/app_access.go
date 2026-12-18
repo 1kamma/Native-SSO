@@ -67,6 +67,7 @@ func (s *Store) AppAccess(ctx context.Context, kind, id string) (domain.AppAcces
 		if err = rows.Scan(&item.SubjectKind, &item.SubjectID, &item.SubjectName); err != nil { return domain.AppAccess{}, err }
 		access.Assignments = append(access.Assignments, item)
 	}
+	if access.Methods, err = s.appSignInMethods(ctx, kind, id); err != nil { return domain.AppAccess{}, err }
 	sort.SliceStable(access.Assignments, func(i, j int) bool {
 		if access.Assignments[i].SubjectKind != access.Assignments[j].SubjectKind { return access.Assignments[i].SubjectKind == "group" }
 		return strings.ToLower(access.Assignments[i].SubjectName) < strings.ToLower(access.Assignments[j].SubjectName)
@@ -129,7 +130,7 @@ func (s *Store) RemoveAppAssignment(ctx context.Context, actorID, kind, id, subj
 func (s *Store) deleteAppAccess(ctx context.Context, exec interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, kind, id string) error {
-	for _, table := range []string{"app_access_assignments", "app_access_settings"} {
+	for _, table := range []string{"app_access_assignments", "app_access_settings", "app_signin_methods"} {
 		if _, err := exec.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE app_kind=$1 AND app_id=$2`), kind, id); err != nil { return err }
 	}
 	return nil
@@ -144,7 +145,7 @@ func (s *Store) CheckAppAccess(ctx context.Context, userID, kind, id string) (do
 }
 
 func (s *Store) decide(ctx context.Context, userID string, access domain.AppAccess) (domain.AccessDecision, error) {
-	decision := domain.AccessDecision{App: access.AppRef, Restricted: access.Restricted, Requirement: access.Requirement}
+	decision := domain.AccessDecision{App: access.AppRef, Restricted: access.Restricted, Requirement: access.Requirement, Methods: access.Methods}
 	var active bool
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT active FROM users WHERE id=$1`), userID).Scan(&active); err != nil {
 		if errors.Is(err, sql.ErrNoRows) { return decision, fmt.Errorf("user not found") }
@@ -200,4 +201,74 @@ func (s *Store) UserAppAccess(ctx context.Context, userID string) ([]domain.Acce
 		result = append(result, decision)
 	}
 	return result, nil
+}
+
+func (s *Store) appSignInMethods(ctx context.Context, kind, id string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT method FROM app_signin_methods WHERE app_kind=$1 AND app_id=$2 ORDER BY method`), kind, id)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var method string
+		if err = rows.Scan(&method); err != nil { return nil, err }
+		out = append(out, method)
+	}
+	return out, rows.Err()
+}
+
+// SignInMethods lists every way a user can sign in to NativeSSO, for choosing
+// which ones an application accepts: local password, passkey, and each LDAP,
+// RADIUS, social and SAML source.
+func (s *Store) SignInMethods(ctx context.Context) ([]domain.SignInMethod, error) {
+	methods := []domain.SignInMethod{{ID: "password", Label: "Password (local accounts)"}, {ID: "passkey", Label: "Passkey (WebAuthn)"}}
+	ldap, err := s.ListLDAPSources(ctx)
+	if err != nil { return nil, err }
+	for _, src := range ldap { methods = append(methods, domain.SignInMethod{ID: "ldap:" + src.ID, Label: "LDAP: " + src.Name}) }
+	radius, err := s.ListRADIUSSources(ctx)
+	if err != nil { return nil, err }
+	for _, src := range radius { methods = append(methods, domain.SignInMethod{ID: "radius:" + src.ID, Label: "RADIUS: " + src.Name}) }
+	social, err := s.ListSocialSources(ctx, false)
+	if err != nil { return nil, err }
+	for _, src := range social { methods = append(methods, domain.SignInMethod{ID: "social:" + src.ID, Label: "Social: " + src.Name}) }
+	samlSources, err := s.ListSAMLSources(ctx, false)
+	if err != nil { return nil, err }
+	for _, src := range samlSources { methods = append(methods, domain.SignInMethod{ID: "saml:" + src.ID, Label: "SAML: " + src.Name}) }
+	return methods, nil
+}
+
+// SetAppSignInMethods limits the sign-in methods an application accepts. An
+// empty list accepts every method.
+func (s *Store) SetAppSignInMethods(ctx context.Context, actorID, kind, id string, methods []string, remote string) error {
+	if _, err := s.App(ctx, kind, id); err != nil { return err }
+	known, err := s.SignInMethods(ctx)
+	if err != nil { return err }
+	valid := map[string]bool{}
+	for _, m := range known { valid[m.ID] = true }
+	seen := map[string]bool{}
+	var clean []string
+	for _, m := range methods {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] { continue }
+		if !valid[m] { return fmt.Errorf("unknown sign-in method %q", m) }
+		seen[m] = true
+		clean = append(clean, m)
+	}
+	sort.Strings(clean)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM app_signin_methods WHERE app_kind=$1 AND app_id=$2`), kind, id); err != nil { return err }
+	for _, m := range clean {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO app_signin_methods(app_kind,app_id,method) VALUES($1,$2,$3)`), kind, id, m); err != nil { return err }
+	}
+	if err = tx.Commit(); err != nil { return err }
+	return s.Audit(ctx, actorID, "app_access.methods_changed", remote, map[string]any{"app_kind": kind, "app_id": id, "methods": clean})
+}
+
+// PasswordSource names what checked a user's password: "ldap:<id>" or
+// "radius:<id>" for directory-backed accounts, otherwise "password".
+func (s *Store) PasswordSource(ctx context.Context, userID string) string {
+	if src, err := s.ExternalLDAPSourceForUser(ctx, userID); err == nil { return "ldap:" + src.ID }
+	if src, err := s.ExternalRADIUSSourceForUser(ctx, userID); err == nil { return "radius:" + src.ID }
+	return "password"
 }

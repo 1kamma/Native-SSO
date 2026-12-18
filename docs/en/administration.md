@@ -137,14 +137,28 @@ the user-facing authorization page for trusted first-party apps; authorization c
 issued immediately without user interaction. When `prompt=consent` is passed the screen is still
 shown. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
 
-### SAML 2.0 identity provider (`/admin/saml`) — `applications.read/write`
-Requires `NATIVESSO_SAML_ENABLED=true`. Give service providers `/saml/metadata`, register each one
-(entity ID, ACS URL, NameID format email/persistent). The page always shows the **Identity provider
-details** for providers configured by hand: IdP entity ID, metadata, single sign-on and single logout
-URLs, NameID formats, and the signing certificate (PEM and SHA-256 fingerprint). After registering a
-provider you land on the same details next to its entity ID and ACS URL. Assertions are signed (RSA-SHA256). Per
-provider you can set a **single logout URL** and a **request-signing certificate** (then unsigned or
-wrongly signed requests are refused). **Signing certificate rotation:** *Stage* a new key (published
+### SAML 2.0 applications (`/admin/applications`) and identity provider (`/admin/saml`) — `applications.read/write`
+Requires `NATIVESSO_SAML_ENABLED=true`. SAML service providers are listed on **Applications** next to
+the OIDC clients (type *SAML*; visible to administrators with `applications.read` on every application).
+Give service providers `/saml/metadata` and register each one: name, entity ID, one or more **ACS URLs**
+(one per line; the first is the default) and NameID format (email or persistent). Under *Manage* you can:
+
+* **Edit** the name, entity ID, ACS URLs and NameID format. A request may name any registered ACS URL;
+  the response is posted there. A request that names none gets the first; an unregistered one is refused.
+* Set a **single logout URL** and a **request-signing certificate** (then unsigned or wrongly signed
+  requests are refused).
+* Choose the **attributes released**. With no mappings an assertion carries `uid`, `displayName`, `email`
+  and `groups`. Each mapping sends one attribute name (a plain name or a URI such as
+  `urn:oid:0.9.2342.19200300.100.1.3`) from a user property: username, email, display name, group names,
+  user ID, administrator flag, or a static value. Once any mapping exists, only mapped attributes are sent;
+  empty values are left out.
+* Manage **access** (below), **disable**, or **delete** the application.
+
+The page shows the **identity provider details** for providers configured by hand: IdP entity ID, metadata,
+single sign-on and single logout URLs, NameID formats, and the signing certificate (PEM and SHA-256
+fingerprint); after registering a provider you land on them next to its entity ID and ACS URLs. Assertions
+are signed (RSA-SHA256 by default). The **SAML identity provider** page (`/admin/saml`) keeps the same
+details and the signing keys. **Signing certificate rotation:** *Stage* a new key (published
 next to the current one), let providers re-import the metadata, then *Activate* it; the old one stays
 published 30 days.
 
@@ -166,8 +180,8 @@ and vendor-specific) per client/group; accounting sessions are tracked and liste
 and EAP are not supported. Run with `nativesso radius`.
 
 ### Application access (on each application's page)
-Every OIDC application (`/admin/applications`, under *Manage*), SAML provider (`/admin/saml`) and proxy
-application (`/admin/proxy`) has an **Access** section on its own page:
+Every OIDC and SAML application (`/admin/applications`, under *Manage*) and proxy application
+(`/admin/proxy`) has an **Access** section on its own page:
 
 * A user or group that already has access is no longer offered in that application's *Assign* list; it
   returns when you remove the assignment.
@@ -180,6 +194,14 @@ application (`/admin/proxy`) has an **Access** section on its own page:
   *Passkey*. A session that does not meet it goes through step-up (`/step-up`) before continuing; for
   *Passkey* only a passkey is offered, and a user without one is told to register it in *Account security*.
   It works alongside the global [authentication policies](#authentication-policies-adminpolicies--policiesmanage).
+* **Accepted sign-in methods.** Leave all unchecked to accept any, or tick the ones the application
+  accepts: *Password (local accounts)*, *Passkey (WebAuthn)*, and each LDAP, RADIUS, social and SAML
+  source. Every session records how it was opened (an LDAP or RADIUS user's password counts as that
+  source; the two-factor step keeps the first factor's source). A user who signed in another way is sent
+  to the sign-in page, which then offers only the accepted methods; when *Passkey* is the only one,
+  confirming a passkey on the step-up page is enough, and a passkey confirmed by step-up counts as a
+  passkey sign-in. `prompt=none` and passive SAML requests get `login_required` instead. If a source is
+  removed, the application shows it as *Removed source* until you save again.
 * **Enforcement.** At OIDC authorization and code exchange, and on every refresh (removing access stops
   the application's refreshes), on every SAML request, and when signing in to a proxy application.
   A denied OIDC request returns `access_denied` to the application; `prompt=none` with an unmet requirement

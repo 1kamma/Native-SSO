@@ -255,8 +255,17 @@ type Backend interface {
 	ActivateTOTP(context.Context, string, string, string) ([]string, error)
 	VerifySecondFactor(context.Context, string, string) error
 	DisableMFA(context.Context, string, string, string) error
-	CreateMFAChallenge(context.Context, string, string, time.Duration) (string, error)
-	CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, error)
+	CreateMFAChallenge(context.Context, string, string, string, time.Duration) (string, error)
+	CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, string, error)
+	CreateSourcedSession(context.Context, string, time.Duration, string, string, string, bool) (string, string, error)
+	PasswordSource(context.Context, string) string
+	SignInMethods(context.Context) ([]domain.SignInMethod, error)
+	AppAccess(context.Context, string, string) (domain.AppAccess, error)
+	SetAppSignInMethods(context.Context, string, string, string, []string, string) error
+	SAMLServiceProvider(context.Context, string) (domain.SAMLServiceProvider, error)
+	UpdateSAMLServiceProvider(context.Context, string, string, string, string, []string, string, string) error
+	SetSAMLAttributeMapping(context.Context, string, string, string, string, string, string) error
+	DeleteSAMLAttributeMapping(context.Context, string, string, string, string) error
 	CreatePasskeyChallenge(context.Context, string, string, string, time.Duration) (string, error)
 	PasskeyChallenge(context.Context, string, string) (domain.User, string, error)
 	DeletePasskeyChallenge(context.Context, string) error
@@ -386,6 +395,11 @@ type page struct {
 	SAMLEnabled bool
 	SAMLCertPEM, SAMLCertSHA256 string
 	SAMLCreated *domain.SAMLServiceProvider
+	SAMLWrite bool
+	// The sign-in page for an application that accepts only some methods.
+	LoginApp, LoginAppRef     string
+	HidePassword, HidePasskey bool
+	AccessMethodNames         []string
 	SAMLStaged bool
 	SAMLFingerprints []string
 	Recovery bool
@@ -405,7 +419,7 @@ type sessionKey struct{}
 func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
-		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "requirementLabel": requirementLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
+		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
 		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{},
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
@@ -418,6 +432,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /saml/slo", h.samlSLO)
 	h.mux.HandleFunc("POST /saml/slo", h.samlSLO)
 	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
+	h.mux.HandleFunc("POST /admin/saml/update", h.samlUpdate)
+	h.mux.HandleFunc("POST /admin/saml/attributes", h.samlAttributes)
 	h.mux.HandleFunc("POST /admin/saml/key/stage", h.samlKeyStage)
 	h.mux.HandleFunc("POST /admin/saml/key/activate", h.samlKeyActivate)
 	h.mux.HandleFunc("POST /admin/saml/key/import", h.samlKeyImport)
@@ -689,19 +705,20 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.emailEnabled(r.Context()))
-	h.finishLogin(w, r, user, next, func(message string) {
+	h.finishLogin(w, r, user, next, h.backend.PasswordSource(r.Context(), user.ID), func(message string) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: message}))
 	})
 }
 
 // finishLogin applies MFA and authentication policy to a user whose primary
 // credential was already accepted (a password or a social sign-in), then opens
-// the session. fail reports a message on the sign-in page.
-func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domain.User, next string, fail func(message string)) {
+// the session. source is how the user signed in (see domain.Session.Source).
+// fail reports a message on the sign-in page.
+func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domain.User, next, source string, fail func(message string)) {
 	status, err := h.backend.MFAStatus(r.Context(), user.ID)
 	if err != nil { h.internalError(w, err); return }
 	if status.Enabled {
-		challenge, challengeErr := h.backend.CreateMFAChallenge(r.Context(), user.ID, next, 10*time.Minute)
+		challenge, challengeErr := h.backend.CreateMFAChallenge(r.Context(), user.ID, next, source, 10*time.Minute)
 		if challengeErr != nil { h.internalError(w, challengeErr); return }
 		h.setCookie(w, "nativesso_mfa_challenge", challenge, 10*time.Minute, true)
 		http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
@@ -715,7 +732,7 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domai
 		return
 	}
 	lt := h.sessionLifetime(r.Context())
-	token, _, err := h.backend.CreateSession(r.Context(), user.ID, lt, r.RemoteAddr)
+	token, _, err := h.backend.CreateSourcedSession(r.Context(), user.ID, lt, r.RemoteAddr, "password", source, false)
 	if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_session", token, lt, true)
 	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
@@ -731,10 +748,10 @@ func (h *handler) loginMFAGet(w http.ResponseWriter, r *http.Request) {
 func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 	if !validDoubleSubmit(r, "nativesso_mfa_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
 	cookie, err := r.Cookie("nativesso_mfa_challenge"); if err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
-	user, next, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
+	user, next, source, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
 	if err != nil { h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."}); return }
 	lt := h.sessionLifetime(r.Context())
-	token, _, err := h.backend.CreateAssuredSession(r.Context(), user.ID, lt, r.RemoteAddr,"totp"); if err != nil { h.internalError(w, err); return }
+	token, _, err := h.backend.CreateSourcedSession(r.Context(), user.ID, lt, r.RemoteAddr, "totp", source, true); if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
 	h.setCookie(w, "nativesso_session", token, lt, true)
 	if next == "" { next = h.adminLanding(r.Context(), user.ID) }

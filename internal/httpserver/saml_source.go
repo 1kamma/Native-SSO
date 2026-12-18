@@ -104,7 +104,7 @@ func (h *handler) samlSPACS(w http.ResponseWriter, r *http.Request) {
 	case err == store.ErrSocialDisabled: fail("social_disabled", nil); return
 	default: h.internalError(w, err); return
 	}
-	h.finishLogin(w, r, user, st.Next, func(string) { http.Redirect(w, r, "/login?error=social_failed", http.StatusSeeOther) })
+	h.finishLogin(w, r, user, st.Next, "saml:"+src.ID, func(string) { http.Redirect(w, r, "/login?error=social_failed", http.StatusSeeOther) })
 }
 
 func (h *handler) samlSourcesData(r *http.Request, session domain.Session) (page, error) {

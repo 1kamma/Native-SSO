@@ -268,6 +268,9 @@ type Session struct {
 	AuthMethod string
 	AuthenticatedAt time.Time
 	MFAAt *time.Time
+	// Source is how the session was opened: "password" (local account),
+	// "passkey", or "ldap:<id>", "radius:<id>", "social:<id>", "saml:<id>".
+	Source string
 }
 
 type AuthenticationPolicy struct {
@@ -376,7 +379,15 @@ type SAMLServiceProvider struct {
 	Active                                   bool
 	CreatedAt                                time.Time
 	SLOURL, SigningCertPEM                   string
+	// ACSURLs lists every accepted assertion consumer service URL; the first is
+	// ACSURL, used when a request names none.
+	ACSURLs []string
+	// Attributes, when set, replace the default attributes in assertions.
+	Attributes []SAMLAttributeMapping
 }
+
+// SAMLAttributeMapping releases one user property as a SAML attribute.
+type SAMLAttributeMapping struct{ Attribute, Source, Value string }
 
 // ScheduledTask is a recurring maintenance job run by the worker role.
 type ScheduledTask struct {
@@ -612,7 +623,13 @@ type AppAccess struct {
 	Restricted  bool
 	Requirement string
 	Assignments []AppAssignment
+	// Methods limits the sign-in methods accepted for the application; empty
+	// accepts any. Values are SignInMethod IDs.
+	Methods []string
 }
+
+// SignInMethod is a way of signing in that an application can require.
+type SignInMethod struct{ ID, Label string }
 
 // AccessDecision explains whether a user may use an application and why.
 type AccessDecision struct {
@@ -621,6 +638,7 @@ type AccessDecision struct {
 	Restricted  bool
 	Requirement string
 	Reasons     []string
+	Methods     []string
 }
 
 // SMTPSettings configure outgoing email from the administration interface.
