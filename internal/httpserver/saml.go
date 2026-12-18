@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"log/slog"
 	"strconv"
 	"context"
 	"crypto/rand"
@@ -156,7 +157,11 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	// The response goes to the ACS URL the request names, if it is registered, or to the default one.
 	acsURL := sp.ACSURL
 	if req.ACSURL != "" {
-		if !containsString(sp.ACSURLs, req.ACSURL) { http.Error(w, "AssertionConsumerServiceURL does not match the registration", http.StatusBadRequest); return }
+		if !acsRegistered(sp.ACSURLs, req.ACSURL) {
+			slog.Warn("SAML request names an unregistered ACS URL", "sp", sp.EntityID, "requested", req.ACSURL, "registered", sp.ACSURLs)
+			http.Error(w, "AssertionConsumerServiceURL does not match the registration.\n\nThe service provider "+sp.EntityID+" asked for:\n  "+req.ACSURL+"\nRegistered ACS URLs:\n  "+strings.Join(sp.ACSURLs, "\n  ")+"\n\nAdd the requested URL to the application's ACS URLs, or correct it in the service provider.", http.StatusBadRequest)
+			return
+		}
 		acsURL = req.ACSURL
 	}
 	// keep the query exactly as received so a redirect-binding signature still verifies after sign-in
@@ -331,7 +336,25 @@ func samlAttributes(user domain.User, groups []string, mappings []domain.SAMLAtt
 	return attrs, order
 }
 
-func containsString(list []string, value string) bool {
-	for _, item := range list { if item == value { return true } }
+// acsRegistered reports whether a requested ACS URL is one of the registered
+// ones. Scheme and host compare without regard to case and an explicit
+// default port is ignored, since those name the same address; the path and
+// query must match exactly.
+func acsRegistered(registered []string, requested string) bool {
+	want, ok := normalACS(requested)
+	if !ok { return false }
+	for _, item := range registered {
+		if item == requested { return true }
+		if have, ok := normalACS(item); ok && have == want { return true }
+	}
 	return false
+}
+
+func normalACS(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" { return "", false }
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") { port = "" }
+	if port != "" { host += ":" + port }
+	return scheme + "://" + host + u.EscapedPath() + "?" + u.RawQuery, true
 }
