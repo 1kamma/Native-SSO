@@ -204,6 +204,7 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}, time.Now())
 	if err != nil { h.internalError(w, err); return }
 	_ = h.backend.Audit(r.Context(), user.ID, "saml.assertion_issued", r.RemoteAddr, map[string]any{"sp": sp.EntityID})
+	h.recordSAMLOut(r.Context(), acsURL, relay, response, "Posted to the service provider by the browser")
 	acs, _ := url.Parse(acsURL)
 	// The page must be allowed to post to the SP; every other page keeps form-action 'self'.
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; form-action "+acs.Scheme+"://"+acs.Host+"; frame-ancestors 'none'; base-uri 'none'")

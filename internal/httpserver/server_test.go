@@ -254,6 +254,11 @@ func (fakeBackend) SAMLServiceProvider(context.Context, string) (domain.SAMLServ
 func (fakeBackend) UpdateSAMLServiceProvider(context.Context, string, string, string, string, []string, string, string) error { return nil }
 func (fakeBackend) SetSAMLAttributeMapping(context.Context, string, string, string, string, string, string) error { return nil }
 func (fakeBackend) DeleteSAMLAttributeMapping(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) SAMLDebugUntil(context.Context) (*time.Time, error) { return nil, nil }
+func (fakeBackend) SetSAMLDebug(context.Context, string, *time.Time, string) error { return nil }
+func (fakeBackend) RecordSAMLDebug(context.Context, domain.SAMLDebugMessage) error { return nil }
+func (fakeBackend) ListSAMLDebug(context.Context, int) ([]domain.SAMLDebugMessage, error) { return nil, nil }
+func (fakeBackend) ClearSAMLDebug(context.Context, string, string) error { return nil }
 func (fakeBackend) CompleteMFAChallenge(context.Context, string, string, string) (domain.User, string, string, error) { return domain.User{}, "", "", nil }
 func (fakeBackend) CreatePasskeyChallenge(context.Context, string, string, string, time.Duration) (string, error) { return "", nil }
 func (fakeBackend) PasskeyChallenge(context.Context, string, string) (domain.User, string, error) { return domain.User{}, "", context.Canceled }

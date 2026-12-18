@@ -35,6 +35,12 @@ const (
 func (id Identity) signEnveloped(el *etree.Element) (*etree.Element, error) {
 	alg, err := keys.For(id.Key.Public())
 	if err != nil { return nil, err }
+	// goxmldsig canonicalizes the element it signs in place, and exclusive
+	// canonicalization drops namespace declarations used only inside attribute
+	// values (xmlns:xs for xsi:type="xs:string"). Sign a copy so the document
+	// sent keeps them; the signature is the same, since a verifier's
+	// canonicalization drops them too.
+	el = el.Copy()
 	switch k := id.Key.(type) {
 	case ed25519.PrivateKey:
 		return signEd25519(el, k, id.CertDER)

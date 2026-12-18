@@ -36,6 +36,10 @@ func decodeXML(encoded string) ([]byte, error) {
 	return data, nil
 }
 
+// DecodeMessage returns the XML of a SAMLRequest or SAMLResponse parameter
+// of either binding (deflated for HTTP-Redirect, plain for HTTP-POST).
+func DecodeMessage(encoded string) ([]byte, error) { return decodeXML(encoded) }
+
 // DecodeAuthnRequestXML returns the parsed request together with its XML, which
 // the caller needs to check an enveloped signature (HTTP-POST binding).
 func DecodeAuthnRequestXML(encoded string) (AuthnRequest, []byte, error) {

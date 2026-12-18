@@ -566,3 +566,13 @@ CREATE TABLE IF NOT EXISTS saml_attribute_mappings (
     source TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', PRIMARY KEY (sp_id, attribute)
 );
 INSERT INTO nativesso_schema(version) VALUES (49) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS saml_debug_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1), record_until timestamptz
+);
+CREATE TABLE IF NOT EXISTS saml_debug_messages (
+    id TEXT PRIMARY KEY, created_at timestamptz NOT NULL, direction TEXT NOT NULL, party TEXT NOT NULL DEFAULT '',
+    message_type TEXT NOT NULL DEFAULT '', binding TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL DEFAULT '',
+    relay_state TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT '', xml TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS saml_debug_messages_created_idx ON saml_debug_messages(created_at);
+INSERT INTO nativesso_schema(version) VALUES (50) ON CONFLICT (version) DO NOTHING;

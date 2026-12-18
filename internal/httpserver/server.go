@@ -266,6 +266,11 @@ type Backend interface {
 	UpdateSAMLServiceProvider(context.Context, string, string, string, string, []string, string, string) error
 	SetSAMLAttributeMapping(context.Context, string, string, string, string, string, string) error
 	DeleteSAMLAttributeMapping(context.Context, string, string, string, string) error
+	SAMLDebugUntil(context.Context) (*time.Time, error)
+	SetSAMLDebug(context.Context, string, *time.Time, string) error
+	RecordSAMLDebug(context.Context, domain.SAMLDebugMessage) error
+	ListSAMLDebug(context.Context, int) ([]domain.SAMLDebugMessage, error)
+	ClearSAMLDebug(context.Context, string, string) error
 	CreatePasskeyChallenge(context.Context, string, string, string, time.Duration) (string, error)
 	PasskeyChallenge(context.Context, string, string) (domain.User, string, error)
 	DeletePasskeyChallenge(context.Context, string) error
@@ -290,6 +295,9 @@ type Backend interface {
 
 type handler struct {
 	smtpMu        sync.Mutex
+	samlDebugMu      sync.Mutex
+	samlDebugUntil   time.Time
+	samlDebugChecked time.Time
 	smtpEnabled   bool
 	smtpCheckedAt time.Time
 	sessionMu        sync.Mutex
@@ -400,6 +408,8 @@ type page struct {
 	LoginApp, LoginAppRef     string
 	HidePassword, HidePasskey bool
 	AccessMethodNames         []string
+	SAMLDebug                 []samlDebugEntry
+	SAMLDebugUntil            *time.Time
 	SAMLStaged bool
 	SAMLFingerprints []string
 	Recovery bool
@@ -427,10 +437,12 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /static/saml-post.js", h.samlPostJS)
 	h.mux.HandleFunc("GET /static/ui.js", h.uiJS)
 	h.mux.HandleFunc("GET /saml/metadata", h.samlMetadata)
-	h.mux.HandleFunc("GET /saml/sso", h.samlSSO)
-	h.mux.HandleFunc("POST /saml/sso", h.samlSSO)
-	h.mux.HandleFunc("GET /saml/slo", h.samlSLO)
-	h.mux.HandleFunc("POST /saml/slo", h.samlSLO)
+	h.mux.HandleFunc("GET /saml/sso", h.samlTrace(h.samlSSO))
+	h.mux.HandleFunc("POST /saml/sso", h.samlTrace(h.samlSSO))
+	h.mux.HandleFunc("GET /saml/slo", h.samlTrace(h.samlSLO))
+	h.mux.HandleFunc("POST /saml/slo", h.samlTrace(h.samlSLO))
+	h.mux.HandleFunc("GET /admin/saml/debug", h.samlDebugPage)
+	h.mux.HandleFunc("POST /admin/saml/debug", h.samlDebugControl)
 	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
 	h.mux.HandleFunc("POST /admin/saml/update", h.samlUpdate)
 	h.mux.HandleFunc("POST /admin/saml/attributes", h.samlAttributes)
@@ -441,10 +453,10 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/oidc/key/generate", h.oidcKeyGenerate)
 	h.registerSCIM()
 	h.mux.HandleFunc("GET /login/social/callback", h.socialCallback)
-	h.mux.HandleFunc("GET /login/saml/{id}", h.samlSourceStart)
+	h.mux.HandleFunc("GET /login/saml/{id}", h.samlTrace(h.samlSourceStart))
 	h.mux.HandleFunc("GET /saml/sp/{id}/metadata", h.samlSPMetadata)
-	h.mux.HandleFunc("POST /saml/sp/{id}/acs", h.samlSPACS)
-	h.mux.HandleFunc("POST /account/security/saml/link", h.samlSourceLink)
+	h.mux.HandleFunc("POST /saml/sp/{id}/acs", h.samlTrace(h.samlSPACS))
+	h.mux.HandleFunc("POST /account/security/saml/link", h.samlTrace(h.samlSourceLink))
 	h.mux.HandleFunc("POST /account/security/saml/unlink", h.samlSourceUnlink)
 	h.mux.HandleFunc("GET /admin/saml/sources", h.samlSourcesAdmin)
 	h.mux.HandleFunc("POST /admin/saml/sources", h.samlSourceCreate)

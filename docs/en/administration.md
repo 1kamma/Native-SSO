@@ -167,6 +167,17 @@ details and the signing keys. **Signing certificate rotation:** *Stage* a new ke
 next to the current one), let providers re-import the metadata, then *Activate* it; the old one stays
 published 30 days.
 
+**SAML message log** (`/admin/saml/debug`, administrators only; linked from the identity provider page):
+*Start recording* for 15 minutes, 1 hour or 4 hours, and NativeSSO stores every SAML message it receives
+or sends: AuthnRequests and logout messages from service providers, the Responses it posts back, and the
+messages exchanged with SAML sign-in sources. Each entry shows the time, direction, party (issuer or
+destination host), message type, binding (and whether a redirect was signed), RelayState, endpoint, how
+NativeSSO answered (for example the ACS mismatch error, or the redirect it sent), and the XML, indented,
+under *XML*. Recording turns itself off at the chosen time or with *Stop recording*; messages are kept for
+at most 24 hours (the latest 500) and *Delete all* removes them at once. Starting, stopping and deleting
+are audited (`saml.debug_*`). Responses carry signed assertions and users' attributes, so record only
+while you investigate.
+
 ### SCIM 2.0 provider (`/scim/v2`) — `scim` enabled by `NATIVESSO_SCIM_ENABLED=true`
 Point an identity provider (Azure AD, Okta, …) at `https://<issuer>/scim/v2` with a service-account
 token whose role has `users.read/write` and `groups.read/write`. Users and groups: list, get, create,

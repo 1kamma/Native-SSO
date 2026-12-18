@@ -386,6 +386,16 @@ type SAMLServiceProvider struct {
 	Attributes []SAMLAttributeMapping
 }
 
+// SAMLDebugMessage is one SAML message recorded while debugging is on.
+// Direction is "in" (received) or "out" (sent); Party is the issuer of a
+// received message or the destination of a sent one.
+type SAMLDebugMessage struct {
+	ID                                                                   string
+	CreatedAt                                                            time.Time
+	Direction, Party, MessageType, Binding, Endpoint, RelayState, Outcome string
+	XML                                                                  string
+}
+
 // SAMLAttributeMapping releases one user property as a SAML attribute.
 type SAMLAttributeMapping struct{ Attribute, Source, Value string }
 
