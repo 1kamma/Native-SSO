@@ -329,9 +329,15 @@ HAProxy) are in [reverse-proxy.md](reverse-proxy.md).
 
 * **Session settings** (`/admin/session-settings`, administrators only): **session lifetime**
   (5–44640 minutes, default 720 / 12 h) and **idle timeout** (0 = disabled, 1–10080 minutes).
-  When idle timeout is set, sessions inactive for that long are invalidated server-side on the
-  next request; the browser also runs a client-side timer and auto-submits the sign-out form
-  after the same period of mouse/keyboard inactivity.
+  The server keeps the idle clock: every request resets it, and an open page reports mouse,
+  keyboard, touch and scroll activity at most once a minute (so the effective limit can be up to a
+  minute shorter while someone works on a page without loading another). When the time is up the
+  session is ended on the server and the open page replaces itself with the sign-in page, with a
+  note that it signed out after the inactivity period and a link back to where the user was. Activity
+  in another tab keeps every tab signed in. The ended page is not kept in history, and a signed-in page
+  restored with *Back* checks the session and leaves if it is gone (also after a normal sign-out).
+  Without scripts, the next request after the timeout ends the session the same way. Idle sign-outs
+  are audited as `auth.session_idle_timeout`.
 * **Email** (`/admin/email`, administrators only): host, port, encryption (STARTTLS, implicit TLS, or none for
   a loopback relay), from address, and credentials. Saved settings take precedence over the `NATIVESSO_SMTP_*`
   environment variables and apply within seconds without a restart; *Clear saved settings* returns to the

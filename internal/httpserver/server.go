@@ -290,6 +290,7 @@ type Backend interface {
 	SessionSettings(context.Context) (domain.SessionSettings, error)
 	SaveSessionSettings(context.Context, string, domain.SessionSettings, string) error
 	TouchSessionIdle(context.Context, string, int) (bool, error)
+	SessionIdleRemaining(context.Context, string, int) (time.Duration, bool, error)
 	SetOIDCClientSkipConsent(context.Context, string, string, bool, string) error
 }
 
@@ -516,6 +517,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /step-up/passkey/begin", h.beginStepUpPasskey)
 	h.mux.HandleFunc("POST /step-up/passkey/finish", h.finishStepUpPasskey)
 	h.mux.HandleFunc("POST /logout", h.logout)
+	h.mux.HandleFunc("GET "+idleStatusPath, h.idleStatus)
+	h.mux.HandleFunc("POST /session/activity", h.idleActivity)
 	h.mux.HandleFunc("GET /account/security", h.accountSecurity)
 	h.mux.HandleFunc("POST /account/profile", h.updateOwnProfile)
 	h.mux.HandleFunc("POST /account/password", h.changeOwnPassword)
@@ -630,6 +633,8 @@ func (h *handler) sessionLifetime(ctx context.Context) time.Duration {
 
 func (h *handler) loadSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The idle status check must not count as activity; it reads the session itself.
+		if r.URL.Path == idleStatusPath { next.ServeHTTP(w, r); return }
 		if cookie, err := r.Cookie("nativesso_session"); err == nil {
 			if session, err := h.backend.Session(r.Context(), cookie.Value); err == nil {
 				ss := h.cachedSessionSettings(r.Context())
@@ -640,8 +645,7 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 						h.setCookie(w, "nativesso_idle_hint", strconv.Itoa(ss.IdleTimeoutMinutes), time.Duration(ss.IdleTimeoutMinutes)*time.Minute, false)
 					}
 				} else {
-					h.setCookie(w, "nativesso_session", "", -time.Hour, true)
-					h.setCookie(w, "nativesso_idle_hint", "", -time.Hour, false)
+					h.endIdleSession(w, r.Context(), session, ss.IdleTimeoutMinutes)
 				}
 			}
 		}

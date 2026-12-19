@@ -287,27 +287,65 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }());
 
-  // ── Idle logout timer ──────────────────────────────────────────────────────
-  // The server sets nativesso_idle_hint=<minutes> (non-HttpOnly) while a
-  // session is active. If the user is idle for that many minutes we submit the
-  // logout form automatically. Activity on any tab resets the timer.
+  // ── Idle sign-out ──────────────────────────────────────────────────────────
+  // The server keeps the idle clock (see idle.go). While a session is active
+  // it sets nativesso_idle_hint=<minutes>. User activity on a page that makes
+  // no requests is reported at most once a minute; at the deadline the page
+  // asks the server, which counts activity in other tabs too, and when the
+  // session is over the page is replaced by the sign-in page. Nothing is
+  // submitted, and the expired page is not kept in history.
+  function goToSignIn() {
+    var next = location.pathname + location.search;
+    location.replace('/login' + (next && next !== '/' ? '?next=' + encodeURIComponent(next) : ''));
+  }
+  var signedInPage = !!document.querySelector('form[action="/logout"]');
+
   (function () {
     var m = document.cookie.match(/(?:^|;\s*)nativesso_idle_hint=(\d+)/);
-    if (!m) { return; }
+    if (!m || !signedInPage) { return; }
     var minutes = parseInt(m[1], 10);
     if (!minutes || minutes <= 0) { return; }
-    var deadline = Date.now() + minutes * 60 * 1000;
-    function touch() { deadline = Date.now() + minutes * 60 * 1000; }
-    ['mousedown', 'keydown', 'touchstart', 'scroll', 'click'].forEach(function (e) {
-      document.addEventListener(e, touch, { passive: true });
+    var timeout = minutes * 60 * 1000;
+    var deadline = Date.now() + timeout;   // this page load reset the server's clock
+    var lastReport = Date.now();
+    var reportEvery = Math.min(60 * 1000, timeout / 4);
+    var checking = false;
+
+    function apply(reply) {
+      if (!reply.active) { goToSignIn(); return; }
+      if (reply.remaining_seconds > 0) { deadline = Date.now() + reply.remaining_seconds * 1000; }
+    }
+    function ask(method, path) {
+      return fetch(path, { method: method, credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
+        .then(function (r) { if (!r.ok) { throw new Error(r.status); } return r.json(); });
+    }
+    function activity() {
+      if (Date.now() - lastReport < reportEvery) { return; }
+      lastReport = Date.now();
+      ask('POST', '/session/activity').then(apply).catch(function () {});
+    }
+    ['mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'].forEach(function (e) {
+      document.addEventListener(e, activity, { passive: true, capture: true });
     });
-    setInterval(function () {
-      if (Date.now() >= deadline) {
-        var form = document.querySelector('form[action="/logout"]');
-        if (form) { form.submit(); } else { location.href = '/login'; }
-      }
-    }, 15000);
+    function check() {
+      if (checking || Date.now() < deadline) { return; }
+      checking = true;
+      ask('GET', '/session/idle').then(apply).catch(function () {}).then(function () { checking = false; });
+    }
+    setInterval(check, 5000);
+    // Timers are slowed in background tabs; check as soon as the tab is shown.
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { check(); } });
   }());
+
+  // A signed-in page restored by Back/Forward from the browser's page cache
+  // never reaches the server; ask whether the session still exists.
+  window.addEventListener('pageshow', function (event) {
+    if (!event.persisted || !signedInPage) { return; }
+    fetch('/session/idle', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (reply) { if (!reply.active) { goToSignIn(); } })
+      .catch(function () {});
+  });
 
   // ── Flash toast ────────────────────────────────────────────────────────────
   // Go sets a short-lived non-HttpOnly cookie "flash=<urlencoded message>".

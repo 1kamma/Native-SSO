@@ -254,6 +254,7 @@ func (fakeBackend) SAMLServiceProvider(context.Context, string) (domain.SAMLServ
 func (fakeBackend) UpdateSAMLServiceProvider(context.Context, string, string, string, string, []string, string, string) error { return nil }
 func (fakeBackend) SetSAMLAttributeMapping(context.Context, string, string, string, string, string, string) error { return nil }
 func (fakeBackend) DeleteSAMLAttributeMapping(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) SessionIdleRemaining(context.Context, string, int) (time.Duration, bool, error) { return 0, true, nil }
 func (fakeBackend) SAMLDebugUntil(context.Context) (*time.Time, error) { return nil, nil }
 func (fakeBackend) SetSAMLDebug(context.Context, string, *time.Time, string) error { return nil }
 func (fakeBackend) RecordSAMLDebug(context.Context, domain.SAMLDebugMessage) error { return nil }

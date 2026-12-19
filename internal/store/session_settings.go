@@ -26,6 +26,26 @@ func (s *Store) SaveSessionSettings(ctx context.Context, actorID string, ss doma
 	return err
 }
 
+// SessionIdleRemaining reports how long the session may stay idle, without
+// counting the check as activity. An expired session is deleted and false is
+// returned; with idle enforcement off (or no idle record yet) the full timeout
+// is reported.
+func (s *Store) SessionIdleRemaining(ctx context.Context, token string, idleTimeoutMinutes int) (time.Duration, bool, error) {
+	timeout := time.Duration(idleTimeoutMinutes) * time.Minute
+	if idleTimeoutMinutes <= 0 { return 0, true, nil }
+	digest := sha256.Sum256([]byte(token))
+	var idleResetAt *time.Time
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT idle_reset_at FROM session_idle WHERE session_hash=$1`), digest[:]).Scan(&idleResetAt)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && idleResetAt == nil) { return timeout, true, nil }
+	if err != nil { return 0, false, err }
+	remaining := timeout - time.Since(*idleResetAt)
+	if remaining <= 0 {
+		_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM sessions WHERE token_hash=$1`), digest[:])
+		return 0, false, nil
+	}
+	return remaining, true, nil
+}
+
 // TouchSessionIdle updates the idle timestamp for the session. If idleTimeoutMinutes
 // is greater than zero and the session has been idle longer than that, the session
 // is deleted and false is returned. Returns true when the session should proceed.
