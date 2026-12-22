@@ -352,8 +352,22 @@ HAProxy) are in [reverse-proxy.md](reverse-proxy.md).
   proxy apps and notification rules as code; idempotent and additive.
 
 ## 7. Branding (`/admin/branding`, `branding.manage`)
-Product name, accent colour, tagline and footer per custom domain (host) or as the default. Appearance
-only: all domains share one issuer and directory. No logos.
+Per custom domain (host), or as the default: service name, tagline, footer, **colour scheme**, **logo** and
+**favicon**. Appearance only: all domains share one issuer and directory.
+
+* **Colours** — pick a preset (Indigo, Ocean, Forest, Sunset, Rose, Amethyst, Amber, Graphite) or choose
+  *Custom colours*: the accent, plus background, panel and text colours for the dark and the light theme.
+  Picking a preset fills the colour fields; editing a colour switches to *Custom*. Text on buttons turns
+  dark automatically when the accent is light. A theme whose colours you leave at the built-in values is not
+  restyled.
+* **Logo and favicon** — choose one of 12 built-in marks (shield, key, lock, fingerprint, globe, bolt, cloud,
+  hexagon, cube, ID badge, compass, star; drawn in your accent colour), the product's initial letter (the
+  default), or upload your own PNG, JPEG, GIF, WebP, ICO (favicon) or plain SVG up to 256 KB. A favicon with no
+  choice of its own follows the logo. Uploads are identified by content, not file name; SVG containing scripts,
+  event handlers or embedded objects is refused, and images are served with a sandboxing
+  `Content-Security-Policy`, so an uploaded image can never run code.
+* Images are available without signing in at `/brand/logo`, `/brand/favicon` and `/favicon.ico` for the
+  requesting host. *Edit* on a profile reloads it into the form; saving without a new file keeps the stored image.
 
 ## 8. Private PKI (`/admin/pki`)
 Four permissions separate duties: `pki.admin` (authorities, profiles, OIDs, retire, revoke),
@@ -371,6 +385,44 @@ Four permissions separate duties: `pki.admin` (authorities, profiles, OIDs, reti
 6. **Revocation and trust** — `/pki/crl/<id>.crl`, `/pki/ocsp/<id>`, `/pki/ca/<id>.crt`,
    `/pki/chain/<id>.pem`, `/pki/bundle.pem`; all embedded in issued certificates.
 7. **Inspect** (`/admin/pki/inspect`) — paste a chain; see details and whether it chains to your bundle.
+8. **OpenPGP key server** (`/admin/pki/gpg`) — see below.
+
+### OpenPGP key server (`/admin/pki/gpg`) — `pki.admin` (view with `pki.read`)
+A key server for OpenPGP (GPG) public keys, speaking HKP on the normal HTTPS port, so clients use
+`gpg --keyserver hkps://<your-host> --recv-keys <fingerprint>` (also Thunderbird, Sequoia, Kleopatra). It is
+**off until you enable it**; while off, `/pks/*` answers 404.
+
+* **Lookups** — `GET /pks/lookup?op=get|index|vindex&search=<0xFINGERPRINT | 0xKEYID | text>[&options=mr]`.
+  Text searches match names and email addresses; `%` and `_` are literal. `op=get` returns armored keys,
+  `index`/`vindex` list them (machine-readable with `options=mr`). Other operations answer 501.
+* **Uploads** — `POST /pks/add` (`gpg --send-keys`). *Administrators only* is the default. *Anyone* accepts
+  any self-signed key without verifying the identity (there is no email confirmation), so expect junk on a
+  public server. Only valid self-signed identities are kept, private keys are refused, and a stored key is
+  replaced only by a copy with at least as many identities, subkeys and signatures, or by one that revokes it;
+  a revoked key never comes back to life.
+* **Generate keys** — one form creates a key pair on the server for every type the OpenPGP library can make:
+  Ed25519 + X25519 (RFC 9580 v6), Ed25519/Curve25519 (v4, the GnuPG default), Ed448 + X448 (v6), RSA 2048/3072/4096,
+  ECDSA/ECDH on NIST P-256/384/521, Brainpool P-256/384/512 and secp256k1. A matching encryption subkey,
+  several email identities, an expiry and a passphrase are supported. The **private key and a revocation
+  certificate are shown once and never stored**; the audit log records only the public fingerprint. DSA and
+  ElGamal (obsolete) cannot be generated. You can import existing public keys on the same page.
+* **Other key servers** — rules of *proxy* or *redirect* type for everything (`*`) or for searches that contain
+  an address at one email domain. *Redirect* answers HTTP 302 to the same query on the other server before
+  looking locally. *Proxy* looks locally first and asks the other server only when nothing is found; what it
+  returns is parsed and re-armored (keys) or rebuilt from `pub`/`uid` lines (index), so it cannot inject other
+  content, and is not stored here. Addresses must be HTTPS (`hkps://` is accepted; plain HTTP only for loopback),
+  and link-local addresses are refused.
+* **Publish to LDAP** (`/admin/pki/gpg/ldap`) — writes keys into a directory with **temporary credentials**: the
+  account DN and password are typed into the form, used for that single request, and never stored, logged or
+  shown again. *Test connection* checks the bind and whether the schema exists. *Install schema* adds the key
+  attributes (`nssoPgpFingerprint`, `nssoPgpKeyId`, `nssoPgpUserId`, `nssoPgpAlgorithm`, `nssoPgpRevoked`,
+  `nssoPgpKey`) and classes (`nssoPgpKeyInfo`, a structural class for one entry per key, and `nssoPgpKeyHolder`,
+  auxiliary, for attaching keys to existing entries such as people): for OpenLDAP as a new entry below
+  `cn=schema,cn=config` (the account must be allowed to write `cn=config`, or use `ldapi://` as root), or for
+  389 Directory Server/ApacheDS by modifying the subschema entry. The OID arc defaults to the OpenLDAP
+  *experimental* arc: use your own enterprise number in production. A half-installed schema is refused.
+  *Publish* creates (or updates) `nssoPgpFingerprint=<fingerprint>,<container>` entries, or adds the key to an
+  existing entry. Active Directory is not supported.
 
 ## 9. REST API and Swagger (`/api/docs`)
 

@@ -173,6 +173,20 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | External signer (if used) | Key never on the NativeSSO host; swapped key refused | |
 | ☐ | Expiry warnings | `pki.certificate_expiring` event before expiry | |
 
+## H2. OpenPGP key server and branding
+
+| ☐ | Check | Expected | Notes |
+| --- | --- | --- | --- |
+| ☐ | Enable the key server; generate a key of each type you use | Private key shown once with a revocation certificate; `gpg --import` accepts it | |
+| ☐ | **[INTEROP]** `gpg --keyserver hkps://<host> --recv-keys <fpr>` and `--search-keys <email>` | Key received; search lists it | |
+| ☐ | **[INTEROP]** Thunderbird/Sequoia/Kleopatra find a key by email | Found | |
+| ☐ | Uploads set to *Administrators only*: `gpg --send-keys` | Refused (403) | |
+| ☐ | Revoke a stored key and upload it again without the revocation | Stays revoked | |
+| ☐ | Proxy rule to another key server; redirect rule for one email domain | Fallback answers only when nothing is local; redirect is a 302 | |
+| ☐ | **[INTEROP]** Install the schema on a scratch OpenLDAP and on 389DS; publish a key; search it | Entry created; schema accepted by the real server | |
+| ☐ | Temporary LDAP credentials | Not in the audit log, the page or server logs | |
+| ☐ | Branding: apply each preset, a custom palette, a built-in logo, an uploaded PNG and SVG | Both themes readable; favicon changes; scripted SVG refused | |
+
 ## I. Security review
 
 | ☐ | Check | Notes |

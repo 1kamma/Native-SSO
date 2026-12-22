@@ -371,3 +371,26 @@ document.addEventListener('DOMContentLoaded', function () {
   }());
 
 });
+
+// Branding: picking a colour scheme fills the colour fields, and editing a colour by hand switches to "custom".
+(function () {
+  var form = document.querySelector('[data-brand-form]');
+  if (!form) return;
+  var fields = { accent: 'accent', bg: 'bg', surface: 'surface', text: 'text', bgLight: 'bg_light', surfaceLight: 'surface_light', textLight: 'text_light' };
+  form.querySelectorAll('input[data-brand-preset]').forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      Object.keys(fields).forEach(function (key) {
+        var input = form.elements[fields[key]], value = radio.dataset[key];
+        if (input && value) input.value = value;
+      });
+    });
+  });
+  Object.keys(fields).forEach(function (key) {
+    var input = form.elements[fields[key]];
+    if (!input) return;
+    input.addEventListener('input', function () {
+      var custom = form.querySelector('input[name=scheme][value=custom]');
+      if (custom) custom.checked = true;
+    });
+  });
+})();

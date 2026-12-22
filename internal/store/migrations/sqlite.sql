@@ -575,3 +575,27 @@ CREATE TABLE IF NOT EXISTS saml_debug_messages (
 );
 CREATE INDEX IF NOT EXISTS saml_debug_messages_created_idx ON saml_debug_messages(created_at);
 INSERT INTO nativesso_schema(version) VALUES (50) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS gpg_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0, upload_policy TEXT NOT NULL DEFAULT 'off'
+);
+CREATE TABLE IF NOT EXISTS gpg_keys (
+    fingerprint TEXT PRIMARY KEY, key_id TEXT NOT NULL, algo TEXT NOT NULL, bits INTEGER NOT NULL DEFAULT 0,
+    uids TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP, revoked INTEGER NOT NULL DEFAULT 0,
+    subkey_count INTEGER NOT NULL DEFAULT 0, sig_count INTEGER NOT NULL DEFAULT 0, armor TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'imported', added_by TEXT NOT NULL DEFAULT '', added_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS gpg_keys_key_id_idx ON gpg_keys(key_id);
+CREATE TABLE IF NOT EXISTS gpg_upstreams (
+    id TEXT PRIMARY KEY, position INTEGER NOT NULL, match_pattern TEXT NOT NULL DEFAULT '*', url TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'proxy'
+);
+INSERT INTO nativesso_schema(version) VALUES (51) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS brand_settings (
+    brand_id TEXT PRIMARY KEY REFERENCES brand_profiles(id) ON DELETE CASCADE, scheme TEXT NOT NULL DEFAULT '',
+    colors TEXT NOT NULL DEFAULT '', logo TEXT NOT NULL DEFAULT '', favicon TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS brand_assets (
+    brand_id TEXT NOT NULL REFERENCES brand_profiles(id) ON DELETE CASCADE, kind TEXT NOT NULL, content_type TEXT NOT NULL,
+    data BLOB NOT NULL, PRIMARY KEY (brand_id, kind)
+);
+INSERT INTO nativesso_schema(version) VALUES (52) ON CONFLICT (version) DO NOTHING;

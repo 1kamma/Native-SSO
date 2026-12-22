@@ -101,7 +101,20 @@ func (fakeBackend) CertificateOwner(context.Context, string) (string, error) { r
 func (fakeBackend) RevokeCertificate(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) GenerateCRL(context.Context, string) ([]byte, error) { return nil, context.Canceled }
 func (fakeBackend) OCSP(context.Context, string, []byte) ([]byte, error) { return nil, context.Canceled }
+func (fakeBackend) GPGSettings(context.Context) (domain.GPGSettings, error) { return domain.GPGSettings{UploadPolicy: "off"}, nil }
+func (fakeBackend) SetGPGSettings(context.Context, string, domain.GPGSettings, string) error { return nil }
+func (fakeBackend) SearchGPGKeys(context.Context, string, int) ([]domain.GPGKey, error) { return nil, nil }
+func (fakeBackend) GPGKey(context.Context, string) (domain.GPGKey, error) { return domain.GPGKey{}, nil }
+func (fakeBackend) ImportGPGKeys(context.Context, string, string, string, string) ([]domain.GPGKey, error) { return nil, nil }
+func (fakeBackend) DeleteGPGKey(context.Context, string, string, string) error { return nil }
+func (fakeBackend) ListGPGUpstreams(context.Context) ([]domain.GPGUpstream, error) { return nil, nil }
+func (fakeBackend) AddGPGUpstream(context.Context, string, domain.GPGUpstream, string) error { return nil }
+func (fakeBackend) DeleteGPGUpstream(context.Context, string, string, string) error { return nil }
+func (fakeBackend) RecordGPGGenerated(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) RecordGPGLDAP(context.Context, string, string, string, int, string) error { return nil }
 func (fakeBackend) BrandForHost(context.Context, string) (domain.Brand, error) { return domain.Brand{Name: "NativeSSO", Accent: "#776cff"}, nil }
+func (fakeBackend) BrandByID(context.Context, string) (domain.Brand, error) { return domain.Brand{}, nil }
+func (fakeBackend) BrandAsset(context.Context, string, string) (domain.BrandAsset, error) { return domain.BrandAsset{}, nil }
 func (fakeBackend) ListBrands(context.Context) ([]domain.Brand, error) { return nil, nil }
 func (fakeBackend) SaveBrand(context.Context, string, domain.Brand, string) error { return nil }
 func (fakeBackend) DeleteBrand(context.Context, string, string, string) error { return nil }

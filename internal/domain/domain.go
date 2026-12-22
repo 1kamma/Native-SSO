@@ -522,11 +522,62 @@ type RADIUSSession struct {
 	SessionTime                                                         int64
 }
 
-// Brand customizes the product name, accent colour and texts shown to users.
+// Brand customizes the product name, colours, logo and texts shown to users.
 // Host "" is the default profile; any other host applies to requests that
 // arrive on that custom domain.
 type Brand struct {
 	ID, Host, Name, Accent, Tagline, Footer string
+	// Scheme names the colour preset the colours came from ("" for hand-picked colours); it is only a label.
+	Scheme string
+	Colors BrandColors
+	// Logo and Favicon are "" (the product initial), "preset:<id>" (a built-in mark) or "upload" (a stored image).
+	// An empty Favicon follows the logo.
+	Logo, Favicon string
+	// Version changes whenever the profile does; it makes image URLs cache-safe.
+	Version string
+	// LogoFile and FaviconFile carry freshly uploaded images into SaveBrand; they are never filled by reads.
+	LogoFile, FaviconFile *BrandAsset
+}
+
+// BrandColors are the optional surface colours for the dark and the light theme, as #rrggbb. Empty means the
+// built-in colour.
+type BrandColors struct {
+	Background, Surface, Text, BackgroundLight, SurfaceLight, TextLight string
+}
+
+// BrandAsset is an uploaded image.
+type BrandAsset struct {
+	ContentType string
+	Data        []byte
+}
+
+// GPGKey is a public OpenPGP key held by the key server.
+type GPGKey struct {
+	Fingerprint, KeyID, Algo string
+	Bits                     int
+	UIDs                     []string
+	Created                  time.Time
+	Expires                  *time.Time
+	Revoked                  bool
+	SubkeyCount              int
+	SigCount                 int
+	Armor, Source, AddedBy   string
+	AddedAt                  time.Time
+}
+
+// GPGSettings controls the key server (HKP) endpoints.
+type GPGSettings struct {
+	Enabled bool
+	// UploadPolicy is "off" (keys are added by administrators only) or "anyone" (HKP uploads are accepted).
+	UploadPolicy string
+}
+
+// GPGUpstream sends matching queries to another key server. Match is "*" (everything) or an email domain such as
+// "example.org" (searches for addresses at that domain). Mode "redirect" answers with an HTTP redirect without
+// looking locally; mode "proxy" looks locally first and asks the other server only when nothing is found.
+type GPGUpstream struct {
+	ID, Match, URL, Mode string
+	Position             int
 }
 
 // Initial is the letter shown in the logo mark.

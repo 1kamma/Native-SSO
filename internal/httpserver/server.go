@@ -17,9 +17,11 @@ import (
 	"sync"
 	"time"
 
+	"nativesso/internal/brand"
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
 	"nativesso/internal/ldapsource"
+	"nativesso/internal/pgp"
 	"nativesso/internal/saml"
 	"nativesso/internal/store"
 	"nativesso/internal/socialoidc"
@@ -80,7 +82,20 @@ type Backend interface {
 	RevokeCertificate(context.Context, string, string, string, string) error
 	GenerateCRL(context.Context, string) ([]byte, error)
 	OCSP(context.Context, string, []byte) ([]byte, error)
+	GPGSettings(context.Context) (domain.GPGSettings, error)
+	SetGPGSettings(context.Context, string, domain.GPGSettings, string) error
+	SearchGPGKeys(context.Context, string, int) ([]domain.GPGKey, error)
+	GPGKey(context.Context, string) (domain.GPGKey, error)
+	ImportGPGKeys(context.Context, string, string, string, string) ([]domain.GPGKey, error)
+	DeleteGPGKey(context.Context, string, string, string) error
+	ListGPGUpstreams(context.Context) ([]domain.GPGUpstream, error)
+	AddGPGUpstream(context.Context, string, domain.GPGUpstream, string) error
+	DeleteGPGUpstream(context.Context, string, string, string) error
+	RecordGPGGenerated(context.Context, string, string, string, string) error
+	RecordGPGLDAP(context.Context, string, string, string, int, string) error
 	BrandForHost(context.Context, string) (domain.Brand, error)
+	BrandByID(context.Context, string) (domain.Brand, error)
+	BrandAsset(context.Context, string, string) (domain.BrandAsset, error)
 	ListBrands(context.Context) ([]domain.Brand, error)
 	SaveBrand(context.Context, string, domain.Brand, string) error
 	DeleteBrand(context.Context, string, string, string) error
@@ -384,6 +399,10 @@ type page struct {
 	MyAPIPermissions []string
 	Brand domain.Brand
 	Brands []domain.Brand
+	BrandForm domain.Brand
+	BrandEditing bool
+	BrandSchemes []brand.Scheme
+	BrandIcons []brand.Icon
 	PKICAs []domain.PKICA
 	PKIProfiles []domain.PKIProfile
 	PKIOIDs []domain.PKIOIDDef
@@ -394,6 +413,16 @@ type page struct {
 	CanManagePKI, CanApprovePKI, CanRequestPKI bool
 	CanGrantAdmin bool
 	PKINote string
+	GPGSettings domain.GPGSettings
+	GPGKeys []domain.GPGKey
+	GPGUpstreams []domain.GPGUpstream
+	GPGAlgorithms []pgp.Algorithm
+	GPGGenerated *pgp.Generated
+	GPGProtected, GPGPublished bool
+	GPGQuery, GPGMessage string
+	GPGForm gpgLDAPForm
+	GPGSchema *ldapsource.SchemaState
+	GPGPublishRows []gpgPublishRow
 	SCIMBase string
 	SCIMEnabled bool
 	Tasks []domain.ScheduledTask
@@ -598,7 +627,13 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/applications/manage", h.manageApplication)
 	h.registerOutpost()
 	h.registerPKI()
+	h.registerGPG()
 	h.mux.HandleFunc("GET /static/brand.css", h.brandCSS)
+	h.mux.HandleFunc("GET /brand/logo", h.brandImage("logo"))
+	h.mux.HandleFunc("GET /brand/favicon", h.brandImage("favicon"))
+	h.mux.HandleFunc("GET /favicon.ico", h.brandImage("favicon"))
+	h.mux.HandleFunc("GET /brand/icon/{file}", h.brandIcon)
+	h.mux.HandleFunc("GET /admin/branding/preview/{id}/{kind}", h.brandPreview)
 	h.mux.HandleFunc("GET /admin/branding", h.brandingAdmin)
 	h.mux.HandleFunc("POST /admin/branding", h.brandingSave)
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
