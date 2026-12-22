@@ -32,6 +32,8 @@ func Validate(source domain.LDAPSource) error {
 	for label, value := range map[string]string{"base DN": source.BaseDN, "user base DN": source.UserBaseDN, "group base DN": source.GroupBaseDN, "user filter": source.UserFilter, "group filter": source.GroupFilter, "username attribute": source.UsernameAttr, "group name attribute": source.GroupNameAttr, "group member attribute": source.GroupMemberAttr} {
 		if strings.TrimSpace(value) == "" { return fmt.Errorf("%s is required", label) }
 	}
+	if len(source.ImportAttributes) > MaxImportAttributes { return fmt.Errorf("import at most %d attributes", MaxImportAttributes) }
+	for _, name := range source.ImportAttributes { if !ValidAttributeName(name) { return fmt.Errorf("%q is not an LDAP attribute name", name) } }
 	if (source.BindDN == "") != (source.BindPassword == "") { return fmt.Errorf("bind DN and password must be configured together, or both left empty for anonymous search") }
 	switch source.PasswordWrite {
 	case "", domain.LDAPPasswordModify:
@@ -58,7 +60,7 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 	connection, err := connect(source)
 	if err != nil { return domain.ExternalLDAPSnapshot{}, err }
 	defer connection.Close()
-	users, err := search(connection, source.UserBaseDN, source.UserFilter, []string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr})
+	users, err := search(connection, source.UserBaseDN, source.UserFilter, append([]string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr}, source.ImportAttributes...))
 	if err != nil { return domain.ExternalLDAPSnapshot{}, fmt.Errorf("user search failed: %w", err) }
 	groups, err := search(connection, source.GroupBaseDN, source.GroupFilter, []string{source.GroupNameAttr, source.GroupMemberAttr, "member", "uniqueMember", "memberUid"})
 	if err != nil { return domain.ExternalLDAPSnapshot{}, fmt.Errorf("group search failed: %w", err) }
@@ -66,7 +68,14 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 	for _, entry := range users.Entries {
 		username := strings.TrimSpace(entry.GetAttributeValue(source.UsernameAttr)); if username == "" { continue }
 		display := strings.TrimSpace(entry.GetAttributeValue(source.DisplayNameAttr)); if display == "" { display = username }
-		result.Users = append(result.Users, domain.ExternalLDAPUser{DN: entry.DN, Username: username, Email: strings.TrimSpace(entry.GetAttributeValue(source.EmailAttr)), DisplayName: display})
+		user := domain.ExternalLDAPUser{DN: entry.DN, Username: username, Email: strings.TrimSpace(entry.GetAttributeValue(source.EmailAttr)), DisplayName: display}
+		for _, name := range source.ImportAttributes {
+			if values := importedValues(entry, name); len(values) > 0 {
+				if user.Attributes == nil { user.Attributes = map[string][]string{} }
+				user.Attributes[name] = values
+			}
+		}
+		result.Users = append(result.Users, user)
 	}
 	for _, entry := range groups.Entries {
 		name := strings.TrimSpace(entry.GetAttributeValue(source.GroupNameAttr)); if name == "" { continue }

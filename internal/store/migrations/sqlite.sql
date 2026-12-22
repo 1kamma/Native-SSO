@@ -599,3 +599,11 @@ CREATE TABLE IF NOT EXISTS brand_assets (
     data BLOB NOT NULL, PRIMARY KEY (brand_id, kind)
 );
 INSERT INTO nativesso_schema(version) VALUES (52) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_attributes (
+    source_id TEXT PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE, attributes TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS user_directory_attributes (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, position INTEGER NOT NULL, value TEXT NOT NULL,
+    PRIMARY KEY (user_id, name, position)
+);
+INSERT INTO nativesso_schema(version) VALUES (53) ON CONFLICT (version) DO NOTHING;

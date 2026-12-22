@@ -600,3 +600,11 @@ CREATE TABLE IF NOT EXISTS brand_assets (
     data bytea NOT NULL, PRIMARY KEY (brand_id, kind)
 );
 INSERT INTO nativesso_schema(version) VALUES (52) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_attributes (
+    source_id text PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE, attributes text NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS user_directory_attributes (
+    user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, position INTEGER NOT NULL, value text NOT NULL,
+    PRIMARY KEY (user_id, name, position)
+);
+INSERT INTO nativesso_schema(version) VALUES (53) ON CONFLICT (version) DO NOTHING;

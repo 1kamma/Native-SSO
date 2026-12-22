@@ -259,8 +259,10 @@ func (h *handler) userDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil { h.internalError(w, err); return }
 	status, err := h.backend.MFAStatus(r.Context(), target.ID)
 	if err != nil { h.internalError(w, err); return }
+	directory, err := h.backend.UserDirectoryAttributes(r.Context(), target.ID)
+	if err != nil { h.internalError(w, err); return }
 	canWrite, _ := h.backend.HasPermission(r.Context(), session.User.ID, "users.write")
-	h.render(w, "user_detail.html", page{Title: target.DisplayName, User: &session.User, CSRF: session.CSRFToken, DetailUser: target, DetailGroups: groups, UserAccess: decisions, MFAStatus: status, CanWriteUsers: canWrite})
+	h.render(w, "user_detail.html", page{Title: target.DisplayName, User: &session.User, CSRF: session.CSRFToken, DetailUser: target, DetailGroups: groups, DetailDirectory: directory, UserAccess: decisions, MFAStatus: status, CanWriteUsers: canWrite})
 }
 
 // enforceAppAccess checks a signed-in user against an application's access

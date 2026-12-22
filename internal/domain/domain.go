@@ -141,6 +141,9 @@ type LDAPSource struct {
 	CreatedAt       time.Time
 	// Sync says what a synchronization does with users that disappeared from the directory.
 	Sync LDAPSyncOptions
+	// ImportAttributes are extra directory attributes copied to each user on
+	// synchronization, for release in OIDC claims and SAML attributes.
+	ImportAttributes []string
 	// WriteProfile pushes administrator edits of a synchronized user's email and
 	// display name to the directory, using the bind account.
 	WriteProfile bool
@@ -211,6 +214,8 @@ type ExternalLDAPUser struct {
 	Username    string
 	Email       string
 	DisplayName string
+	// Attributes holds the source's import attributes, keyed by the configured name.
+	Attributes map[string][]string
 }
 
 type ExternalLDAPGroup struct {
@@ -398,6 +403,19 @@ type SAMLDebugMessage struct {
 
 // SAMLAttributeMapping releases one user property as a SAML attribute.
 type SAMLAttributeMapping struct{ Attribute, Source, Value string }
+
+// DirectoryAttribute is a value copied from a user's directory entry.
+type DirectoryAttribute struct {
+	Name   string
+	Values []string
+}
+
+// DirectoryValues returns the values of one attribute, matching the name
+// without regard to case as LDAP does.
+func DirectoryValues(attrs []DirectoryAttribute, name string) []string {
+	for _, a := range attrs { if strings.EqualFold(a.Name, name) { return a.Values } }
+	return nil
+}
 
 // ScheduledTask is a recurring maintenance job run by the worker role.
 type ScheduledTask struct {

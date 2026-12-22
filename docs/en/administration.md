@@ -122,8 +122,8 @@ audited and, with email configured, mailed to the user.
 ### OpenID Connect (`/admin/applications`) — `applications.read/write` (scopable)
 Requires `NATIVESSO_OIDC_ENABLED=true`. Register applications (confidential or public/PKCE),
 exact redirect URIs, then per application: **edit**, **rotate secret**, **delete**, and
-**claim mappings** (map `username`, `email`, `display_name`, `user_id`, `is_admin`, `groups` or a
-static value to any non-reserved claim). The `groups` scope adds a `groups` claim.
+**claim mappings** (map `username`, `email`, `display_name`, `user_id`, `is_admin`, `groups`, a
+static value, or a [directory attribute](#directory-attributes) to any non-reserved claim). The `groups` scope adds a `groups` claim.
 The page always shows a **Connection details** panel with every address an application needs:
 issuer, discovery (`/.well-known/openid-configuration`), authorization, token, userinfo, JWKS and
 revocation endpoints, plus scopes, PKCE (S256, required by default) and client authentication
@@ -155,7 +155,8 @@ Give service providers `/saml/metadata` and register each one: name, entity ID, 
 * Choose the **attributes released**. With no mappings an assertion carries `uid`, `displayName`, `email`
   and `groups`. Each mapping sends one attribute name (a plain name or a URI such as
   `urn:oid:0.9.2342.19200300.100.1.3`) from a user property: username, email, display name, group names,
-  user ID, administrator flag, or a static value. Once any mapping exists, only mapped attributes are sent;
+  user ID, administrator flag, a static value, or a [directory attribute](#directory-attributes). Once any
+  mapping exists, only mapped attributes are sent;
   empty values are left out.
 * Manage **access** (below), **disable**, or **delete** the application.
 
@@ -238,6 +239,28 @@ former *required group* was converted into a group assignment when upgrading.
 | Social OIDC | `/admin/social` (`social.manage`) | Any OIDC provider with discovery; PKCE; RS256/ES256 ID tokens; optional account creation (domain restriction needs a verified email) |
 | SAML | `/admin/saml/sources` (`social.manage`) | SP-initiated; strict response validation; optional account creation |
 | SCIM | `/admin/scim` (`scim.manage`) | Pulls users/groups; collisions are skipped, never taken over; removed users are disabled |
+
+### Directory attributes
+An LDAP source can copy extra attributes from each user's entry, for applications that need more than
+username, email, display name and groups. On the source's form, list them under **Attributes to
+import**, separated by spaces (for example `givenName sn title department telephoneNumber
+employeeNumber`; at most 40). Every synchronization replaces a user's values with what the directory
+holds, all values of multi-valued attributes included; the entry's DN is always kept. `objectGUID` and
+`objectSid` are written as text (`4f9b1b6e-…`, `S-1-5-21-…`), other binary values as base64, and values
+over 8 KB (photos, certificates) are left out. The user's page lists the imported values.
+
+Applications receive them through a claim mapping (OIDC) or attribute mapping (SAML) with a
+*Directory* source; the mapping's value names the attribute:
+
+| Source | OIDC claim | SAML attribute |
+| --- | --- | --- |
+| Directory attribute: first value | a string | one value |
+| Directory attribute: all values | an array | one `AttributeValue` per value |
+| Directory DN | the DN as a string | one value |
+
+A user without the attribute (including local users) does not get the claim or attribute at all. For
+example, OIDC's standard `given_name` and `family_name` map to `givenName` and `sn`. Blueprints accept the
+same sources (`ldap_attribute`, `ldap_attribute_all`, `ldap_dn`) with the attribute name as `value`.
 
 ### LDAP write-back
 Off by default, and set per LDAP source on its edit page:

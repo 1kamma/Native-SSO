@@ -99,6 +99,7 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 				if st.MissingSince != nil { events = append(events, ldapSyncEvent{"ldap_source.user_restored", map[string]any{"source_id": sourceID, "user_id": userID, "username": username, "account_enabled": reEnabled}}) }
 			}
 		}
+		if err = s.storeDirectoryAttributes(ctx, tx, userID, user); err != nil { return err }
 		userByMember[dn], userByMember[strings.ToLower(username)] = userID, userID
 	}
 
@@ -284,7 +285,7 @@ func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source dom
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_schedules(source_id,interval_minutes,next_sync_at) VALUES($1,$2,$3)`), id, source.SyncIntervalMinutes, next); err != nil { return domain.LDAPSource{}, err }
 	if err = s.saveLDAPWriteback(ctx, tx, source); err != nil { return domain.LDAPSource{}, err }
 	if err = tx.Commit(); err != nil { return domain.LDAPSource{}, err }
-	_ = s.Audit(ctx, actorID, "ldap_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups})
+	_ = s.Audit(ctx, actorID, "ldap_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups, "import_attributes": source.ImportAttributes})
 	return source, nil
 }
 
@@ -299,12 +300,13 @@ func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source dom
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_schedules(source_id,interval_minutes,next_sync_at,lease_owner,lease_until,updated_at) VALUES($1,$2,$3,'',NULL,CURRENT_TIMESTAMP) ON CONFLICT(source_id) DO UPDATE SET interval_minutes=$2,next_sync_at=$3,lease_owner='',lease_until=NULL,updated_at=CURRENT_TIMESTAMP`), source.ID, source.SyncIntervalMinutes, next); err != nil { return err }
 	if err = s.saveLDAPWriteback(ctx, tx, source); err != nil { return err }
 	if err = tx.Commit(); err != nil { return err }
-	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups})
+	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups, "import_attributes": source.ImportAttributes})
 }
 
 // saveLDAPWriteback stores which changes are written back to the source's directory.
 func (s *Store) saveLDAPWriteback(ctx context.Context, tx *sql.Tx, source domain.LDAPSource) error {
 	if _, err := tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_writeback(source_id,profile,password_mode) VALUES($1,$2,$3) ON CONFLICT(source_id) DO UPDATE SET profile=$2,password_mode=$3`), source.ID, source.WriteProfile, source.PasswordWrite); err != nil { return err }
+	if err := s.saveLDAPImportAttributes(ctx, tx, source); err != nil { return err }
 	return s.saveLDAPProvisioning(ctx, tx, source)
 }
 
@@ -325,8 +327,8 @@ func (s *Store) loadLDAPProvisioning(ctx context.Context, source *domain.LDAPSou
 	p := &source.Provision
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT write_groups,create_users,create_groups,user_classes,user_rdn_attr,user_extra_attrs,group_kind,group_extra_classes,group_extra_attrs,home_template,login_shell,default_gid,first_id FROM ldap_source_provisioning WHERE source_id=$1`), source.ID).
 		Scan(&source.WriteGroups, &p.CreateUsers, &p.CreateGroups, &p.UserClasses, &p.UserRDNAttr, &p.UserExtraAttrs, &p.GroupKind, &p.GroupExtraClasses, &p.GroupExtraAttrs, &p.HomeTemplate, &p.LoginShell, &p.DefaultGID, &p.FirstID)
-	if errors.Is(err, sql.ErrNoRows) { return nil }
-	return err
+	if err != nil && !errors.Is(err, sql.ErrNoRows) { return err }
+	return s.loadLDAPImportAttributes(ctx, source)
 }
 
 func (s *Store) RecordLDAPSourceInspection(ctx context.Context, actorID, sourceID string, users, groups int, status, remote string) error {

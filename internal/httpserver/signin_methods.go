@@ -105,3 +105,20 @@ func (h *handler) accessMethods(w http.ResponseWriter, r *http.Request) {
 		return h.backend.SetAppSignInMethods(r.Context(), session.User.ID, kind, id, r.Form["method"], r.RemoteAddr)
 	})
 }
+
+// mappingSourceLabel names a claim or attribute mapping's source for display.
+func mappingSourceLabel(source string) string {
+	switch source {
+	case "user_id": return "User ID"
+	case "username": return "Username"
+	case "email": return "Email"
+	case "display_name": return "Display name"
+	case "is_admin": return "Is administrator"
+	case "groups": return "Group names"
+	case "static": return "Static value"
+	case "ldap_attribute": return "Directory attribute (first value)"
+	case "ldap_attribute_all": return "Directory attribute (all values)"
+	case "ldap_dn": return "Directory DN"
+	}
+	return source
+}

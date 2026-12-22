@@ -306,6 +306,7 @@ type Backend interface {
 	SaveSessionSettings(context.Context, string, domain.SessionSettings, string) error
 	TouchSessionIdle(context.Context, string, int) (bool, error)
 	SessionIdleRemaining(context.Context, string, int) (time.Duration, bool, error)
+	UserDirectoryAttributes(context.Context, string) ([]domain.DirectoryAttribute, error)
 	SetOIDCClientSkipConsent(context.Context, string, string, bool, string) error
 }
 
@@ -350,6 +351,7 @@ type page struct {
 	AccessTestUser, AccessTestApp string
 	DetailUser *domain.User
 	DetailGroups []string
+	DetailDirectory []domain.DirectoryAttribute
 	UserAccess []domain.AccessDecision
 	CanWriteUsers bool
 	SMTP *domain.SMTPSettings
@@ -459,7 +461,7 @@ type sessionKey struct{}
 func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
-		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
+		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
 		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{},
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
