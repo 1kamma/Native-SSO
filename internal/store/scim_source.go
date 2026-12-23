@@ -13,25 +13,43 @@ import (
 
 func (s *Store) CreateSCIMSource(ctx context.Context, actorID, name, baseURL, token, remote string) error {
 	src := domain.SCIMSource{Name: strings.TrimSpace(name), BaseURL: strings.TrimSpace(baseURL), Token: strings.TrimSpace(token)}
-	if src.Name == "" || len(src.Name) > 100 { return fmt.Errorf("name must contain 1 to 100 characters") }
-	if err := scimsource.Validate(src); err != nil { return err }
+	if src.Name == "" || len(src.Name) > 100 {
+		return fmt.Errorf("name must contain 1 to 100 characters")
+	}
+	if err := scimsource.Validate(src); err != nil {
+		return err
+	}
 	id, err := randomUUID()
-	if err != nil { return err }
-	if src.Token,err=s.sealSecret("SCIM source:"+id,src.Token);err!=nil{return err};if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO scim_sources(id,name,base_url,token) VALUES($1,$2,$3,$4)`), id, src.Name, src.BaseURL, src.Token); err != nil { return err }
+	if err != nil {
+		return err
+	}
+	if src.Token, err = s.sealSecret("SCIM source:"+id, src.Token); err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO scim_sources(id,name,base_url,token) VALUES($1,$2,$3,$4)`), id, src.Name, src.BaseURL, src.Token); err != nil {
+		return err
+	}
 	return s.Audit(ctx, actorID, "scim_source.created", remote, map[string]any{"source_id": id, "name": src.Name})
 }
 
 // ListSCIMSources omits tokens.
 func (s *Store) ListSCIMSources(ctx context.Context) ([]domain.SCIMSource, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,name,base_url,active,last_status,last_checked_at,last_user_count,last_group_count FROM scim_sources ORDER BY lower(name)`)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	var out []domain.SCIMSource
 	for rows.Next() {
 		var src domain.SCIMSource
 		var checked sql.NullTime
-		if err = rows.Scan(&src.ID, &src.Name, &src.BaseURL, &src.Active, &src.LastStatus, &checked, &src.LastUserCount, &src.LastGroupCount); err != nil { return nil, err }
-		if checked.Valid { t := checked.Time; src.LastCheckedAt = &t }
+		if err = rows.Scan(&src.ID, &src.Name, &src.BaseURL, &src.Active, &src.LastStatus, &checked, &src.LastUserCount, &src.LastGroupCount); err != nil {
+			return nil, err
+		}
+		if checked.Valid {
+			t := checked.Time
+			src.LastCheckedAt = &t
+		}
 		out = append(out, src)
 	}
 	return out, rows.Err()
@@ -41,14 +59,23 @@ func (s *Store) ListSCIMSources(ctx context.Context) ([]domain.SCIMSource, error
 func (s *Store) SCIMSource(ctx context.Context, id string) (domain.SCIMSource, error) {
 	var src domain.SCIMSource
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,base_url,token,active FROM scim_sources WHERE id=$1`), id).Scan(&src.ID, &src.Name, &src.BaseURL, &src.Token, &src.Active)
-	if err == sql.ErrNoRows { return src, fmt.Errorf("SCIM source not found") }
-	if err==nil{src.Token,err=s.openSecret("SCIM source:"+src.ID,src.Token)};return src, err
+	if err == sql.ErrNoRows {
+		return src, fmt.Errorf("SCIM source not found")
+	}
+	if err == nil {
+		src.Token, err = s.openSecret("SCIM source:"+src.ID, src.Token)
+	}
+	return src, err
 }
 
 func (s *Store) SetSCIMSourceActive(ctx context.Context, actorID, id string, active bool, remote string) error {
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE scim_sources SET active=$1 WHERE id=$2`), active, id)
-	if err != nil { return err }
-	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("SCIM source not found") }
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return fmt.Errorf("SCIM source not found")
+	}
 	return s.Audit(ctx, actorID, "scim_source.status_changed", remote, map[string]any{"source_id": id, "active": active})
 }
 
@@ -57,27 +84,50 @@ func (s *Store) SetSCIMSourceActive(ctx context.Context, actorID, id string, act
 // groups stay as ordinary groups.
 func (s *Store) DeleteSCIMSource(ctx context.Context, actorID, id, remote string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, s.query(`SELECT user_id FROM external_scim_users WHERE source_id=$1`), id)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	var users []string
-	for rows.Next() { var u string; if err = rows.Scan(&u); err != nil { rows.Close(); return err }; users = append(users, u) }
+	for rows.Next() {
+		var u string
+		if err = rows.Scan(&u); err != nil {
+			rows.Close()
+			return err
+		}
+		users = append(users, u)
+	}
 	rows.Close()
 	for _, u := range users {
-		if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), u); err != nil { return err }
-		if err = s.revokeUserCredentials(ctx, tx, u); err != nil { return err }
+		if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), u); err != nil {
+			return err
+		}
+		if err = s.revokeUserCredentials(ctx, tx, u); err != nil {
+			return err
+		}
 	}
 	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM scim_sources WHERE id=$1`), id)
-	if err != nil { return err }
-	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("SCIM source not found") }
-	if err = tx.Commit(); err != nil { return err }
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return fmt.Errorf("SCIM source not found")
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
 	return s.Audit(ctx, actorID, "scim_source.deleted", remote, map[string]any{"source_id": id, "disabled_users": len(users)})
 }
 
 // RecordSCIMSourceStatus stores the outcome of a test or synchronization.
 func (s *Store) RecordSCIMSourceStatus(ctx context.Context, id, status string, users, groups int) error {
-	if len(status) > 500 { status = status[:500] }
+	if len(status) > 500 {
+		status = status[:500]
+	}
 	_, err := s.db.ExecContext(ctx, s.query(`UPDATE scim_sources SET last_status=$1,last_checked_at=$2,last_user_count=$3,last_group_count=$4 WHERE id=$5`), status, time.Now().UTC(), users, groups, id)
 	return err
 }
@@ -88,12 +138,18 @@ func (s *Store) RecordSCIMSourceStatus(ctx context.Context, id, status string, u
 // are disabled with their sessions and tokens revoked.
 func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain.SCIMSnapshot) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	defer tx.Rollback()
 	userLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_id,user_id FROM external_scim_users WHERE source_id=$1`), sourceID)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	groupLinks, err := linkedIDs(ctx, tx, s.query(`SELECT external_id,group_id FROM external_scim_groups WHERE source_id=$1`), sourceID)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	skipped := 0
 	seenUsers, seenGroups := map[string]bool{}, map[string]bool{}
 	userByExternal := map[string]string{}
@@ -101,27 +157,59 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 		seenUsers[u.ID] = true
 		userID := userLinks[u.ID]
 		var clash int
-		if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1) AND id<>$2`), u.UserName, userID).Scan(&clash); err != nil { return "", err }
+		if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1) AND id<>$2`), u.UserName, userID).Scan(&clash); err != nil {
+			return "", err
+		}
 		if userID == "" {
-			if !u.Active { continue }
-			if clash > 0 { skipped++; continue }
-			if userID, err = randomUUID(); err != nil { return "", err }
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, u.UserName, u.Email, u.DisplayName, unusablePasswordHash); err != nil { return "", err }
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_scim_users(source_id,external_id,user_id) VALUES($1,$2,$3)`), sourceID, u.ID, userID); err != nil { return "", err }
+			if !u.Active {
+				continue
+			}
+			if clash > 0 {
+				skipped++
+				continue
+			}
+			if userID, err = randomUUID(); err != nil {
+				return "", err
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, u.UserName, u.Email, u.DisplayName, unusablePasswordHash); err != nil {
+				return "", err
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_scim_users(source_id,external_id,user_id) VALUES($1,$2,$3)`), sourceID, u.ID, userID); err != nil {
+				return "", err
+			}
 		} else {
 			username := u.UserName
-			if clash > 0 { skipped++; username = "" }
-			if username != "" { if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET username=$1 WHERE id=$2`), username, userID); err != nil { return "", err } }
-			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET email=$1,display_name=$2,active=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), u.Email, u.DisplayName, u.Active, userID); err != nil { return "", err }
-			if !u.Active { if err = s.revokeUserCredentials(ctx, tx, userID); err != nil { return "", err } }
+			if clash > 0 {
+				skipped++
+				username = ""
+			}
+			if username != "" {
+				if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET username=$1 WHERE id=$2`), username, userID); err != nil {
+					return "", err
+				}
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET email=$1,display_name=$2,active=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), u.Email, u.DisplayName, u.Active, userID); err != nil {
+				return "", err
+			}
+			if !u.Active {
+				if err = s.revokeUserCredentials(ctx, tx, userID); err != nil {
+					return "", err
+				}
+			}
 		}
 		userByExternal[u.ID] = userID
 	}
 	disabled := 0
 	for external, userID := range userLinks {
-		if seenUsers[external] { continue }
-		if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND active=true`), userID); err != nil { return "", err }
-		if err = s.revokeUserCredentials(ctx, tx, userID); err != nil { return "", err }
+		if seenUsers[external] {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND active=true`), userID); err != nil {
+			return "", err
+		}
+		if err = s.revokeUserCredentials(ctx, tx, userID); err != nil {
+			return "", err
+		}
 		disabled++
 	}
 	groupByExternal := map[string]string{}
@@ -129,35 +217,70 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 		seenGroups[g.ID] = true
 		groupID := groupLinks[g.ID]
 		var clash int
-		if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE lower(name)=lower($1) AND id<>$2`), g.DisplayName, groupID).Scan(&clash); err != nil { return "", err }
-		if clash > 0 { skipped++; continue }
+		if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE lower(name)=lower($1) AND id<>$2`), g.DisplayName, groupID).Scan(&clash); err != nil {
+			return "", err
+		}
+		if clash > 0 {
+			skipped++
+			continue
+		}
 		if groupID == "" {
-			if groupID, err = randomUUID(); err != nil { return "", err }
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO groups(id,name) VALUES($1,$2)`), groupID, g.DisplayName); err != nil { return "", err }
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_profiles(group_id,description) VALUES($1,$2)`), groupID, "Synchronized from external SCIM"); err != nil { return "", err }
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_scim_groups(source_id,external_id,group_id) VALUES($1,$2,$3)`), sourceID, g.ID, groupID); err != nil { return "", err }
-		} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE groups SET name=$1 WHERE id=$2`), g.DisplayName, groupID); err != nil { return "", err }
+			if groupID, err = randomUUID(); err != nil {
+				return "", err
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO groups(id,name) VALUES($1,$2)`), groupID, g.DisplayName); err != nil {
+				return "", err
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_profiles(group_id,description) VALUES($1,$2)`), groupID, "Synchronized from external SCIM"); err != nil {
+				return "", err
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_scim_groups(source_id,external_id,group_id) VALUES($1,$2,$3)`), sourceID, g.ID, groupID); err != nil {
+				return "", err
+			}
+		} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE groups SET name=$1 WHERE id=$2`), g.DisplayName, groupID); err != nil {
+			return "", err
+		}
 		groupByExternal[g.ID] = groupID
 	}
 	for external, groupID := range groupLinks {
-		if seenGroups[external] { continue }
-		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM role_permission_scopes WHERE resource_kind='group' AND resource_id=$1`), groupID); err != nil { return "", err }
-		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM groups WHERE id=$1`), groupID); err != nil { return "", err }
+		if seenGroups[external] {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM role_permission_scopes WHERE resource_kind='group' AND resource_id=$1`), groupID); err != nil {
+			return "", err
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM groups WHERE id=$1`), groupID); err != nil {
+			return "", err
+		}
 	}
 	for _, g := range snap.Groups {
 		groupID := groupByExternal[g.ID]
-		if groupID == "" { continue }
-		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil { return "", err }
+		if groupID == "" {
+			continue
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil {
+			return "", err
+		}
 		for _, member := range g.MemberIDs {
 			userID := userByExternal[member]
-			if userID == "" { continue } // a member that is not imported (skipped, inactive or a nested group)
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_memberships(user_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), userID, groupID); err != nil { return "", err }
+			if userID == "" {
+				continue
+			} // a member that is not imported (skipped, inactive or a nested group)
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO group_memberships(user_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`), userID, groupID); err != nil {
+				return "", err
+			}
 		}
 	}
-	if err = tx.Commit(); err != nil { return "", err }
+	if err = tx.Commit(); err != nil {
+		return "", err
+	}
 	summary := fmt.Sprintf("synchronized %d users and %d groups", len(snap.Users), len(snap.Groups))
-	if skipped > 0 { summary += fmt.Sprintf("; skipped %d with names that clash with local accounts", skipped) }
-	if disabled > 0 { summary += fmt.Sprintf("; disabled %d removed users", disabled) }
+	if skipped > 0 {
+		summary += fmt.Sprintf("; skipped %d with names that clash with local accounts", skipped)
+	}
+	if disabled > 0 {
+		summary += fmt.Sprintf("; disabled %d removed users", disabled)
+	}
 	_ = s.Audit(ctx, "", "scim_source.sync_succeeded", "", map[string]any{"source_id": sourceID, "users": len(snap.Users), "groups": len(snap.Groups), "skipped": skipped, "disabled": disabled})
 	return summary, nil
 }
@@ -165,7 +288,9 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 // SyncSCIMSourceNow fetches and synchronizes one source and records the outcome.
 func (s *Store) SyncSCIMSourceNow(ctx context.Context, id string) (string, error) {
 	src, err := s.SCIMSource(ctx, id)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	snap, err := scimsource.Fetch(ctx, src)
 	if err == nil {
 		var summary string
@@ -181,22 +306,42 @@ func (s *Store) SyncSCIMSourceNow(ctx context.Context, id string) (string, error
 
 func (s *Store) runSCIMSync(ctx context.Context, _ int) (string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM scim_sources WHERE active=true`)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	var ids []string
-	for rows.Next() { var id string; if err = rows.Scan(&id); err != nil { rows.Close(); return "", err }; ids = append(ids, id) }
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return "", err
+		}
+		ids = append(ids, id)
+	}
 	rows.Close()
 	failed := 0
-	for _, id := range ids { if _, err = s.SyncSCIMSourceNow(ctx, id); err != nil { failed++ } }
-	if failed > 0 { return "", fmt.Errorf("%d of %d sources failed; see each source's status", failed, len(ids)) }
+	for _, id := range ids {
+		if _, err = s.SyncSCIMSourceNow(ctx, id); err != nil {
+			failed++
+		}
+	}
+	if failed > 0 {
+		return "", fmt.Errorf("%d of %d sources failed; see each source's status", failed, len(ids))
+	}
 	return fmt.Sprintf("synchronized %d sources", len(ids)), nil
 }
 
 // TestSCIMSource reads the source without changing anything and reports its size.
 func (s *Store) TestSCIMSource(ctx context.Context, id string) (users, groups int, err error) {
 	src, err := s.SCIMSource(ctx, id)
-	if err != nil { return 0, 0, err }
+	if err != nil {
+		return 0, 0, err
+	}
 	snap, err := scimsource.Fetch(ctx, src)
-	if err != nil { _ = s.RecordSCIMSourceStatus(ctx, id, "test failed: "+err.Error(), 0, 0); return 0, 0, err }
+	if err != nil {
+		_ = s.RecordSCIMSourceStatus(ctx, id, "test failed: "+err.Error(), 0, 0)
+		return 0, 0, err
+	}
 	_ = s.RecordSCIMSourceStatus(ctx, id, fmt.Sprintf("test succeeded: %d users, %d groups", len(snap.Users), len(snap.Groups)), len(snap.Users), len(snap.Groups))
 	return len(snap.Users), len(snap.Groups), nil
 }

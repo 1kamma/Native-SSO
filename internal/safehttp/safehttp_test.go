@@ -33,10 +33,18 @@ func TestEgressAllowlist(t *testing.T) {
 			t.Error("unsafe destination", host)
 		}
 	}
-	if !egressAllowed(netip.MustParseAddr("::ffff:10.0.0.1"), false, "10.0.0.0/24") { t.Error("listed private prefix should be allowed") }
-	if egressAllowed(netip.MustParseAddr("10.0.1.1"), false, "10.0.0.0/24") { t.Error("outside the list") }
-	if egressAllowed(netip.MustParseAddr("10.0.0.1"), false, "10.0.0.0/8,bad") { t.Error("an invalid list must refuse everything") }
-	if egressAllowed(netip.MustParseAddr("93.184.216.34"), false, "10.0.0.0/8") { t.Error("public address outside the list") }
+	if !egressAllowed(netip.MustParseAddr("::ffff:10.0.0.1"), false, "10.0.0.0/24") {
+		t.Error("listed private prefix should be allowed")
+	}
+	if egressAllowed(netip.MustParseAddr("10.0.1.1"), false, "10.0.0.0/24") {
+		t.Error("outside the list")
+	}
+	if egressAllowed(netip.MustParseAddr("10.0.0.1"), false, "10.0.0.0/8,bad") {
+		t.Error("an invalid list must refuse everything")
+	}
+	if egressAllowed(netip.MustParseAddr("93.184.216.34"), false, "10.0.0.0/8") {
+		t.Error("public address outside the list")
+	}
 }
 
 func TestNoRedirect(t *testing.T) {
@@ -44,9 +52,15 @@ func TestNoRedirect(t *testing.T) {
 	defer ts.Close()
 	t.Setenv("NATIVESSO_HTTP_EGRESS_CIDRS", "127.0.0.1/32")
 	r, err := New(time.Second).Get(ts.URL)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.Body.Close()
-	if r.StatusCode != 302 { t.Fatal(r.Status) }
+	if r.StatusCode != 302 {
+		t.Fatal(r.Status)
+	}
 	t.Setenv("NATIVESSO_HTTP_EGRESS_CIDRS", "192.0.2.0/24")
-	if _, err = New(time.Second).Get(ts.URL); err == nil { t.Fatal("allowed outside CIDR") }
+	if _, err = New(time.Second).Get(ts.URL); err == nil {
+		t.Fatal("allowed outside CIDR")
+	}
 }

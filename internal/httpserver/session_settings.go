@@ -10,15 +10,22 @@ import (
 
 func (h *handler) sessionSettingsGet(w http.ResponseWriter, r *http.Request) {
 	session, ok := h.emailAdmin(w, r, false)
-	if !ok { return }
+	if !ok {
+		return
+	}
 	ss, err := h.backend.SessionSettings(r.Context())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "session-settings.html", page{Title: "Session settings", User: &session.User, CSRF: session.CSRFToken, SessionSettings: &ss})
 }
 
 func (h *handler) sessionSettingsSave(w http.ResponseWriter, r *http.Request) {
 	session, ok := h.emailAdmin(w, r, true)
-	if !ok { return }
+	if !ok {
+		return
+	}
 	renderErr := func(msg string) {
 		ss, _ := h.backend.SessionSettings(r.Context())
 		p := page{Title: "Session settings", User: &session.User, CSRF: session.CSRFToken, SessionSettings: &ss, Error: msg}
@@ -44,7 +51,9 @@ func (h *handler) sessionSettingsSave(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
-	h.sessionMu.Lock(); h.sessionSettingsAt = time.Time{}; h.sessionMu.Unlock()
+	h.sessionMu.Lock()
+	h.sessionSettingsAt = time.Time{}
+	h.sessionMu.Unlock()
 	h.flash(w, "Session settings saved")
 	http.Redirect(w, r, "/admin/session-settings", http.StatusSeeOther)
 }

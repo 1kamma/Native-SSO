@@ -23,7 +23,9 @@ For networks without internet access: transfer the binary, its .manifest.json an
 apply keeps the old binary as PATH.previous and does not restart services.`
 
 func runUpdate(args []string) error {
-	if len(args) == 0 { return fmt.Errorf("%s", updateUsage) }
+	if len(args) == 0 {
+		return fmt.Errorf("%s", updateUsage)
+	}
 	flags := flag.NewFlagSet("update "+args[0], flag.ContinueOnError)
 	binary := flags.String("binary", "", "release binary")
 	ver := flags.String("version", "", "version being signed")
@@ -33,42 +35,81 @@ func runUpdate(args []string) error {
 	goarch := flags.String("arch", runtime.GOARCH, "target architecture")
 	target := flags.String("target", "", "binary to replace (default: the running executable)")
 	downgrade := flags.Bool("allow-downgrade", false, "allow installing an older version")
-	if err := flags.Parse(args[1:]); err != nil { return err }
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
 	read := func(path string) (string, error) { b, err := os.ReadFile(path); return string(b), err }
 	switch args[0] {
 	case "keygen":
 		pub, priv, err := update.GenerateKey()
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		fmt.Printf("public key (distribute to servers):\n%s\n\nprivate key (keep offline, never commit):\n%s\n", pub, priv)
 	case "sign":
-		if *binary == "" || *ver == "" || *keyFile == "" { return fmt.Errorf("--binary, --version and --key are required\n\n%s", updateUsage) }
+		if *binary == "" || *ver == "" || *keyFile == "" {
+			return fmt.Errorf("--binary, --version and --key are required\n\n%s", updateUsage)
+		}
 		priv, err := read(*keyFile)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		manifest, sig, err := update.Sign(*binary, *ver, *goos, *goarch, priv)
-		if err != nil { return err }
-		if err = os.WriteFile(*binary+".manifest.json", manifest, 0o644); err != nil { return err }
-		if err = os.WriteFile(*binary+".manifest.sig", sig, 0o644); err != nil { return err }
+		if err != nil {
+			return err
+		}
+		if err = os.WriteFile(*binary+".manifest.json", manifest, 0o644); err != nil {
+			return err
+		}
+		if err = os.WriteFile(*binary+".manifest.sig", sig, 0o644); err != nil {
+			return err
+		}
 		fmt.Printf("wrote %s.manifest.json and %s.manifest.sig\n", *binary, *binary)
 	case "verify", "apply":
-		if *binary == "" || *pubFile == "" { return fmt.Errorf("--binary and --pubkey are required\n\n%s", updateUsage) }
+		if *binary == "" || *pubFile == "" {
+			return fmt.Errorf("--binary and --pubkey are required\n\n%s", updateUsage)
+		}
 		pub, err := read(*pubFile)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		manifest, err := os.ReadFile(*binary + ".manifest.json")
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		sig, err := os.ReadFile(*binary + ".manifest.sig")
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		m, err := update.Verify(*binary, manifest, sig, pub)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		fmt.Printf("verified: version %s for %s/%s, sha256 %s\n", m.Version, m.OS, m.Arch, m.SHA256)
-		if args[0] == "verify" { return nil }
+		if args[0] == "verify" {
+			return nil
+		}
 		path := *target
-		if path == "" { if path, err = os.Executable(); err != nil { return err } }
-		if err = update.Apply(*binary, m, version.String(), path, *downgrade); err != nil { return err }
+		if path == "" {
+			if path, err = os.Executable(); err != nil {
+				return err
+			}
+		}
+		if err = update.Apply(*binary, m, version.String(), path, *downgrade); err != nil {
+			return err
+		}
 		fmt.Printf("installed %s at %s (previous binary kept as %s.previous). Restart the nativesso services to use it.\n", m.Version, path, path)
 	case "rollback":
 		path := *target
-		if path == "" { var err error; if path, err = os.Executable(); err != nil { return err } }
-		if err := update.Rollback(path,*pubFile); err != nil { return err }
+		if path == "" {
+			var err error
+			if path, err = os.Executable(); err != nil {
+				return err
+			}
+		}
+		if err := update.Rollback(path, *pubFile); err != nil {
+			return err
+		}
 		fmt.Printf("restored the previous binary at %s. Restart the nativesso services.\n", path)
 	default:
 		return fmt.Errorf("unknown update command %q\n\n%s", args[0], updateUsage)

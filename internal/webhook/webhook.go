@@ -27,14 +27,22 @@ var client = safehttp.New(10 * time.Second)
 // Send POSTs body. A 2xx status is success; anything else is an error.
 func Send(ctx context.Context, url, secret string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "NativeSSO-Webhook")
-	if secret != "" { req.Header.Set("X-NativeSSO-Signature", Sign(secret, body)) }
+	if secret != "" {
+		req.Header.Set("X-NativeSSO-Signature", Sign(secret, body))
+	}
 	resp, err := client.Do(req)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode > 299 { return fmt.Errorf("receiver answered %s", resp.Status) }
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("receiver answered %s", resp.Status)
+	}
 	return nil
 }

@@ -34,10 +34,17 @@ func ParseAttributeList(text string) ([]string, error) {
 	var names []string
 	seen := map[string]bool{}
 	for _, name := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\r' || r == '\n' }) {
-		if !ValidAttributeName(name) { return nil, fmt.Errorf("%q is not an LDAP attribute name", name) }
-		if key := strings.ToLower(name); !seen[key] { seen[key] = true; names = append(names, name) }
+		if !ValidAttributeName(name) {
+			return nil, fmt.Errorf("%q is not an LDAP attribute name", name)
+		}
+		if key := strings.ToLower(name); !seen[key] {
+			seen[key] = true
+			names = append(names, name)
+		}
 	}
-	if len(names) > MaxImportAttributes { return nil, fmt.Errorf("import at most %d attributes", MaxImportAttributes) }
+	if len(names) > MaxImportAttributes {
+		return nil, fmt.Errorf("import at most %d attributes", MaxImportAttributes)
+	}
 	return names, nil
 }
 
@@ -48,19 +55,28 @@ func ParseAttributeList(text string) ([]string, error) {
 func importedValues(entry *ldap.Entry, name string) []string {
 	var raw [][]byte
 	for _, attribute := range entry.Attributes {
-		if strings.EqualFold(attribute.Name, name) { raw = attribute.ByteValues; break }
+		if strings.EqualFold(attribute.Name, name) {
+			raw = attribute.ByteValues
+			break
+		}
 	}
 	var out []string
 	for _, value := range raw {
-		if len(out) == maxValuesPerAttr { break }
-		if len(value) > maxValueBytes { continue }
+		if len(out) == maxValuesPerAttr {
+			break
+		}
+		if len(value) > maxValueBytes {
+			continue
+		}
 		switch {
 		case strings.EqualFold(name, "objectGUID") && len(value) == 16:
 			out = append(out, formatGUID(value))
 		case strings.EqualFold(name, "objectSid") && len(value) >= 8:
 			out = append(out, formatSID(value))
 		case utf8.Valid(value):
-			if text := strings.TrimSpace(string(value)); text != "" { out = append(out, text) }
+			if text := strings.TrimSpace(string(value)); text != "" {
+				out = append(out, text)
+			}
 		default:
 			out = append(out, base64.StdEncoding.EncodeToString(value))
 		}
@@ -76,10 +92,16 @@ func formatGUID(b []byte) string {
 // formatSID writes a security identifier as S-<revision>-<authority>-<sub>….
 func formatSID(b []byte) string {
 	count := int(b[1])
-	if len(b) < 8+4*count { return base64.StdEncoding.EncodeToString(b) }
+	if len(b) < 8+4*count {
+		return base64.StdEncoding.EncodeToString(b)
+	}
 	var authority uint64
-	for _, x := range b[2:8] { authority = authority<<8 | uint64(x) }
+	for _, x := range b[2:8] {
+		authority = authority<<8 | uint64(x)
+	}
 	parts := []string{"S", strconv.Itoa(int(b[0])), strconv.FormatUint(authority, 10)}
-	for i := 0; i < count; i++ { parts = append(parts, strconv.FormatUint(uint64(binary.LittleEndian.Uint32(b[8+4*i:])), 10)) }
+	for i := 0; i < count; i++ {
+		parts = append(parts, strconv.FormatUint(uint64(binary.LittleEndian.Uint32(b[8+4*i:])), 10))
+	}
 	return strings.Join(parts, "-")
 }

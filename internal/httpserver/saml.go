@@ -1,8 +1,6 @@
 package httpserver
 
 import (
-	"log/slog"
-	"strconv"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,10 +23,16 @@ import (
 // certificate: a redirect-binding signature in the query, or an enveloped XML
 // signature (HTTP-POST binding). Providers without a certificate are not checked.
 func (h *handler) verifySAMLRequest(r *http.Request, sp domain.SAMLServiceProvider, requestXML []byte) error {
-	if sp.SigningCertPEM == "" { return nil }
+	if sp.SigningCertPEM == "" {
+		return nil
+	}
 	cert, err := saml.ParseCertificate(sp.SigningCertPEM)
-	if err != nil { return err }
-	if r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "Signature=") { return saml.VerifyRedirectSignature(r.URL.RawQuery, cert) }
+	if err != nil {
+		return err
+	}
+	if r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "Signature=") {
+		return saml.VerifyRedirectSignature(r.URL.RawQuery, cert)
+	}
 	return saml.VerifyEnvelopedSignature(requestXML, cert)
 }
 
@@ -34,13 +40,27 @@ func (h *handler) verifySAMLRequest(r *http.Request, sp domain.SAMLServiceProvid
 // NativeSSO session and answers with a signed LogoutResponse. It does not yet
 // notify the user's other service providers.
 func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
-	if !h.samlEnabled(w, r) { return }
-	if err := r.ParseForm(); err != nil { http.Error(w, "invalid request", http.StatusBadRequest); return }
+	if !h.samlEnabled(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	req, requestXML, err := saml.DecodeLogoutRequest(r.FormValue("SAMLRequest"))
-	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), req.Issuer)
-	if err != nil || sp.SLOURL == "" { http.Error(w, "unknown service provider or no single logout URL registered", http.StatusBadRequest); return }
-	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
+	if err != nil || sp.SLOURL == "" {
+		http.Error(w, "unknown service provider or no single logout URL registered", http.StatusBadRequest)
+		return
+	}
+	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil {
+		http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	success := true
 	signed := sp.SigningCertPEM != ""
 	if !signed {
@@ -50,15 +70,25 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 	}
 	if session, ok := currentSession(r); ok && signed {
 		if req.NameID == session.User.Email || req.NameID == session.User.ID {
-			if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
+			if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil {
+				_ = h.backend.DeleteSession(r.Context(), cookie.Value)
+			}
 			h.setCookie(w, "nativesso_session", "", -time.Hour, true)
 			_ = h.backend.Audit(r.Context(), session.User.ID, "saml.logout", r.RemoteAddr, map[string]any{"sp": sp.EntityID})
-		} else { success = false } // a different user's session: refuse rather than log the wrong person out
+		} else {
+			success = false
+		} // a different user's session: refuse rather than log the wrong person out
 	}
 	identity, err := h.backend.SAMLIdentity(r.Context())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	target, err := identity.LogoutResponseURL(h.config.Issuer+"/saml/metadata", sp.SLOURL, req.ID, r.FormValue("RelayState"), success, time.Now())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
@@ -93,17 +123,28 @@ func (h *handler) samlSPAction(w http.ResponseWriter, r *http.Request, msg strin
 
 func (h *handler) samlSPActionTo(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error, next func() string) {
 	session, allowed, err := h.permission(r, "applications.write")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if err = run(session); err != nil {
 		data, pageErr := h.applicationsData(r, session)
-		if pageErr != nil { h.internalError(w, pageErr); return }
+		if pageErr != nil {
+			h.internalError(w, pageErr)
+			return
+		}
 		data.Error = err.Error()
 		w.WriteHeader(http.StatusBadRequest)
 		h.render(w, "applications.html", data)
 		return
 	}
-	if msg != "" { h.flash(w, msg) }
+	if msg != "" {
+		h.flash(w, msg)
+	}
 	http.Redirect(w, r, next(), http.StatusSeeOther)
 }
 
@@ -116,7 +157,9 @@ func (h *handler) samlIdPDetails(ctx context.Context, data *page) {
 		data.SAMLCertPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.CertDER}))
 		sum := sha256.Sum256(identity.CertDER)
 		parts := make([]string, len(sum))
-		for i, b := range sum { parts[i] = fmt.Sprintf("%02X", b) }
+		for i, b := range sum {
+			parts[i] = fmt.Sprintf("%02X", b)
+		}
 		data.SAMLCertSHA256 = strings.Join(parts, ":")
 	}
 }
@@ -124,47 +167,88 @@ func (h *handler) samlIdPDetails(ctx context.Context, data *page) {
 type samlPost struct{ ACS, Response, RelayState string }
 
 func (h *handler) samlEnabled(w http.ResponseWriter, r *http.Request) bool {
-	if h.config.SAMLEnabled { return true }
+	if h.config.SAMLEnabled {
+		return true
+	}
 	http.NotFound(w, r)
 	return false
 }
 
 func (h *handler) samlPostJS(w http.ResponseWriter, r *http.Request) {
 	data, err := assets.ReadFile("static/saml-post.js")
-	if err != nil { http.NotFound(w, r); return }
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	_, _ = w.Write(data)
 }
 
 func (h *handler) samlMetadata(w http.ResponseWriter, r *http.Request) {
-	if !h.samlEnabled(w, r) { return }
+	if !h.samlEnabled(w, r) {
+		return
+	}
 	identity, err := h.backend.SAMLIdentity(r.Context())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	extra, err := h.backend.SAMLExtraCerts(r.Context())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	data, err := identity.Metadata(h.config.Issuer+"/saml/metadata", h.config.Issuer+"/saml/sso", h.config.Issuer+"/saml/slo", extra...)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/samlmetadata+xml")
 	_, _ = w.Write(data)
 }
 
 // samlSSO handles AuthnRequests from both the HTTP-Redirect and HTTP-POST bindings.
 func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
-	if !h.samlEnabled(w, r) { return }
-	if err := r.ParseForm(); err != nil { http.Error(w, "invalid request", http.StatusBadRequest); return }
+	if !h.samlEnabled(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
 	encoded, relay := r.FormValue("SAMLRequest"), r.FormValue("RelayState")
-	if encoded == "" || len(relay) > 512 { http.Error(w, "SAMLRequest is required", http.StatusBadRequest); return }
+	if encoded == "" || len(relay) > 512 {
+		http.Error(w, "SAMLRequest is required", http.StatusBadRequest)
+		return
+	}
 	req, requestXML, err := saml.DecodeAuthnRequestXML(encoded)
-	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	// Only registered, active providers get assertions, and only at their registered ACS.
 	sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), req.Issuer)
-	if err != nil { http.Error(w, "unknown service provider", http.StatusBadRequest); return }
-	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, "unknown service provider", http.StatusBadRequest)
+		return
+	}
+	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil {
+		http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	// The response goes to the ACS URL the request names, if it is registered, or to the default one.
 	// A request that names no ACS URL gets the first registered one that is not a pattern.
 	acsURL := ""
-	for _, u := range sp.ACSURLs { if !strings.Contains(u, "*") { acsURL = u; break } }
-	if req.ACSURL == "" && acsURL == "" { http.Error(w, "the request names no AssertionConsumerServiceURL, and this service provider has only wildcard ACS URLs", http.StatusBadRequest); return }
+	for _, u := range sp.ACSURLs {
+		if !strings.Contains(u, "*") {
+			acsURL = u
+			break
+		}
+	}
+	if req.ACSURL == "" && acsURL == "" {
+		http.Error(w, "the request names no AssertionConsumerServiceURL, and this service provider has only wildcard ACS URLs", http.StatusBadRequest)
+		return
+	}
 	if req.ACSURL != "" {
 		if !acsRegistered(sp.ACSURLs, req.ACSURL) {
 			slog.Warn("SAML request names an unregistered ACS URL", "sp", sp.EntityID, "requested", req.ACSURL, "registered", sp.ACSURLs)
@@ -175,37 +259,61 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	// keep the query exactly as received so a redirect-binding signature still verifies after sign-in
 	next := "/saml/sso?" + r.URL.RawQuery
-	if r.Method == http.MethodPost { next = "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode() }
+	if r.Method == http.MethodPost {
+		next = "/saml/sso?" + url.Values{"SAMLRequest": {encoded}, "RelayState": {relay}}.Encode()
+	}
 	session, ok := currentSession(r)
 	// ForceAuthn is satisfied by a sign-in from the last minute, which also ends the redirect loop after re-login.
 	if ok && req.ForceAuthn && time.Since(session.AuthenticatedAt) > time.Minute {
-		if req.IsPassive { http.Error(w, "re-authentication required", http.StatusForbidden); return }
-		if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
+		if req.IsPassive {
+			http.Error(w, "re-authentication required", http.StatusForbidden)
+			return
+		}
+		if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil {
+			_ = h.backend.DeleteSession(r.Context(), cookie.Value)
+		}
 		h.setCookie(w, "nativesso_session", "", -time.Hour, true)
 		ok = false
 	}
 	if !ok {
-		if req.IsPassive { http.Error(w, "authentication required", http.StatusForbidden); return }
+		if req.IsPassive {
+			http.Error(w, "authentication required", http.StatusForbidden)
+			return
+		}
 		http.Redirect(w, r, h.loginURL(r.Context(), next, domain.AppSAML, sp.ID), http.StatusSeeOther)
 		return
 	}
-	if !h.enforceAppAccess(w, r, session, domain.AppSAML, sp.ID, next, !req.IsPassive, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) { return }
+	if !h.enforceAppAccess(w, r, session, domain.AppSAML, sp.ID, next, !req.IsPassive, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) {
+		return
+	}
 	identity, err := h.backend.SAMLIdentity(r.Context())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	groups, err := h.backend.UserGroupNames(r.Context(), session.User.ID)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	user := session.User
 	var directory []domain.DirectoryAttribute
 	for _, m := range sp.Attributes {
 		if strings.HasPrefix(m.Source, "ldap_") {
-			if directory, err = h.backend.UserDirectoryAttributes(r.Context(), user.ID); err != nil { h.internalError(w, err); return }
+			if directory, err = h.backend.UserDirectoryAttributes(r.Context(), user.ID); err != nil {
+				h.internalError(w, err)
+				return
+			}
 			break
 		}
 	}
 	attrs, order := samlAttributes(user, groups, directory, sp.Attributes)
 	nameID, format := user.ID, saml.NameIDPersistent
 	if sp.NameIDFormat == "email" {
-		if user.Email == "" { http.Error(w, "this account has no email address, which this service provider requires", http.StatusForbidden); return }
+		if user.Email == "" {
+			http.Error(w, "this account has no email address, which this service provider requires", http.StatusForbidden)
+			return
+		}
 		nameID, format = user.Email, saml.NameIDEmail
 	}
 	index := make([]byte, 16)
@@ -215,7 +323,10 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 		NameID: nameID, NameIDFormat: format, SessionIndex: "_" + hex.EncodeToString(index), AuthnInstant: session.AuthenticatedAt,
 		Attributes: attrs, AttributeOrder: order,
 	}, time.Now())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	_ = h.backend.Audit(r.Context(), user.ID, "saml.assertion_issued", r.RemoteAddr, map[string]any{"sp": sp.EntityID})
 	h.recordSAMLOut(r.Context(), acsURL, relay, response, "Posted to the service provider by the browser")
 	acs, _ := url.Parse(acsURL)
@@ -227,9 +338,13 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, error) {
 	providers, err := h.backend.ListSAMLServiceProviders(r.Context())
-	if err != nil { return page{}, err }
+	if err != nil {
+		return page{}, err
+	}
 	staged, err := h.backend.SAMLKeyStatus(r.Context())
-	if err != nil { return page{}, err }
+	if err != nil {
+		return page{}, err
+	}
 	data := page{Title: "SAML identity provider", User: &session.User, CSRF: session.CSRFToken, SAMLProviders: providers, SAMLStaged: staged}
 	h.samlIdPDetails(r.Context(), &data)
 	return data, nil
@@ -237,10 +352,19 @@ func (h *handler) samlAdminPage(r *http.Request, session domain.Session) (page, 
 
 func (h *handler) samlAdmin(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "applications.read")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.samlAdminPage(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "saml.html", data)
 }
 
@@ -250,8 +374,14 @@ func (h *handler) samlAction(w http.ResponseWriter, r *http.Request, msg string,
 
 func (h *handler) samlActionTo(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error, next func() string) {
 	session, allowed, err := h.permission(r, "applications.write")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if err = run(session); err != nil {
 		data, _ := h.samlAdminPage(r, session)
 		data.Error = err.Error()
@@ -259,19 +389,25 @@ func (h *handler) samlActionTo(w http.ResponseWriter, r *http.Request, msg strin
 		h.render(w, "saml.html", data)
 		return
 	}
-	if msg != "" { h.flash(w, msg) }
+	if msg != "" {
+		h.flash(w, msg)
+	}
 	http.Redirect(w, r, next(), http.StatusSeeOther)
 }
 
 func (h *handler) samlCreate(w http.ResponseWriter, r *http.Request) {
 	entityID := strings.TrimSpace(r.FormValue("entity_id"))
 	acs := r.FormValue("acs_urls")
-	if acs == "" { acs = r.FormValue("acs_url") }
+	if acs == "" {
+		acs = r.FormValue("acs_url")
+	}
 	h.samlSPActionTo(w, r, "SAML application created", func(s domain.Session) error {
 		return h.backend.CreateSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("entity_id"), r.FormValue("name"), acs, r.FormValue("name_id_format"), r.RemoteAddr)
 	}, func() string {
 		// Show the new provider's connection details right after it is registered.
-		if sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), entityID); err == nil { return "/admin/applications?saml_created=" + url.QueryEscape(sp.ID) + "#saml-" + url.PathEscape(sp.ID) }
+		if sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), entityID); err == nil {
+			return "/admin/applications?saml_created=" + url.QueryEscape(sp.ID) + "#saml-" + url.PathEscape(sp.ID)
+		}
 		return "/admin/applications"
 	})
 }
@@ -283,11 +419,15 @@ func (h *handler) samlStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) samlDelete(w http.ResponseWriter, r *http.Request) {
-	h.samlSPAction(w, r, "SAML application deleted", func(s domain.Session) error { return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.samlSPAction(w, r, "SAML application deleted", func(s domain.Session) error {
+		return h.backend.DeleteSAMLServiceProvider(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr)
+	})
 }
 
 func (h *handler) samlKeyStage(w http.ResponseWriter, r *http.Request) {
-	h.samlAction(w, r, "Signing key staged", func(s domain.Session) error { return h.backend.StageSAMLKey(r.Context(), s.User.ID, r.FormValue("key_type"), r.RemoteAddr) })
+	h.samlAction(w, r, "Signing key staged", func(s domain.Session) error {
+		return h.backend.StageSAMLKey(r.Context(), s.User.ID, r.FormValue("key_type"), r.RemoteAddr)
+	})
 }
 
 func (h *handler) samlKeyActivate(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +445,9 @@ func (h *handler) samlKeyImport(w http.ResponseWriter, r *http.Request) {
 func (h *handler) oidcKeyGenerate(w http.ResponseWriter, r *http.Request) {
 	h.samlAction(w, r, "OIDC signing key generated", func(s domain.Session) error {
 		kind := r.FormValue("key_type")
-		if kind == "" { kind = "rsa" }
+		if kind == "" {
+			kind = "rsa"
+		}
 		_, err := h.backend.RotateSigningKey(r.Context(), s.User.ID, kind, r.RemoteAddr)
 		return err
 	})
@@ -327,9 +469,17 @@ func samlAttributes(user domain.User, groups []string, directory []domain.Direct
 	var order []string
 	add := func(name string, values ...string) {
 		var kept []string
-		for _, v := range values { if v != "" { kept = append(kept, v) } }
-		if len(kept) == 0 { return }
-		if _, seen := attrs[name]; !seen { order = append(order, name) }
+		for _, v := range values {
+			if v != "" {
+				kept = append(kept, v)
+			}
+		}
+		if len(kept) == 0 {
+			return
+		}
+		if _, seen := attrs[name]; !seen {
+			order = append(order, name)
+		}
 		attrs[name] = kept
 	}
 	if len(mappings) == 0 {
@@ -341,16 +491,28 @@ func samlAttributes(user domain.User, groups []string, directory []domain.Direct
 	}
 	for _, m := range mappings {
 		switch m.Source {
-		case "user_id": add(m.Attribute, user.ID)
-		case "username": add(m.Attribute, user.Username)
-		case "email": add(m.Attribute, user.Email)
-		case "display_name": add(m.Attribute, user.DisplayName)
-		case "is_admin": add(m.Attribute, strconv.FormatBool(user.IsAdmin))
-		case "groups": add(m.Attribute, groups...)
-		case "static": add(m.Attribute, m.Value)
-		case "ldap_attribute": if v := domain.DirectoryValues(directory, m.Value); len(v) > 0 { add(m.Attribute, v[0]) }
-		case "ldap_attribute_all": add(m.Attribute, domain.DirectoryValues(directory, m.Value)...)
-		case "ldap_dn": add(m.Attribute, domain.DirectoryValues(directory, "dn")...)
+		case "user_id":
+			add(m.Attribute, user.ID)
+		case "username":
+			add(m.Attribute, user.Username)
+		case "email":
+			add(m.Attribute, user.Email)
+		case "display_name":
+			add(m.Attribute, user.DisplayName)
+		case "is_admin":
+			add(m.Attribute, strconv.FormatBool(user.IsAdmin))
+		case "groups":
+			add(m.Attribute, groups...)
+		case "static":
+			add(m.Attribute, m.Value)
+		case "ldap_attribute":
+			if v := domain.DirectoryValues(directory, m.Value); len(v) > 0 {
+				add(m.Attribute, v[0])
+			}
+		case "ldap_attribute_all":
+			add(m.Attribute, domain.DirectoryValues(directory, m.Value)...)
+		case "ldap_dn":
+			add(m.Attribute, domain.DirectoryValues(directory, "dn")...)
 		}
 	}
 	return attrs, order
@@ -363,11 +525,17 @@ func samlAttributes(user domain.User, groups []string, directory []domain.Direct
 // text there; registration keeps "*" out of the scheme, host and port.
 func acsRegistered(registered []string, requested string) bool {
 	wantOrigin, wantRest, ok := normalACS(requested)
-	if !ok || strings.Contains(requested, "*") || unsafeACSPath(wantRest) { return false }
+	if !ok || strings.Contains(requested, "*") || unsafeACSPath(wantRest) {
+		return false
+	}
 	for _, item := range registered {
 		haveOrigin, haveRest, ok := normalACS(item)
-		if !ok || haveOrigin != wantOrigin { continue }
-		if haveRest == wantRest || (strings.Contains(haveRest, "*") && globMatch(haveRest, wantRest)) { return true }
+		if !ok || haveOrigin != wantOrigin {
+			continue
+		}
+		if haveRest == wantRest || (strings.Contains(haveRest, "*") && globMatch(haveRest, wantRest)) {
+			return true
+		}
 	}
 	return false
 }
@@ -378,21 +546,37 @@ func acsRegistered(registered []string, requested string) bool {
 func unsafeACSPath(rest string) bool {
 	path, _, _ := strings.Cut(rest, "?")
 	lower := strings.ToLower(path)
-	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(path, "\\") || strings.Contains(path, "//") { return true }
-	for _, seg := range strings.Split(path, "/") { if seg == ".." || seg == "." { return true } }
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
+		return true
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == ".." || seg == "." {
+			return true
+		}
+	}
 	return false
 }
 
 // normalACS splits a URL into its normalized origin and its path with query.
 func normalACS(raw string) (string, string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || strings.Contains(raw, "#") { return "", "", false }
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || strings.Contains(raw, "#") {
+		return "", "", false
+	}
 	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
-	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") { port = "" }
-	if port != "" { host += ":" + port }
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
 	rest := u.EscapedPath()
-	if rest == "" { rest = "/" }
-	if u.RawQuery != "" || u.ForceQuery { rest += "?" + u.RawQuery }
+	if rest == "" {
+		rest = "/"
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		rest += "?" + u.RawQuery
+	}
 	return scheme + "://" + host, rest, true
 }
 
@@ -400,12 +584,16 @@ func normalACS(raw string) (string, string, bool) {
 // including "/" and "?".
 func globMatch(pattern, value string) bool {
 	parts := strings.Split(pattern, "*")
-	if !strings.HasPrefix(value, parts[0]) { return false }
+	if !strings.HasPrefix(value, parts[0]) {
+		return false
+	}
 	value = value[len(parts[0]):]
 	last := parts[len(parts)-1]
 	for _, part := range parts[1 : len(parts)-1] {
 		i := strings.Index(value, part)
-		if i < 0 { return false }
+		if i < 0 {
+			return false
+		}
 		value = value[i+len(part):]
 	}
 	return strings.HasSuffix(value, last) && len(value) >= len(last)

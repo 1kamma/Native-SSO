@@ -11,61 +11,76 @@ import (
 )
 
 type Config struct {
- RequireAdminMFA bool
-	ListenAddress string
-	Issuer        string
-	DatabaseDriver string
-	DatabaseURL   string
-	OIDCEnabled   bool
-	SAMLEnabled   bool
-	SCIMEnabled   bool
-	LDAPListenAddress string
-	LDAPBaseDN string
-	LDAPAllowAnonymous bool
-	LDAPTLSCert string
-	LDAPTLSKey string
-	LDAPTLSMode string
-	LDAPSearchLimit int
-	RADIUSListenAddress string
-	RADIUSSecret string
+	RequireAdminMFA      bool
+	ListenAddress        string
+	Issuer               string
+	DatabaseDriver       string
+	DatabaseURL          string
+	OIDCEnabled          bool
+	SAMLEnabled          bool
+	SCIMEnabled          bool
+	LDAPListenAddress    string
+	LDAPBaseDN           string
+	LDAPAllowAnonymous   bool
+	LDAPTLSCert          string
+	LDAPTLSKey           string
+	LDAPTLSMode          string
+	LDAPSearchLimit      int
+	RADIUSListenAddress  string
+	RADIUSSecret         string
 	RADIUSAllowedNetwork string
-	EncryptionKey []byte
+	EncryptionKey        []byte
 	// SetupToken, when set, is the token /setup demands before the first administrator exists; otherwise one is generated and logged.
 	SetupToken string
 	// TrustedProxies are the peers whose forwarding headers (client IP, client certificate) are believed.
-	TrustedProxies []netip.Prefix
+	TrustedProxies                                                        []netip.Prefix
 	SMTPHost, SMTPPort, SMTPUsername, SMTPPassword, SMTPFrom, SMTPTLSMode string
 }
 
 func Load() (Config, error) {
 	cfg := Config{
- RequireAdminMFA:true,
-		ListenAddress: getenv("NATIVESSO_LISTEN", "127.0.0.1:8080"),
-		Issuer:        strings.TrimRight(getenv("NATIVESSO_ISSUER", "http://127.0.0.1:8080"), "/"),
-		DatabaseDriver: strings.ToLower(getenv("NATIVESSO_DATABASE_DRIVER", "postgres")),
-		DatabaseURL:   os.Getenv("NATIVESSO_DATABASE_URL"),
-		LDAPListenAddress: getenv("NATIVESSO_LDAP_LISTEN", "127.0.0.1:1389"),
-		LDAPBaseDN: strings.TrimSpace(getenv("NATIVESSO_LDAP_BASE_DN", "dc=nativesso,dc=local")),
-		LDAPTLSCert: os.Getenv("NATIVESSO_LDAP_TLS_CERT"),
-		LDAPTLSKey: os.Getenv("NATIVESSO_LDAP_TLS_KEY"),
-		RADIUSListenAddress: getenv("NATIVESSO_RADIUS_LISTEN", "127.0.0.1:1812"),
-		RADIUSSecret: os.Getenv("NATIVESSO_RADIUS_SECRET"),
+		RequireAdminMFA:      true,
+		ListenAddress:        getenv("NATIVESSO_LISTEN", "127.0.0.1:8080"),
+		Issuer:               strings.TrimRight(getenv("NATIVESSO_ISSUER", "http://127.0.0.1:8080"), "/"),
+		DatabaseDriver:       strings.ToLower(getenv("NATIVESSO_DATABASE_DRIVER", "postgres")),
+		DatabaseURL:          os.Getenv("NATIVESSO_DATABASE_URL"),
+		LDAPListenAddress:    getenv("NATIVESSO_LDAP_LISTEN", "127.0.0.1:1389"),
+		LDAPBaseDN:           strings.TrimSpace(getenv("NATIVESSO_LDAP_BASE_DN", "dc=nativesso,dc=local")),
+		LDAPTLSCert:          os.Getenv("NATIVESSO_LDAP_TLS_CERT"),
+		LDAPTLSKey:           os.Getenv("NATIVESSO_LDAP_TLS_KEY"),
+		RADIUSListenAddress:  getenv("NATIVESSO_RADIUS_LISTEN", "127.0.0.1:1812"),
+		RADIUSSecret:         os.Getenv("NATIVESSO_RADIUS_SECRET"),
 		RADIUSAllowedNetwork: getenv("NATIVESSO_RADIUS_ALLOWED_NETWORK", "127.0.0.0/8"),
 	}
-	defaultLDAPTLSMode := "plain"; if cfg.LDAPTLSCert != "" { defaultLDAPTLSMode = "ldaps" }
+	defaultLDAPTLSMode := "plain"
+	if cfg.LDAPTLSCert != "" {
+		defaultLDAPTLSMode = "ldaps"
+	}
 	cfg.LDAPTLSMode = strings.ToLower(strings.TrimSpace(getenv("NATIVESSO_LDAP_TLS_MODE", defaultLDAPTLSMode)))
 	var err error
-	if cfg.TrustedProxies, err = ParseTrustedProxies(getenv("NATIVESSO_TRUSTED_PROXIES", "127.0.0.0/8,::1")); err != nil { return Config{}, err }
+	if cfg.TrustedProxies, err = ParseTrustedProxies(getenv("NATIVESSO_TRUSTED_PROXIES", "127.0.0.0/8,::1")); err != nil {
+		return Config{}, err
+	}
 	cfg.LDAPSearchLimit, err = strconv.Atoi(getenv("NATIVESSO_LDAP_SEARCH_LIMIT", "1000"))
-	if err != nil || cfg.LDAPSearchLimit < 1 || cfg.LDAPSearchLimit > 10000 { return Config{}, fmt.Errorf("NATIVESSO_LDAP_SEARCH_LIMIT must be between 1 and 10000") }
+	if err != nil || cfg.LDAPSearchLimit < 1 || cfg.LDAPSearchLimit > 10000 {
+		return Config{}, fmt.Errorf("NATIVESSO_LDAP_SEARCH_LIMIT must be between 1 and 10000")
+	}
 	cfg.OIDCEnabled, err = strconv.ParseBool(getenv("NATIVESSO_OIDC_ENABLED", "false"))
-	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_OIDC_ENABLED must be true or false") }
+	if err != nil {
+		return Config{}, fmt.Errorf("NATIVESSO_OIDC_ENABLED must be true or false")
+	}
 	cfg.SAMLEnabled, err = strconv.ParseBool(getenv("NATIVESSO_SAML_ENABLED", "false"))
-	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_SAML_ENABLED must be true or false") }
+	if err != nil {
+		return Config{}, fmt.Errorf("NATIVESSO_SAML_ENABLED must be true or false")
+	}
 	cfg.SCIMEnabled, err = strconv.ParseBool(getenv("NATIVESSO_SCIM_ENABLED", "false"))
-	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_SCIM_ENABLED must be true or false") }
+	if err != nil {
+		return Config{}, fmt.Errorf("NATIVESSO_SCIM_ENABLED must be true or false")
+	}
 	cfg.LDAPAllowAnonymous, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ALLOW_ANONYMOUS", "false"))
-	if err != nil { return Config{}, fmt.Errorf("NATIVESSO_LDAP_ALLOW_ANONYMOUS must be true or false") }
+	if err != nil {
+		return Config{}, fmt.Errorf("NATIVESSO_LDAP_ALLOW_ANONYMOUS must be true or false")
+	}
 	parsed, err := url.Parse(cfg.Issuer)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return Config{}, fmt.Errorf("NATIVESSO_ISSUER must be an absolute URL")
@@ -85,22 +100,39 @@ func Load() (Config, error) {
 	if encoded := strings.TrimSpace(os.Getenv("NATIVESSO_ENCRYPTION_KEY")); encoded != "" {
 		var decoded []byte
 		for _, encoding := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
-			decoded, err = encoding.DecodeString(encoded); if err == nil { break }
+			decoded, err = encoding.DecodeString(encoded)
+			if err == nil {
+				break
+			}
 		}
-		if err != nil || len(decoded) != 32 { return Config{}, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY must be a base64-encoded 32-byte key") }
+		if err != nil || len(decoded) != 32 {
+			return Config{}, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY must be a base64-encoded 32-byte key")
+		}
 		cfg.EncryptionKey = decoded
 	}
 	cfg.SMTPHost, cfg.SMTPPort = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_HOST")), getenv("NATIVESSO_SMTP_PORT", "587")
 	cfg.SMTPUsername, cfg.SMTPPassword = os.Getenv("NATIVESSO_SMTP_USERNAME"), os.Getenv("NATIVESSO_SMTP_PASSWORD")
 	cfg.SMTPFrom, cfg.SMTPTLSMode = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_FROM")), strings.ToLower(getenv("NATIVESSO_SMTP_TLS", "starttls"))
 	if cfg.SMTPHost != "" {
-		if port, perr := strconv.Atoi(cfg.SMTPPort); perr != nil || port < 1 || port > 65535 { return Config{}, fmt.Errorf("NATIVESSO_SMTP_PORT must be a valid port") }
-		if cfg.SMTPFrom == "" { return Config{}, fmt.Errorf("NATIVESSO_SMTP_FROM is required when NATIVESSO_SMTP_HOST is set") }
-		if cfg.SMTPTLSMode != "starttls" && cfg.SMTPTLSMode != "tls" && cfg.SMTPTLSMode != "none" { return Config{}, fmt.Errorf("NATIVESSO_SMTP_TLS must be starttls, tls or none") }
-		if (cfg.SMTPUsername == "") != (cfg.SMTPPassword == "") { return Config{}, fmt.Errorf("NATIVESSO_SMTP_USERNAME and NATIVESSO_SMTP_PASSWORD must be set together") }
+		if port, perr := strconv.Atoi(cfg.SMTPPort); perr != nil || port < 1 || port > 65535 {
+			return Config{}, fmt.Errorf("NATIVESSO_SMTP_PORT must be a valid port")
+		}
+		if cfg.SMTPFrom == "" {
+			return Config{}, fmt.Errorf("NATIVESSO_SMTP_FROM is required when NATIVESSO_SMTP_HOST is set")
+		}
+		if cfg.SMTPTLSMode != "starttls" && cfg.SMTPTLSMode != "tls" && cfg.SMTPTLSMode != "none" {
+			return Config{}, fmt.Errorf("NATIVESSO_SMTP_TLS must be starttls, tls or none")
+		}
+		if (cfg.SMTPUsername == "") != (cfg.SMTPPassword == "") {
+			return Config{}, fmt.Errorf("NATIVESSO_SMTP_USERNAME and NATIVESSO_SMTP_PASSWORD must be set together")
+		}
 	}
-	if cfg.LDAPBaseDN == "" || !strings.Contains(cfg.LDAPBaseDN, "=") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_BASE_DN must be a distinguished name") }
-	if (cfg.LDAPTLSCert == "") != (cfg.LDAPTLSKey == "") { return Config{}, fmt.Errorf("NATIVESSO_LDAP_TLS_CERT and NATIVESSO_LDAP_TLS_KEY must be configured together") }
+	if cfg.LDAPBaseDN == "" || !strings.Contains(cfg.LDAPBaseDN, "=") {
+		return Config{}, fmt.Errorf("NATIVESSO_LDAP_BASE_DN must be a distinguished name")
+	}
+	if (cfg.LDAPTLSCert == "") != (cfg.LDAPTLSKey == "") {
+		return Config{}, fmt.Errorf("NATIVESSO_LDAP_TLS_CERT and NATIVESSO_LDAP_TLS_KEY must be configured together")
+	}
 	return cfg, nil
 }
 
@@ -116,10 +148,17 @@ func ParseTrustedProxies(list string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for _, item := range strings.Split(list, ",") {
 		item = strings.TrimSpace(item)
-		if item == "" { continue }
-		if prefix, err := netip.ParsePrefix(item); err == nil { out = append(out, prefix.Masked()); continue }
+		if item == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(item); err == nil {
+			out = append(out, prefix.Masked())
+			continue
+		}
 		addr, err := netip.ParseAddr(item)
-		if err != nil { return nil, fmt.Errorf("NATIVESSO_TRUSTED_PROXIES: %q is not an IP address or CIDR range", item) }
+		if err != nil {
+			return nil, fmt.Errorf("NATIVESSO_TRUSTED_PROXIES: %q is not an IP address or CIDR range", item)
+		}
 		out = append(out, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
 	}
 	return out, nil

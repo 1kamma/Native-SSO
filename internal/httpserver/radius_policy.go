@@ -10,11 +10,17 @@ import (
 
 func (h *handler) radiusPolicyData(r *http.Request, session domain.Session) (page, error) {
 	attrs, err := h.backend.ListRADIUSReplyAttributes(r.Context())
-	if err != nil { return page{}, err }
+	if err != nil {
+		return page{}, err
+	}
 	clients, err := h.backend.ListRADIUSClients(r.Context())
-	if err != nil { return page{}, err }
+	if err != nil {
+		return page{}, err
+	}
 	groups, err := h.backend.ListGroups(r.Context())
-	if err != nil { return page{}, err }
+	if err != nil {
+		return page{}, err
+	}
 	required, err := h.backend.RADIUSClientRequiredGroups(r.Context())
 	names := radiusserver.ReplyAttributeNames()
 	sort.Strings(names)
@@ -23,10 +29,19 @@ func (h *handler) radiusPolicyData(r *http.Request, session domain.Session) (pag
 
 func (h *handler) radiusPolicy(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.radiusPolicyData(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "radius_policy.html", data)
 }
 
@@ -41,7 +56,9 @@ func (h *handler) radiusAttributeCreate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *handler) radiusAttributeDelete(w http.ResponseWriter, r *http.Request) {
-	h.radiusPolicyAction(w, r, "Attribute deleted", func(s domain.Session) error { return h.backend.DeleteRADIUSReplyAttribute(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.radiusPolicyAction(w, r, "Attribute deleted", func(s domain.Session) error {
+		return h.backend.DeleteRADIUSReplyAttribute(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr)
+	})
 }
 
 func (h *handler) radiusClientGroup(w http.ResponseWriter, r *http.Request) {
@@ -52,9 +69,18 @@ func (h *handler) radiusClientGroup(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) radiusSessions(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	list, err := h.backend.ListRADIUSSessions(r.Context(), r.URL.Query().Get("active") == "1", 200)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "radius_sessions.html", page{Title: "RADIUS sessions", User: &session.User, CSRF: session.CSRFToken, RadiusSessions: list, Saved: r.URL.Query().Get("active") == "1"})
 }

@@ -18,9 +18,14 @@ func TestRejectsPublicHTTPIssuer(t *testing.T) {
 func TestEncryptionKeyValidation(t *testing.T) {
 	t.Setenv("NATIVESSO_DATABASE_DRIVER", "sqlite")
 	t.Setenv("NATIVESSO_ENCRYPTION_KEY", base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
-	cfg, err := Load(); if err != nil || len(cfg.EncryptionKey) != 32 { t.Fatalf("valid key: %d %v", len(cfg.EncryptionKey), err) }
+	cfg, err := Load()
+	if err != nil || len(cfg.EncryptionKey) != 32 {
+		t.Fatalf("valid key: %d %v", len(cfg.EncryptionKey), err)
+	}
 	t.Setenv("NATIVESSO_ENCRYPTION_KEY", "too-short")
-	if _, err = Load(); err == nil { t.Fatal("accepted invalid encryption key") }
+	if _, err = Load(); err == nil {
+		t.Fatal("accepted invalid encryption key")
+	}
 }
 
 func TestAcceptsHTTPSIssuer(t *testing.T) {
@@ -39,25 +44,43 @@ func TestSQLiteGetsLocalDefaultDatabase(t *testing.T) {
 	t.Setenv("NATIVESSO_DATABASE_DRIVER", "sqlite")
 	t.Setenv("NATIVESSO_DATABASE_URL", "")
 	cfg, err := Load()
-	if err != nil { t.Fatal(err) }
-	if cfg.DatabaseURL != "file:nativesso.db" { t.Fatalf("unexpected SQLite URL %q", cfg.DatabaseURL) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DatabaseURL != "file:nativesso.db" {
+		t.Fatalf("unexpected SQLite URL %q", cfg.DatabaseURL)
+	}
 }
 
 func TestValidateLDAPSettings(t *testing.T) {
 	valid := domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=example,dc=com", SearchLimit: 1000}
-	if err := ValidateLDAPSettings(valid); err != nil { t.Fatal(err) }
+	if err := ValidateLDAPSettings(valid); err != nil {
+		t.Fatal(err)
+	}
 	public := valid
 	public.ListenAddress = "0.0.0.0:636"
-	if err := ValidateLDAPSettings(public); err == nil { t.Fatal("accepted a public plaintext listener") }
+	if err := ValidateLDAPSettings(public); err == nil {
+		t.Fatal("accepted a public plaintext listener")
+	}
 	public.TLSCertFile, public.TLSKeyFile = "/cert", "/key"
-	if err := ValidateLDAPSettings(public); err != nil { t.Fatal(err) }
+	if err := ValidateLDAPSettings(public); err != nil {
+		t.Fatal(err)
+	}
 	public.TLSMode = "starttls"
-	if err := ValidateLDAPSettings(public); err != nil { t.Fatal(err) }
+	if err := ValidateLDAPSettings(public); err != nil {
+		t.Fatal(err)
+	}
 	public.TLSCertFile, public.TLSKeyFile = "", ""
-	if err := ValidateLDAPSettings(public); err == nil { t.Fatal("accepted StartTLS without a certificate") }
+	if err := ValidateLDAPSettings(public); err == nil {
+		t.Fatal("accepted StartTLS without a certificate")
+	}
 }
 
 func TestValidateRADIUSSettings(t *testing.T) {
-	if err := ValidateRADIUSSettings(domain.RADIUSSettings{ListenAddress: "0.0.0.0:1812"}); err != nil { t.Fatal(err) }
-	if err := ValidateRADIUSSettings(domain.RADIUSSettings{ListenAddress: "1812"}); err == nil { t.Fatal("accepted an invalid listener") }
+	if err := ValidateRADIUSSettings(domain.RADIUSSettings{ListenAddress: "0.0.0.0:1812"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateRADIUSSettings(domain.RADIUSSettings{ListenAddress: "1812"}); err == nil {
+		t.Fatal("accepted an invalid listener")
+	}
 }

@@ -21,8 +21,12 @@ var socialErrorMessages = map[string]string{
 
 // withSocial adds the sign-in buttons for active social sources.
 func (h *handler) withSocial(r *http.Request, p page) page {
-	if sources, err := h.backend.ListSocialSources(r.Context(), true); err == nil { p.SocialSources = sources }
-	if sources, err := h.backend.ListSAMLSources(r.Context(), true); err == nil { p.SAMLSources = sources }
+	if sources, err := h.backend.ListSocialSources(r.Context(), true); err == nil {
+		p.SocialSources = sources
+	}
+	if sources, err := h.backend.ListSAMLSources(r.Context(), true); err == nil {
+		p.SAMLSources = sources
+	}
 	return h.loginFilter(r, p)
 }
 
@@ -32,11 +36,21 @@ func (h *handler) socialRedirectURI() string { return h.config.Issuer + "/login/
 // cookie so the callback can prove it belongs to this browser.
 func (h *handler) beginSocial(w http.ResponseWriter, r *http.Request, sourceID, linkUserID, next, failTo string) {
 	src, err := h.backend.SocialSource(r.Context(), sourceID)
-	if err != nil || !src.Active { http.NotFound(w, r); return }
+	if err != nil || !src.Active {
+		http.NotFound(w, r)
+		return
+	}
 	md, err := socialoidc.Discover(r.Context(), src.Issuer)
-	if err != nil { slog.Error("social discovery failed", "source", src.Name, "error", err); http.Redirect(w, r, failTo, http.StatusSeeOther); return }
+	if err != nil {
+		slog.Error("social discovery failed", "source", src.Name, "error", err)
+		http.Redirect(w, r, failTo, http.StatusSeeOther)
+		return
+	}
 	state, nonce, verifier, err := h.backend.CreateSocialLoginState(r.Context(), src.ID, linkUserID, next)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.setCookie(w, socialCookie, state, 10*time.Minute, true)
 	http.Redirect(w, r, socialoidc.AuthURL(md, src.ClientID, h.socialRedirectURI(), src.Scopes, state, nonce, socialoidc.Challenge(verifier)), http.StatusSeeOther)
 }
@@ -47,54 +61,100 @@ func (h *handler) socialStart(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) socialLink(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r)
-	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if !ok || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	h.beginSocial(w, r, r.FormValue("source_id"), session.User.ID, "", "/account/security")
 }
 
 func (h *handler) socialUnlink(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r)
-	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	if err := h.backend.UnlinkSocialIdentity(r.Context(), session.User.ID, r.FormValue("source_id"), r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+	if !ok || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err := h.backend.UnlinkSocialIdentity(r.Context(), session.User.ID, r.FormValue("source_id"), r.RemoteAddr); err != nil {
+		h.renderAccountSecurityError(w, r, session, err.Error())
+		return
+	}
 	h.flash(w, "Account unlinked")
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 
 func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 	fail := func(code string, err error) {
-		if err != nil { slog.Warn("social sign-in failed", "reason", code, "error", err) }
+		if err != nil {
+			slog.Warn("social sign-in failed", "reason", code, "error", err)
+		}
 		h.setCookie(w, socialCookie, "", -time.Hour, true)
 		http.Redirect(w, r, "/login?error="+code, http.StatusSeeOther)
 	}
 	state := r.URL.Query().Get("state")
 	cookie, err := r.Cookie(socialCookie)
-	if state == "" || err != nil || cookie.Value != state { fail("social_failed", nil); return }
+	if state == "" || err != nil || cookie.Value != state {
+		fail("social_failed", nil)
+		return
+	}
 	st, err := h.backend.ConsumeSocialLoginState(r.Context(), state)
-	if err != nil { fail("social_failed", err); return }
-	if problem := r.URL.Query().Get("error"); problem != "" || r.URL.Query().Get("code") == "" { fail("social_failed", nil); return }
+	if err != nil {
+		fail("social_failed", err)
+		return
+	}
+	if problem := r.URL.Query().Get("error"); problem != "" || r.URL.Query().Get("code") == "" {
+		fail("social_failed", nil)
+		return
+	}
 	src, err := h.backend.SocialSource(r.Context(), st.SourceID)
-	if err != nil || !src.Active { fail("social_failed", err); return }
+	if err != nil || !src.Active {
+		fail("social_failed", err)
+		return
+	}
 	md, err := socialoidc.Discover(r.Context(), src.Issuer)
-	if err != nil { fail("social_failed", err); return }
+	if err != nil {
+		fail("social_failed", err)
+		return
+	}
 	idToken, err := socialoidc.Exchange(r.Context(), md, src.ClientID, src.ClientSecret, r.URL.Query().Get("code"), h.socialRedirectURI(), st.CodeVerifier)
-	if err != nil { fail("social_failed", err); return }
+	if err != nil {
+		fail("social_failed", err)
+		return
+	}
 	claims, err := socialoidc.VerifyIDToken(r.Context(), md, idToken, src.ClientID, st.Nonce, time.Now())
-	if err != nil { fail("social_failed", err); return }
+	if err != nil {
+		fail("social_failed", err)
+		return
+	}
 	h.setCookie(w, socialCookie, "", -time.Hour, true)
 
 	if st.LinkUserID != "" {
 		session, ok := currentSession(r)
-		if !ok || session.User.ID != st.LinkUserID { http.Redirect(w, r, "/login?next=/account/security", http.StatusSeeOther); return }
-		if err = h.backend.LinkSocialIdentity(r.Context(), session.User.ID, src, claims, r.RemoteAddr); err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }
+		if !ok || session.User.ID != st.LinkUserID {
+			http.Redirect(w, r, "/login?next=/account/security", http.StatusSeeOther)
+			return
+		}
+		if err = h.backend.LinkSocialIdentity(r.Context(), session.User.ID, src, claims, r.RemoteAddr); err != nil {
+			h.renderAccountSecurityError(w, r, session, err.Error())
+			return
+		}
 		http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 		return
 	}
 	user, err := h.backend.SocialSignIn(r.Context(), src, claims, r.RemoteAddr)
 	switch {
 	case err == nil:
-	case err == store.ErrSocialUnlinked: fail("social_unlinked", nil); return
-	case err == store.ErrSocialDenied: fail("social_denied", nil); return
-	case err == store.ErrSocialDisabled: fail("social_disabled", nil); return
-	default: h.internalError(w, err); return
+	case err == store.ErrSocialUnlinked:
+		fail("social_unlinked", nil)
+		return
+	case err == store.ErrSocialDenied:
+		fail("social_denied", nil)
+		return
+	case err == store.ErrSocialDisabled:
+		fail("social_disabled", nil)
+		return
+	default:
+		h.internalError(w, err)
+		return
 	}
 	h.finishLogin(w, r, user, st.Next, "social:"+src.ID, func(message string) {
 		http.Redirect(w, r, "/login?error=social_failed", http.StatusSeeOther)
@@ -108,10 +168,19 @@ func (h *handler) socialAdminData(r *http.Request, session domain.Session) (page
 
 func (h *handler) socialAdmin(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "social.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.socialAdminData(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "social.html", data)
 }
 
@@ -126,14 +195,17 @@ func (h *handler) socialCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) socialStatus(w http.ResponseWriter, r *http.Request) {
-	h.socialAction(w, r, "Social source updated", func(s domain.Session) error { return h.backend.SetSocialSourceActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
+	h.socialAction(w, r, "Social source updated", func(s domain.Session) error {
+		return h.backend.SetSocialSourceActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr)
+	})
 }
 
 func (h *handler) socialDelete(w http.ResponseWriter, r *http.Request) {
-	h.socialAction(w, r, "Social source deleted", func(s domain.Session) error { return h.backend.DeleteSocialSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.socialAction(w, r, "Social source deleted", func(s domain.Session) error {
+		return h.backend.DeleteSocialSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr)
+	})
 }
 
 func (h *handler) socialTest(w http.ResponseWriter, r *http.Request) {
 	h.socialAction(w, r, "Connection test passed", func(s domain.Session) error { return h.backend.TestSocialSource(r.Context(), r.FormValue("id")) })
 }
-

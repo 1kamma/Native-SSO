@@ -8,7 +8,9 @@ import (
 
 func formAction(resp *http.Response) string {
 	for _, part := range strings.Split(resp.Header.Get("Content-Security-Policy"), ";") {
-		if p := strings.TrimSpace(part); strings.HasPrefix(p, "form-action") { return p }
+		if p := strings.TrimSpace(part); strings.HasPrefix(p, "form-action") {
+			return p
+		}
 	}
 	return ""
 }
@@ -19,16 +21,24 @@ func formAction(resp *http.Response) string {
 func TestSignInFormsMayRedirectToApplications(t *testing.T) {
 	f := newOIDCFixture(t)
 	resp, _ := f.page("/login")
-	if got := formAction(resp); got != "form-action 'self' https://client.example" { t.Errorf("login form-action = %q", got) }
+	if got := formAction(resp); got != "form-action 'self' https://client.example" {
+		t.Errorf("login form-action = %q", got)
+	}
 
 	f.login()
 	resp, body := f.page("/oauth2/authorize?" + f.authorizeParams("openid").Encode())
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `name="decision"`) { t.Fatalf("consent page not shown: %d", resp.StatusCode) }
-	if got := formAction(resp); got != "form-action 'self' https://client.example" { t.Errorf("consent form-action = %q", got) }
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `name="decision"`) {
+		t.Fatalf("consent page not shown: %d", resp.StatusCode)
+	}
+	if got := formAction(resp); got != "form-action 'self' https://client.example" {
+		t.Errorf("consent form-action = %q", got)
+	}
 
 	// Everything else stays same-origin only.
 	resp, _ = f.page("/admin")
-	if got := formAction(resp); got != "form-action 'self'" { t.Errorf("admin form-action = %q", got) }
+	if got := formAction(resp); got != "form-action 'self'" {
+		t.Errorf("admin form-action = %q", got)
+	}
 }
 
 func TestOriginOf(t *testing.T) {
@@ -39,6 +49,8 @@ func TestOriginOf(t *testing.T) {
 		"javascript:alert(1)":                   "",
 		"https://a.example';script-src *":       "",
 	} {
-		if got := originOf(raw); got != want { t.Errorf("originOf(%q) = %q, want %q", raw, got, want) }
+		if got := originOf(raw); got != want {
+			t.Errorf("originOf(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }

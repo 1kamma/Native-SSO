@@ -19,14 +19,14 @@ type User struct {
 }
 
 type Group struct {
-	ID        string
-	Name      string
+	ID          string
+	Name        string
 	Description string
 	MemberCount int
-	ChildCount int
-	CreatedAt time.Time
-	Members  []Ref
-	Children []Ref
+	ChildCount  int
+	CreatedAt   time.Time
+	Members     []Ref
+	Children    []Ref
 	// AdminGroup marks a group whose members (and members of its child groups) are administrators.
 	AdminGroup bool
 }
@@ -49,19 +49,19 @@ type Role struct {
 }
 
 type ServiceAccount struct {
- TokenExpiresAt,LastUsedAt *time.Time
-	ID        string
-	Name      string
-	Active    bool
-	CreatedAt time.Time
+	TokenExpiresAt, LastUsedAt *time.Time
+	ID                         string
+	Name                       string
+	Active                     bool
+	CreatedAt                  time.Time
 }
 
 // UserSession is one of a user's signed-in browser sessions. ID is the
 // hexadecimal token hash: it identifies the session without being usable as it.
 type UserSession struct {
-	ID, AuthMethod        string
-	CreatedAt, ExpiresAt  time.Time
-	MFA, Current          bool
+	ID, AuthMethod       string
+	CreatedAt, ExpiresAt time.Time
+	MFA, Current         bool
 }
 
 type AuditEvent struct {
@@ -74,9 +74,9 @@ type AuditEvent struct {
 }
 
 type LDAPGroup struct {
-	ID      string
-	Name    string
-	Members []string
+	ID       string
+	Name     string
+	Members  []string
 	Children []string
 }
 
@@ -114,32 +114,32 @@ type RADIUSClient struct {
 }
 
 type LDAPSource struct {
-	ID              string
-	Name            string
-	URL             string
-	StartTLS        bool
-	BaseDN          string
-	UserBaseDN      string
-	GroupBaseDN     string
-	UserFilter      string
-	GroupFilter     string
-	UsernameAttr    string
-	EmailAttr       string
-	DisplayNameAttr string
-	GroupNameAttr   string
-	GroupMemberAttr string
-	BindDN          string
-	BindPassword    string
-	CAPEM           string
-	Active          bool
-	LastStatus      string
-	LastUserCount   int
-	LastGroupCount  int
-	LastCheckedAt   *time.Time
+	ID                  string
+	Name                string
+	URL                 string
+	StartTLS            bool
+	BaseDN              string
+	UserBaseDN          string
+	GroupBaseDN         string
+	UserFilter          string
+	GroupFilter         string
+	UsernameAttr        string
+	EmailAttr           string
+	DisplayNameAttr     string
+	GroupNameAttr       string
+	GroupMemberAttr     string
+	BindDN              string
+	BindPassword        string
+	CAPEM               string
+	Active              bool
+	LastStatus          string
+	LastUserCount       int
+	LastGroupCount      int
+	LastCheckedAt       *time.Time
 	SyncIntervalMinutes int
-	NextSyncAt      *time.Time
-	LastSyncAt      *time.Time
-	CreatedAt       time.Time
+	NextSyncAt          *time.Time
+	LastSyncAt          *time.Time
+	CreatedAt           time.Time
 	// Sync says what a synchronization does with users that disappeared from the directory.
 	Sync LDAPSyncOptions
 	// ImportAttributes are extra directory attributes copied to each user on
@@ -172,33 +172,33 @@ const (
 // per line, where {username}, {displayname}, {email}, {uidnumber},
 // {gidnumber}, {home} and {name} are replaced.
 type LDAPProvisioning struct {
-	CreateUsers      bool
-	CreateGroups     bool
-	UserClasses      string // e.g. "inetOrgPerson" or "inetOrgPerson,posixAccount,shadowAccount"
-	UserRDNAttr      string // empty: the username attribute
-	UserExtraAttrs   string
-	GroupKind        string // one of the LDAPGroup* constants
+	CreateUsers       bool
+	CreateGroups      bool
+	UserClasses       string // e.g. "inetOrgPerson" or "inetOrgPerson,posixAccount,shadowAccount"
+	UserRDNAttr       string // empty: the username attribute
+	UserExtraAttrs    string
+	GroupKind         string // one of the LDAPGroup* constants
 	GroupExtraClasses string
-	GroupExtraAttrs  string
-	HomeTemplate     string // posixAccount homeDirectory, default /home/{username}
-	LoginShell       string // posixAccount loginShell, default /bin/bash
-	DefaultGID       int    // posixAccount gidNumber; 0 uses the user's own uidNumber
-	FirstID          int    // lowest uidNumber/gidNumber handed out, default 10000
+	GroupExtraAttrs   string
+	HomeTemplate      string // posixAccount homeDirectory, default /home/{username}
+	LoginShell        string // posixAccount loginShell, default /bin/bash
+	DefaultGID        int    // posixAccount gidNumber; 0 uses the user's own uidNumber
+	FirstID           int    // lowest uidNumber/gidNumber handed out, default 10000
 }
 
 // LDAPNewUser is the input for creating a user in a directory.
 type LDAPNewUser struct {
 	Username, Email, DisplayName, GivenName, Surname, Password string
-	UIDNumber, GIDNumber int // 0: allocate
-	HomeDirectory, LoginShell string
-	ExtraAttrs string
+	UIDNumber, GIDNumber                                       int // 0: allocate
+	HomeDirectory, LoginShell                                  string
+	ExtraAttrs                                                 string
 }
 
 // LDAPNewGroup is the input for creating a group in a directory.
 type LDAPNewGroup struct {
 	Name, Description, Kind string
-	GIDNumber int // 0: allocate (posixGroup)
-	ExtraAttrs string
+	GIDNumber               int // 0: allocate (posixGroup)
+	ExtraAttrs              string
 }
 
 const (
@@ -249,51 +249,51 @@ type LDAPSyncOptions struct {
 // MissingLDAPUser is a user that disappeared from its LDAP source.
 type MissingLDAPUser struct {
 	SourceID, SourceName, UserID, Username, DisplayName, Email, ExternalDN, Reason string
-	MissingSince time.Time
+	MissingSince                                                                   time.Time
 	// Active is false once the account has been disabled.
 	Active bool
 }
 
 type RADIUSSource struct {
-	ID          string
-	Name        string
-	Server      string
-	Secret      string
-	TimeoutSecs int
-	JITProvision bool
-	Active      bool
-	LastStatus  string
+	ID            string
+	Name          string
+	Server        string
+	Secret        string
+	TimeoutSecs   int
+	JITProvision  bool
+	Active        bool
+	LastStatus    string
 	LastCheckedAt *time.Time
-	CreatedAt   time.Time
+	CreatedAt     time.Time
 }
 
 type Session struct {
-	User      User
-	CSRFToken string
-	ExpiresAt time.Time
-	AuthMethod string
+	User            User
+	CSRFToken       string
+	ExpiresAt       time.Time
+	AuthMethod      string
 	AuthenticatedAt time.Time
-	MFAAt *time.Time
+	MFAAt           *time.Time
 	// Source is how the session was opened: "password" (local account),
 	// "passkey", or "ldap:<id>", "radius:<id>", "social:<id>", "saml:<id>".
 	Source string
 }
 
 type AuthenticationPolicy struct {
-	ID string
-	Name string
-	Priority int
-	Active bool
-	Context string
-	SubjectKind string
-	SubjectValue string
-	Requirement string
+	ID            string
+	Name          string
+	Priority      int
+	Active        bool
+	Context       string
+	SubjectKind   string
+	SubjectValue  string
+	Requirement   string
 	MaxAgeMinutes int
-	CreatedAt time.Time
+	CreatedAt     time.Time
 }
 
 type AuthenticationDecision struct {
-	RequireMFA bool
+	RequireMFA    bool
 	MaxAgeMinutes int
 }
 
@@ -320,11 +320,11 @@ type PasskeyCredential struct {
 }
 
 type OIDCClient struct {
-	ID           string
-	Name         string
-	RedirectURIs []string
-	Confidential bool
-	CreatedAt    time.Time
+	ID            string
+	Name          string
+	RedirectURIs  []string
+	Confidential  bool
+	CreatedAt     time.Time
 	ClaimMappings []ClaimMapping
 	// PKCEOptional lets a confidential client that cannot send PKCE use the
 	// code flow without it. Public clients always need PKCE.
@@ -345,14 +345,14 @@ type ClaimMapping struct {
 }
 
 type AuthorizationGrant struct {
-	User         User
-	ClientID     string
-	RedirectURI  string
-	Scope        string
-	Nonce        string
+	User          User
+	ClientID      string
+	RedirectURI   string
+	Scope         string
+	Nonce         string
 	CodeChallenge string
-	AuthTime     time.Time
-	ExpiresAt    time.Time
+	AuthTime      time.Time
+	ExpiresAt     time.Time
 }
 
 type RefreshGrant struct {
@@ -396,10 +396,10 @@ type SAMLServiceProvider struct {
 // Direction is "in" (received) or "out" (sent); Party is the issuer of a
 // received message or the destination of a sent one.
 type SAMLDebugMessage struct {
-	ID                                                                   string
-	CreatedAt                                                            time.Time
+	ID                                                                    string
+	CreatedAt                                                             time.Time
 	Direction, Party, MessageType, Binding, Endpoint, RelayState, Outcome string
-	XML                                                                  string
+	XML                                                                   string
 }
 
 // SAMLAttributeMapping releases one user property as a SAML attribute.
@@ -414,18 +414,22 @@ type DirectoryAttribute struct {
 // DirectoryValues returns the values of one attribute, matching the name
 // without regard to case as LDAP does.
 func DirectoryValues(attrs []DirectoryAttribute, name string) []string {
-	for _, a := range attrs { if strings.EqualFold(a.Name, name) { return a.Values } }
+	for _, a := range attrs {
+		if strings.EqualFold(a.Name, name) {
+			return a.Values
+		}
+	}
 	return nil
 }
 
 // ScheduledTask is a recurring maintenance job run by the worker role.
 type ScheduledTask struct {
 	Name, Description, LastStatus string
-	IntervalMinutes, Param       int
-	Enabled                      bool
-	NextRunAt                    time.Time
-	LastRunAt                    *time.Time
-	LastDurationMS               int
+	IntervalMinutes, Param        int
+	Enabled                       bool
+	NextRunAt                     time.Time
+	LastRunAt                     *time.Time
+	LastDurationMS                int
 }
 
 // NotificationRule sends matching audit events to an email address or webhook.
@@ -535,10 +539,10 @@ type RADIUSAccounting struct {
 // RADIUSSession is a tracked network session.
 type RADIUSSession struct {
 	Client, SessionID, Username, NASIP, FramedIP, Status, TerminateCause string
-	StartedAt, LastUpdate                                               time.Time
-	StoppedAt                                                           *time.Time
-	InputOctets, OutputOctets                                           uint64
-	SessionTime                                                         int64
+	StartedAt, LastUpdate                                                time.Time
+	StoppedAt                                                            *time.Time
+	InputOctets, OutputOctets                                            uint64
+	SessionTime                                                          int64
 }
 
 // Brand customizes the product name, colours, logo and texts shown to users.
@@ -601,14 +605,16 @@ type GPGUpstream struct {
 
 // Initial is the letter shown in the logo mark.
 func (b Brand) Initial() string {
-	for _, r := range b.Name { return strings.ToUpper(string(r)) }
+	for _, r := range b.Name {
+		return strings.ToUpper(string(r))
+	}
 	return "N"
 }
 
 // PKICA is a certificate authority in the hierarchy.
 type PKICA struct {
 	ID, Name, ParentID, ParentName, Subject, Backend, Status, CertPEM string
-	NotAfter                                                        time.Time
+	NotAfter                                                          time.Time
 }
 
 // PKIProfile constrains what a CA issues. Extensions reference registry entries.
@@ -639,8 +645,8 @@ type PKIOIDDef struct {
 
 type PKIRequest struct {
 	ID, CAID, CAName, ProfileID, ProfileName, RequesterID, RequesterName, Subject, Status, Reason, DecidedBy, CertificateID, CSRPEM string
-	RequestedDays                                                                                                                  int
-	CreatedAt                                                                                                                      time.Time
+	RequestedDays                                                                                                                   int
+	CreatedAt                                                                                                                       time.Time
 }
 
 type PKICertificate struct {
@@ -653,7 +659,7 @@ type PKICertificate struct {
 // SAMLSource is an external SAML 2.0 identity provider users can sign in with.
 type SAMLSource struct {
 	ID, Name, IdPEntityID, SSOURL, IdPCertPEM, UsernameAttr, EmailAttr, DisplayAttr, AllowedDomains string
-	AllowCreate, Active                                                                           bool
+	AllowCreate, Active                                                                             bool
 }
 
 // SAMLLink ties a local user to a NameID at a SAML source.
@@ -729,9 +735,9 @@ type SMTPSettings struct {
 
 // UserAPIToken is a short-lived API token a signed-in user made for themselves. It acts as the user.
 type UserAPIToken struct {
-	ID, Name            string
+	ID, Name             string
 	CreatedAt, ExpiresAt time.Time
-	LastUsedAt          *time.Time
+	LastUsedAt           *time.Time
 }
 
 // SessionSettings configure the session lifetime and idle timeout.

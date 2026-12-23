@@ -3,10 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"syscall"
- "time"
- "log/slog"
+	"time"
 )
 
 // LockMaintenance coordinates application processes during offline maintenance.
@@ -55,13 +55,18 @@ func (s *Store) LockMaintenance(ctx context.Context, url string, exclusive bool)
 		return busy
 	}
 	// Closing the pool first prevents reuse of the session carrying the lock.
-	unlock:="SELECT pg_advisory_unlock_shared(1853059951)"
- if exclusive{unlock="SELECT pg_advisory_unlock(1853059951)"}
- s.releaseMaintenance=func(){
-  defer conn.Close()
-  cleanup,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
-  var released bool
-  if err:=conn.QueryRowContext(cleanup,unlock).Scan(&released);err!=nil||!released{slog.Error("database maintenance lock lost or unavailable during shutdown")}
- }
+	unlock := "SELECT pg_advisory_unlock_shared(1853059951)"
+	if exclusive {
+		unlock = "SELECT pg_advisory_unlock(1853059951)"
+	}
+	s.releaseMaintenance = func() {
+		defer conn.Close()
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var released bool
+		if err := conn.QueryRowContext(cleanup, unlock).Scan(&released); err != nil || !released {
+			slog.Error("database maintenance lock lost or unavailable during shutdown")
+		}
+	}
 	return nil
 }

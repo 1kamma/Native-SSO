@@ -18,43 +18,79 @@ const proxyLoginLifetime = 10 * time.Minute
 // ProxyHost extracts the lower-case host[:port] an external URL is served on.
 func ProxyHost(external string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(external))
-	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" { return "", fmt.Errorf("external URL must be a bare origin such as https://app.example.com") }
-	if err = safehttp.CheckURL(external); err != nil { return "", err }
+	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("external URL must be a bare origin such as https://app.example.com")
+	}
+	if err = safehttp.CheckURL(external); err != nil {
+		return "", err
+	}
 	return strings.ToLower(u.Host), nil
 }
 
 func (s *Store) CreateProxyApp(ctx context.Context, actorID string, app domain.ProxyApp, issuer, remote string) error {
 	app.Name = strings.TrimSpace(app.Name)
-	if app.Name == "" || len(app.Name) > 100 { return fmt.Errorf("name must contain 1 to 100 characters") }
+	if app.Name == "" || len(app.Name) > 100 {
+		return fmt.Errorf("name must contain 1 to 100 characters")
+	}
 	host, err := ProxyHost(app.ExternalURL)
-	if err != nil { return err }
-	if iu, perr := url.Parse(issuer); perr == nil && strings.EqualFold(iu.Host, host) { return fmt.Errorf("the application cannot be served on the NativeSSO host itself") }
-	if app.Mode != "forward" && app.Mode != "proxy" { return fmt.Errorf("mode must be forward or proxy") }
+	if err != nil {
+		return err
+	}
+	if iu, perr := url.Parse(issuer); perr == nil && strings.EqualFold(iu.Host, host) {
+		return fmt.Errorf("the application cannot be served on the NativeSSO host itself")
+	}
+	if app.Mode != "forward" && app.Mode != "proxy" {
+		return fmt.Errorf("mode must be forward or proxy")
+	}
 	app.UpstreamURL = strings.TrimSpace(app.UpstreamURL)
 	if app.Mode == "proxy" {
 		u, perr := url.Parse(app.UpstreamURL)
-		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil { return fmt.Errorf("proxy mode needs an upstream http(s) URL without credentials") }
-	} else { app.UpstreamURL = "" }
-	if app.SessionHours == 0 { app.SessionHours = 8 }
-	if app.SessionHours < 1 || app.SessionHours > 720 { return fmt.Errorf("session length must be between 1 and 720 hours") }
+		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return fmt.Errorf("proxy mode needs an upstream http(s) URL without credentials")
+		}
+	} else {
+		app.UpstreamURL = ""
+	}
+	if app.SessionHours == 0 {
+		app.SessionHours = 8
+	}
+	if app.SessionHours < 1 || app.SessionHours > 720 {
+		return fmt.Errorf("session length must be between 1 and 720 hours")
+	}
 	if app.RequiredGroupID != "" {
 		var n int
-		if err = s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE id=$1`), app.RequiredGroupID).Scan(&n); err != nil { return err }
-		if n == 0 { return fmt.Errorf("the required group does not exist") }
+		if err = s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE id=$1`), app.RequiredGroupID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("the required group does not exist")
+		}
 	}
 	id, err := randomUUID()
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	external := strings.TrimRight(strings.TrimSpace(app.ExternalURL), "/")
 	// A required group becomes a group assignment in the shared application access model.
 	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil { return err }
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_apps(id,name,external_url,host,mode,upstream_url,required_group_id,session_hours) VALUES($1,$2,$3,$4,$5,$6,'',$7)`), id, app.Name, external, host, app.Mode, app.UpstreamURL, app.SessionHours); err != nil { return err }
-	if err=s.restrictNewApp(ctx,tx,domain.AppProxy,id);err!=nil{return err}
- if app.RequiredGroupID != "" {
-		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO app_access_assignments(app_kind,app_id,group_id) VALUES('proxy',$1,$2)`), id, app.RequiredGroupID); err != nil { return err }
+	if err != nil {
+		return err
 	}
- if err = tx.Commit(); err != nil { return err }
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_apps(id,name,external_url,host,mode,upstream_url,required_group_id,session_hours) VALUES($1,$2,$3,$4,$5,$6,'',$7)`), id, app.Name, external, host, app.Mode, app.UpstreamURL, app.SessionHours); err != nil {
+		return err
+	}
+	if err = s.restrictNewApp(ctx, tx, domain.AppProxy, id); err != nil {
+		return err
+	}
+	if app.RequiredGroupID != "" {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO app_access_assignments(app_kind,app_id,group_id) VALUES('proxy',$1,$2)`), id, app.RequiredGroupID); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
 	return s.Audit(ctx, actorID, "proxy_app.created", remote, map[string]any{"app_id": id, "host": host, "mode": app.Mode})
 }
 
@@ -68,10 +104,18 @@ func scanProxyApp(row interface{ Scan(...any) error }) (domain.ProxyApp, error) 
 
 func (s *Store) ListProxyApps(ctx context.Context) ([]domain.ProxyApp, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+proxyColumns+` FROM proxy_apps a LEFT JOIN groups g ON g.id=a.required_group_id ORDER BY lower(a.name)`)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	var out []domain.ProxyApp
-	for rows.Next() { a, err := scanProxyApp(rows); if err != nil { return nil, err }; out = append(out, a) }
+	for rows.Next() {
+		a, err := scanProxyApp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
 	return out, rows.Err()
 }
 
@@ -86,17 +130,29 @@ func (s *Store) ProxyAppByID(ctx context.Context, id string) (domain.ProxyApp, e
 
 func (s *Store) SetProxyAppActive(ctx context.Context, actorID, id string, active bool, remote string) error {
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE proxy_apps SET active=$1 WHERE id=$2`), active, id)
-	if err != nil { return err }
-	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("application not found") }
-	if !active { _, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM proxy_sessions WHERE app_id=$1`), id) }
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return fmt.Errorf("application not found")
+	}
+	if !active {
+		_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM proxy_sessions WHERE app_id=$1`), id)
+	}
 	return s.Audit(ctx, actorID, "proxy_app.status_changed", remote, map[string]any{"app_id": id, "active": active})
 }
 
 func (s *Store) DeleteProxyApp(ctx context.Context, actorID, id, remote string) error {
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM proxy_apps WHERE id=$1`), id)
-	if err != nil { return err }
-	if n, _ := result.RowsAffected(); n != 1 { return fmt.Errorf("application not found") }
-	if err = s.deleteAppAccess(ctx, s.db, domain.AppProxy, id); err != nil { return err }
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return fmt.Errorf("application not found")
+	}
+	if err = s.deleteAppAccess(ctx, s.db, domain.AppProxy, id); err != nil {
+		return err
+	}
 	return s.Audit(ctx, actorID, "proxy_app.deleted", remote, map[string]any{"app_id": id})
 }
 
@@ -104,7 +160,9 @@ func (s *Store) DeleteProxyApp(ctx context.Context, actorID, id, remote string) 
 // the shared application access model.
 func (s *Store) ProxyUserAllowed(ctx context.Context, app domain.ProxyApp, userID string) (bool, error) {
 	decision, err := s.CheckAppAccess(ctx, userID, domain.AppProxy, app.ID)
-	if err != nil { return false, nil }
+	if err != nil {
+		return false, nil
+	}
 	return decision.Allowed, nil
 }
 
@@ -113,7 +171,9 @@ func hash(value string) []byte { d := sha256.Sum256([]byte(value)); return d[:] 
 // CreateProxyLogin starts a sign-in for an application and returns its state.
 func (s *Store) CreateProxyLogin(ctx context.Context, appID, returnPath string) (string, error) {
 	state, err := randomToken(32)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO proxy_logins(state_hash,app_id,return_path,expires_at) VALUES($1,$2,$3,$4)`), hash(state), appID, returnPath, time.Now().UTC().Add(proxyLoginLifetime))
 	return state, err
 }
@@ -122,27 +182,47 @@ func (s *Store) CreateProxyLogin(ctx context.Context, appID, returnPath string) 
 // one-time code to hand back to the application's host.
 func (s *Store) AuthorizeProxyLogin(ctx context.Context, state, appID, userID string) (string, error) {
 	code, err := randomToken(32)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE proxy_logins SET code_hash=$1,user_id=$2 WHERE state_hash=$3 AND app_id=$4 AND code_hash IS NULL AND expires_at>$5`), hash(code), userID, hash(state), appID, time.Now().UTC())
-	if err != nil { return "", err }
-	if n, _ := result.RowsAffected(); n != 1 { return "", fmt.Errorf("unknown or expired sign-in") }
+	if err != nil {
+		return "", err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return "", fmt.Errorf("unknown or expired sign-in")
+	}
 	return code, nil
 }
 
 // ConsumeProxyLogin exchanges state and code (once) for a session on the application.
 func (s *Store) ConsumeProxyLogin(ctx context.Context, state, code, appID string, lifetime time.Duration) (token, returnPath string, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
 	defer tx.Rollback()
 	var userID string
 	var expires time.Time
-	if err = tx.QueryRowContext(ctx, s.query(`SELECT user_id,return_path,expires_at FROM proxy_logins WHERE state_hash=$1 AND code_hash=$2 AND app_id=$3`), hash(state), hash(code), appID).Scan(&userID, &returnPath, &expires); err != nil { return "", "", fmt.Errorf("unknown or used sign-in") }
+	if err = tx.QueryRowContext(ctx, s.query(`SELECT user_id,return_path,expires_at FROM proxy_logins WHERE state_hash=$1 AND code_hash=$2 AND app_id=$3`), hash(state), hash(code), appID).Scan(&userID, &returnPath, &expires); err != nil {
+		return "", "", fmt.Errorf("unknown or used sign-in")
+	}
 	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM proxy_logins WHERE state_hash=$1`), hash(state))
-	if err != nil { return "", "", err }
-	if n, _ := result.RowsAffected(); n != 1 || !expires.After(time.Now().UTC()) { return "", "", fmt.Errorf("unknown or used sign-in") }
-	if token, err = randomToken(32); err != nil { return "", "", err }
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_sessions(token_hash,app_id,user_id,expires_at) VALUES($1,$2,$3,$4)`), hash(token), appID, userID, time.Now().UTC().Add(lifetime)); err != nil { return "", "", err }
-	if err = tx.Commit(); err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
+	if n, _ := result.RowsAffected(); n != 1 || !expires.After(time.Now().UTC()) {
+		return "", "", fmt.Errorf("unknown or used sign-in")
+	}
+	if token, err = randomToken(32); err != nil {
+		return "", "", err
+	}
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_sessions(token_hash,app_id,user_id,expires_at) VALUES($1,$2,$3,$4)`), hash(token), appID, userID, time.Now().UTC().Add(lifetime)); err != nil {
+		return "", "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return "", "", err
+	}
 	_ = s.Audit(ctx, userID, "outpost.session_created", "", map[string]any{"app_id": appID})
 	return token, returnPath, nil
 }
@@ -153,7 +233,9 @@ func (s *Store) ProxySessionUser(ctx context.Context, token, appID string) (doma
 	var u domain.User
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at FROM proxy_sessions p JOIN users u ON u.id=p.user_id WHERE p.token_hash=$1 AND p.app_id=$2 AND p.expires_at>$3 AND u.active=true`), hash(token), appID, time.Now().UTC()).
 		Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.IsAdmin, &u.Active, &u.CreatedAt)
-	if err == sql.ErrNoRows { return u, fmt.Errorf("no session") }
+	if err == sql.ErrNoRows {
+		return u, fmt.Errorf("no session")
+	}
 	return u, err
 }
 
