@@ -12,6 +12,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"nativesso/internal/domain"
 )
@@ -43,6 +44,8 @@ type Server struct {
 	config Config; backend Backend; clients []runtimeClient
 	mu sync.Mutex
 	connection net.PacketConn
+	inflight chan struct{}
+	warned map[string]time.Time
 }
 
 func New(config Config, backend Backend) (*Server, error) {
@@ -70,8 +73,34 @@ func (s *Server) ListenAndServe() error {
 		length, remote, readErr := connection.ReadFrom(buffer)
 		if readErr != nil { if errors.Is(readErr, net.ErrClosed) { return nil }; return readErr }
 		packet := append([]byte(nil), buffer[:length]...)
-		go s.handle(packet, remote)
+		// Each Access-Request may cost a 64 MiB password hash: drop packets beyond a bounded number in flight.
+		select {
+		case s.inflightSlots() <- struct{}{}:
+			go func() { defer func() { <-s.inflight }(); s.handle(packet, remote) }()
+		default:
+			slog.Debug("RADIUS server busy; packet dropped", "remote", remote.String())
+		}
 	}
+}
+
+func (s *Server) inflightSlots() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight == nil { s.inflight = make(chan struct{}, 64) }
+	return s.inflight
+}
+
+// warnUnknown logs a packet from an address that is no configured client, at most once a minute per address,
+// so spoofed UDP cannot flood the log.
+func (s *Server) warnUnknown(remote net.Addr) {
+	ip := remoteIP(remote).String()
+	s.mu.Lock()
+	if s.warned == nil || len(s.warned) > 1000 { s.warned = map[string]time.Time{} }
+	last, seen := s.warned[ip]
+	quiet := seen && time.Since(last) < time.Minute
+	if !quiet { s.warned[ip] = time.Now() }
+	s.mu.Unlock()
+	if !quiet { slog.Warn("RADIUS packet from unknown client", "remote", remote.String()) }
 }
 
 func (s *Server) Shutdown() error {
@@ -84,7 +113,7 @@ func (s *Server) Shutdown() error {
 func (s *Server) handle(packet []byte, remote net.Addr) {
 	ip := remoteIP(remote)
 	client := s.clientForIP(ip)
-	if client == nil { slog.Warn("RADIUS packet from unknown client", "remote", remote.String()); return }
+	if client == nil { s.warnUnknown(remote); return }
 	request, err := parsePacket(packet)
 	if err != nil { slog.Debug("invalid RADIUS packet", "remote", remote.String(), "error", err); return }
 	secret := []byte(client.Secret)
@@ -174,12 +203,19 @@ func (s *Server) clientForIP(ip net.IP) *runtimeClient {
 }
 
 func (s *Server) writeResponse(request radiusPacket, remote net.Addr, code byte, attributes []byte, secret []byte) {
+	// Answers to Access-Requests carry a Message-Authenticator (RFC 3579), which keeps an answer from being forged by an MD5 collision (BlastRADIUS, CVE-2024-3596).
+	macAt := -1
+	if code == 2 || code == 3 || code == 11 { attributes = append(append([]byte(nil), attributes...), 80, 18); macAt = len(attributes); attributes = append(attributes, make([]byte, 16)...) }
 	length := 20 + len(attributes)
 	response := make([]byte, length)
 	response[0], response[1] = code, request.identifier
 	binary.BigEndian.PutUint16(response[2:4], uint16(length))
 	copy(response[4:20], request.authenticator[:])
 	copy(response[20:], attributes)
+	if macAt >= 0 {
+		mac := hmac.New(md5.New, secret); _, _ = mac.Write(response)
+		copy(response[20+macAt:], mac.Sum(nil))
+	}
 	digestInput := append(append([]byte(nil), response...), secret...)
 	digest := md5.Sum(digestInput)
 	copy(response[4:20], digest[:])

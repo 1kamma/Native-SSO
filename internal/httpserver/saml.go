@@ -42,7 +42,13 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 	if err != nil || sp.SLOURL == "" { http.Error(w, "unknown service provider or no single logout URL registered", http.StatusBadRequest); return }
 	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil { http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest); return }
 	success := true
-	if session, ok := currentSession(r); ok {
+	signed := sp.SigningCertPEM != ""
+	if !signed {
+		// Nothing proves an unsigned LogoutRequest came from the service provider; any page could send the browser here.
+		success = false
+		_ = h.backend.Audit(r.Context(), "", "saml.logout_unsigned_refused", r.RemoteAddr, map[string]any{"sp": sp.EntityID})
+	}
+	if session, ok := currentSession(r); ok && signed {
 		if req.NameID == session.User.Email || req.NameID == session.User.ID {
 			if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
 			h.setCookie(w, "nativesso_session", "", -time.Hour, true)
@@ -357,12 +363,23 @@ func samlAttributes(user domain.User, groups []string, directory []domain.Direct
 // text there; registration keeps "*" out of the scheme, host and port.
 func acsRegistered(registered []string, requested string) bool {
 	wantOrigin, wantRest, ok := normalACS(requested)
-	if !ok || strings.Contains(requested, "*") { return false }
+	if !ok || strings.Contains(requested, "*") || unsafeACSPath(wantRest) { return false }
 	for _, item := range registered {
 		haveOrigin, haveRest, ok := normalACS(item)
 		if !ok || haveOrigin != wantOrigin { continue }
 		if haveRest == wantRest || (strings.Contains(haveRest, "*") && globMatch(haveRest, wantRest)) { return true }
 	}
+	return false
+}
+
+// unsafeACSPath refuses a requested path or query that a browser would resolve
+// to a different place than the one that was matched: dot segments, encoded
+// dots, slashes and backslashes, and empty segments.
+func unsafeACSPath(rest string) bool {
+	path, _, _ := strings.Cut(rest, "?")
+	lower := strings.ToLower(path)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(path, "\\") || strings.Contains(path, "//") { return true }
+	for _, seg := range strings.Split(path, "/") { if seg == ".." || seg == "." { return true } }
 	return false
 }
 

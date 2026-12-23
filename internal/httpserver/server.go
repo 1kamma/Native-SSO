@@ -326,6 +326,10 @@ type handler struct {
 	backend   Backend
 	templates *template.Template
 	mux       *http.ServeMux
+	limiter   *rateLimiter
+	crlMu     sync.Mutex
+	crlCache  map[string]crlCacheEntry
+	setupToken string
 }
 
 type page struct {
@@ -454,6 +458,7 @@ type page struct {
 	Passkeys []domain.PasskeyCredential
 	Policies []domain.AuthenticationPolicy
 	SessionSettings *domain.SessionSettings
+	RequireSetupToken bool
 }
 
 type sessionKey struct{}
@@ -462,7 +467,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
 		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
-		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{},
+		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: newRateLimiter(),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)
@@ -641,7 +646,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
-	return clientInfo(cfg.TrustedProxies, h.proxyIntercept(securityHeaders(h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h))))))
+	h.initSetupToken()
+	return clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
@@ -712,19 +718,23 @@ func (h *handler) setupGet(w http.ResponseWriter, r *http.Request) {
 	if initialized { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
 	token, err := h.formCSRF(w, r, "nativesso_setup_csrf", 20*time.Minute)
 	if err != nil { h.internalError(w, err); return }
-	h.render(w, "setup.html", page{Title: "Create administrator", CSRF: token})
+	h.render(w, "setup.html", page{Title: "Create administrator", CSRF: token, RequireSetupToken: h.setupToken != ""})
 }
 
 func (h *handler) setupPost(w http.ResponseWriter, r *http.Request) {
 	if !validDoubleSubmit(r, "nativesso_setup_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
+	if !h.setupTokenOK(r) {
+		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: true, Error: "The setup token is missing or wrong. It was written to the server log when NativeSSO started."})
+		return
+	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	display := strings.TrimSpace(r.FormValue("display_name"))
 	if username == "" || display == "" {
-		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), Error: "Username and display name are required."})
+		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: h.setupToken != "", Error: "Username and display name are required."})
 		return
 	}
 	err := h.backend.CreateInitialAdmin(r.Context(), username, strings.TrimSpace(r.FormValue("email")), display, r.FormValue("password"), r.RemoteAddr)
-	if err != nil { h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), Error: err.Error()}); return }
+	if err != nil { h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: h.setupToken != "", Error: err.Error()}); return }
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -944,10 +954,10 @@ func (h *handler) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if _, err := h.backend.Initialized(ctx); err != nil { writeJSON(w, http.StatusServiceUnavailable, `{"status":"unavailable"}`); return }
-	writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`)
+	writeJSON(w, http.StatusOK, `{"status":"ok"}`)
 }
 
-func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok","version":"`+version.String()+`"}`) }
+func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok"}`) }
 func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); w.Header().Set("Cache-Control", "no-cache"); _, _ = w.Write(data) }
 func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/passkeys.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); _, _ = w.Write(data) }
 func (h *handler) uiJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/ui.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); w.Header().Set("Cache-Control", "no-cache"); _, _ = w.Write(data) }
@@ -979,7 +989,6 @@ func wellFormedToken(value string) bool {
 	return err == nil && len(b) == 32
 }
 func randomToken() (string, error) { b := make([]byte, 32); if _, err := rand.Read(b); err != nil { return "", err }; return base64.RawURLEncoding.EncodeToString(b), nil }
-func securityHeaders(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Security-Policy", baseCSP); w.Header().Set("Referrer-Policy", "no-referrer"); w.Header().Set("X-Content-Type-Options", "nosniff"); w.Header().Set("X-Frame-Options", "DENY"); next.ServeHTTP(w, r) }) }
 func writeJSON(w http.ResponseWriter, status int, value string) { w.Header().Set("Content-Type", "application/json"); w.WriteHeader(status); _, _ = w.Write([]byte(value)) }
 // safeNext accepts only same-site paths for post-login redirects. Besides
 // requiring a single leading slash it rejects backslashes (browsers read "/\evil.example"

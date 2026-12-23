@@ -85,7 +85,7 @@ func (s *Store) CreateLDAPUser(ctx context.Context, actorID, sourceID string, in
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil { return err }
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), id, in.Username, in.Email, in.DisplayName, s.dummyHash); err != nil { return fmt.Errorf("user created in the directory as %s but not saved here (the next synchronization imports it): %w", dn, err) }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), id, in.Username, in.Email, in.DisplayName, unusablePasswordHash); err != nil { return fmt.Errorf("user created in the directory as %s but not saved here (the next synchronization imports it): %w", dn, err) }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES($1,$2,$3)`), sourceID, strings.ToLower(dn), id); err != nil { return err }
 	if err = tx.Commit(); err != nil { return err }
 	return s.Audit(ctx, actorID, "ldap_source.user_created", remote, map[string]any{"source_id": sourceID, "user_id": id, "username": in.Username, "dn": dn})

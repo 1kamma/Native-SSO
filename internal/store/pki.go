@@ -476,6 +476,7 @@ func (s *Store) RevokeCertificate(ctx context.Context, actorID, id, reason, remo
 }
 
 // GenerateCRL builds a fresh CRL for a CA and increments its CRL number.
+// GenerateCRL signs a new CRL for the CA. The HTTP layer caches the result; see httpserver.
 func (s *Store) GenerateCRL(ctx context.Context, caID string) ([]byte, error) {
 	ca, _, err := s.signerCA(ctx, caID)
 	if err != nil { return nil, err }
@@ -491,9 +492,9 @@ func (s *Store) GenerateCRL(ctx context.Context, caID string) ([]byte, error) {
 		if ok { revoked = append(revoked, pki.Revoked{Serial: n, At: at, Reason: reason}) }
 	}
 	rows.Close()
-	if _, err = s.db.ExecContext(ctx, s.query(`UPDATE pki_cas SET crl_number=crl_number+1 WHERE id=$1`), caID); err != nil { return nil, err }
+	// One statement both increments and reads the number, so concurrent requests never share one (RFC 5280 5.2.3).
 	var number int64
-	if err = s.db.QueryRowContext(ctx, s.query(`SELECT crl_number FROM pki_cas WHERE id=$1`), caID).Scan(&number); err != nil { return nil, err }
+	if err = s.db.QueryRowContext(ctx, s.query(`UPDATE pki_cas SET crl_number=crl_number+1 WHERE id=$1 RETURNING crl_number`), caID).Scan(&number); err != nil { return nil, err }
 	return pki.CreateCRL(ca, revoked, number, time.Now())
 }
 

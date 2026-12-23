@@ -3,6 +3,7 @@ package password
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"runtime"
 	"encoding/base64"
 	"fmt"
 	"strconv"
@@ -18,7 +19,15 @@ const (
 	keyLen  = 32
 )
 
+// slots bounds concurrent hashing: each run needs 64 MiB, and sign-in endpoints are reachable without authentication.
+var slots = make(chan struct{}, max(2, runtime.NumCPU()))
+
+func acquire() func() { slots <- struct{}{}; return func() { <-slots } }
+
 func Hash(value string) (string, error) {
+	if len(value) > 1024 {
+		return "", fmt.Errorf("password must be at most 1024 characters")
+	}
 	if len(value) < 12 {
 		return "", fmt.Errorf("password must be at least 12 characters")
 	}
@@ -26,12 +35,17 @@ func Hash(value string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
+	release := acquire()
 	digest := argon2.IDKey([]byte(value), salt, time, memory, threads, keyLen)
+	release()
 	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", memory, time, threads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(digest)), nil
 }
 
 func Verify(encoded, value string) bool {
+	if len(value) > 1024 {
+		return false
+	}
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" || parts[2] != "v=19" {
 		return false
@@ -65,6 +79,8 @@ func Verify(encoded, value string) bool {
 	if err != nil || len(want) != keyLen {
 		return false
 	}
+	release := acquire()
 	got := argon2.IDKey([]byte(value), salt, uint32(t), uint32(m), uint8(p), uint32(len(want)))
+	release()
 	return subtle.ConstantTimeCompare(got, want) == 1
 }

@@ -71,7 +71,7 @@ func (s *Store) ProvisionRADIUSUser(ctx context.Context, sourceID, username stri
 	var count int; if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1)`), username).Scan(&count); err != nil { return domain.User{}, err }
 	if count != 0 { return domain.User{}, fmt.Errorf("a local username already exists") }
 	id, err := randomUUID(); if err != nil { return domain.User{}, err }
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,display_name,password_hash,active) VALUES($1,$2,$3,$4,true)`), id, username, username, s.dummyHash); err != nil { return domain.User{}, err }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,display_name,password_hash,active) VALUES($1,$2,$3,$4,true)`), id, username, username, unusablePasswordHash); err != nil { return domain.User{}, err }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_radius_users(source_id,user_id) VALUES($1,$2)`), sourceID, id); err != nil { return domain.User{}, err }
 	if err = tx.Commit(); err != nil { return domain.User{}, err }
 	return domain.User{ID: id, Username: username, DisplayName: username, Active: true}, nil

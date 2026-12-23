@@ -11,10 +11,11 @@
 * **Account takeover resistance:** external identities (social, SAML, SCIM, RADIUS, LDAP) are never attached
   to existing local accounts by name or email; recovery excludes externally managed accounts; password
   reset/disable revoke sessions and tokens at once; administrators cannot be changed over SCIM.
-* **Login abuse:** throttling per username/address, new-location notices.
+* **Login abuse:** throttling per username/address, new-location notices; failed second-factor codes are counted per user (10 per 15 minutes); password checks by LDAP, RADIUS and account re-verification share a per-username failure budget; unauthenticated, state-creating endpoints (recovery, sign-in starts, token, CRL/OCSP, HKP, SAML) are rate limited per client address.
+* **First start:** `/setup` demands a one-time token that is written to the log (or taken from `NATIVESSO_SETUP_TOKEN`), so the first visitor cannot claim a new server.
 * **Federation validation:** OIDC ID tokens (RS256/ES256 only), SAML responses (signature on the signed
   element only, audience, recipient, time window, `InResponseTo`, one use).
-* **Outbound requests** to admin-configured URLs refuse redirects and link-local addresses.
+* **Outbound requests** to admin-configured URLs (identity providers, SCIM, webhooks, signing services) refuse redirects, link-local/metadata, private (RFC 1918), shared (100.64/10) and unique-local addresses; set `NATIVESSO_ALLOW_PRIVATE_EGRESS=true` if those services live on an internal network. The reverse-proxy outpost may reach private upstreams but never link-local addresses.
 * **RBAC:** least privilege with per-object scopes; PKI duties separated (a requester can never approve). Granting administrator rights (to a user or to a group) needs an administrator; `users.write`, `groups.write` and SCIM tokens cannot be used to escalate, and the last flagged administrator cannot be demoted.
 * **Auditing:** all administrative and authentication events.
 * **Secrets at rest:** MFA secrets and software CA keys are encrypted; most connector secrets are **not**.
@@ -31,7 +32,7 @@
   group-membership write-back and to creating users and groups in the directory, which also let anyone with
   `users.write` / `groups.write` add entries there; leave them off unless the bind account is confined.
 * A group designated as administrators grants full control to whoever can add members to it: directory or SCIM sources that feed such a group are part of your trusted base.
-* **Behind a reverse proxy**, source-address based controls (throttling, new-location) see the proxy's address.
+* **Behind a reverse proxy**, source-address based controls (throttling, new-location, rate limits) see the proxy's address unless the proxy forwards the client address (`X-Forwarded-For`) **and** its address is listed in `NATIVESSO_TRUSTED_PROXIES`. The sample proxy configurations in `deploy/proxy/` do this; if you write your own, do the same, or every client shares one throttle.
 * **Social/SAML account creation without a domain restriction** trusts the provider to name only people you
   want. Restrict by verified email domain.
 * The `file` CA key backend stores a PEM key on disk (mode 0600); the `software` backend needs the encryption key.

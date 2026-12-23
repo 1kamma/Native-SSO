@@ -87,7 +87,7 @@ func (s *Store) SCIMCreateUser(ctx context.Context, service string, ch domain.SC
 	var exists int
 	if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1)`), username).Scan(&exists); err != nil { return domain.SCIMUser{}, err }
 	if exists > 0 { return domain.SCIMUser{}, fmt.Errorf("%w: userName %q is taken", ErrSCIMConflict, username) }
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,$6)`), id, username, email, display, s.dummyHash, active); err != nil { return domain.SCIMUser{}, err }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,$6)`), id, username, email, display, unusablePasswordHash, active); err != nil { return domain.SCIMUser{}, err }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO scim_provisioned(kind,resource_id,external_id) VALUES('user',$1,$2)`), id, external); err != nil { return domain.SCIMUser{}, err }
 	if err = tx.Commit(); err != nil { return domain.SCIMUser{}, err }
 	_ = s.Audit(ctx, "", "scim.user_created", "", map[string]any{"user_id": id, "service_account": service})

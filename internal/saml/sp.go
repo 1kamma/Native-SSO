@@ -121,11 +121,11 @@ func ParseResponse(xmlData []byte, exp ResponseExpect) (Result, error) {
 		if t, ok := attrTime(c, "NotBefore"); ok && exp.Now.Add(skew).Before(t) { return Result{}, fmt.Errorf("the assertion is not valid yet") }
 		if t, ok := attrTime(c, "NotOnOrAfter"); ok && !exp.Now.Add(-skew).Before(t) { return Result{}, fmt.Errorf("the assertion has expired") }
 		audiences := c.FindElements("./AudienceRestriction/Audience")
-		if len(audiences) > 0 {
-			ok := false
-			for _, a := range audiences { if strings.TrimSpace(a.Text()) == exp.SPEntityID { ok = true } }
-			if !ok { return Result{}, fmt.Errorf("the assertion is meant for another service provider") }
-		}
+		// An assertion that names no audience would be valid for every service provider.
+		if len(audiences) == 0 { return Result{}, fmt.Errorf("the assertion names no audience") }
+		ok := false
+		for _, a := range audiences { if strings.TrimSpace(a.Text()) == exp.SPEntityID { ok = true } }
+		if !ok { return Result{}, fmt.Errorf("the assertion is meant for another service provider") }
 	} else { return Result{}, fmt.Errorf("the assertion has no conditions") }
 
 	bearer := false
@@ -133,8 +133,9 @@ func ParseResponse(xmlData []byte, exp ResponseExpect) (Result, error) {
 		if sc.SelectAttrValue("Method", "") != "urn:oasis:names:tc:SAML:2.0:cm:bearer" { continue }
 		d := sc.FindElement("./SubjectConfirmationData")
 		if d == nil { continue }
-		if rcp := d.SelectAttrValue("Recipient", ""); rcp != "" && rcp != exp.ACSURL { continue }
-		if irt := d.SelectAttrValue("InResponseTo", ""); irt != "" && irt != exp.InResponseTo { continue }
+		// Recipient and InResponseTo must sit inside the signed element: the envelope around a signed assertion is not authenticated.
+		if d.SelectAttrValue("Recipient", "") != exp.ACSURL { continue }
+		if d.SelectAttrValue("InResponseTo", "") != exp.InResponseTo { continue }
 		if t, ok := attrTime(d, "NotOnOrAfter"); !ok || !exp.Now.Add(-skew).Before(t) { continue }
 		bearer = true
 	}

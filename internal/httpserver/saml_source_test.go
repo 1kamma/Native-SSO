@@ -69,7 +69,8 @@ func TestSAMLSourceSignInAndAttacks(t *testing.T) {
 	resp := p.acs(samlResp, relay)
 	if resp.StatusCode != http.StatusSeeOther || strings.Contains(resp.Header.Get("Location"), "error=") { t.Fatalf("sign-in: %d %q", resp.StatusCode, resp.Header.Get("Location")) }
 	created, err := p.local.db.UserByUsername(ctx, "admin-2")
-	if err != nil || created.IsAdmin || created.Email != "admin@example.com" { t.Fatalf("expected a fresh non-admin account: %#v %v", created, err) }
+	if err != nil || created.IsAdmin || created.Email != "" { // the address belongs to the local administrator, so the new account does not get it
+		 t.Fatalf("expected a fresh non-admin account: %#v %v", created, err) }
 	if local, _ := p.local.db.UserByUsername(ctx, "admin"); !local.IsAdmin || local.ID == created.ID { t.Fatal("the local administrator was touched") }
 	if _, err = p.local.db.Authenticate(ctx, "admin-2", "whatever at all"); err == nil { t.Error("a SAML-created account has a usable password") }
 	if r, _ := p.local.page("/account/security"); r.StatusCode != http.StatusOK { t.Error("no session after SAML sign-in") }

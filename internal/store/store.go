@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -55,9 +56,22 @@ func Open(ctx context.Context, dialect, databaseURL string) (*Store, error) {
 		db.SetMaxIdleConns(5)
 	}
 	if err = db.PingContext(ctx); err != nil { db.Close(); return nil, err }
-	dummyHash, err := password.Hash("not-a-real-user-password")
+	if dialect == "sqlite" { restrictSQLiteFiles(databaseURL) }
+	// The timing-equalising hash is made from a random value, never from a string an attacker could know.
+	secret, err := randomToken(32)
+	if err != nil { db.Close(); return nil, err }
+	dummyHash, err := password.Hash(secret)
 	if err != nil { db.Close(); return nil, err }
 	return &Store{db: db, dialect: dialect, dummyHash: dummyHash}, nil
+}
+
+// restrictSQLiteFiles makes the database file readable by its owner only: it holds password hashes and,
+// until every secret is encrypted, signing keys. SQLite gives the -wal and -shm files the same mode.
+func restrictSQLiteFiles(url string) {
+	path := strings.TrimPrefix(url, "file:")
+	if i := strings.IndexAny(path, "?#"); i >= 0 { path = path[:i] }
+	if path == "" || path == ":memory:" || strings.HasPrefix(path, "//") { return }
+	for _, suffix := range []string{"", "-wal", "-shm"} { _ = os.Chmod(path+suffix, 0o600) }
 }
 
 func (s *Store) Close() { _ = s.db.Close() }
@@ -74,7 +88,45 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if statement == "" { continue }
 		if _, err = s.db.ExecContext(ctx, statement); err != nil { return fmt.Errorf("migration: %w", err) }
 	}
+	if err = s.invalidatePlaceholderPasswords(ctx); err != nil { return err }
 	if firstWithLDAPStates { return s.backfillLDAPUserStates(ctx) }
+	return nil
+}
+
+// unusablePasswordHash is stored for accounts that have no local password (federated, SCIM, directory-synchronized).
+// It is not a valid encoding, so password.Verify rejects it for every input.
+const unusablePasswordHash = "!"
+
+// placeholderPassword is what earlier versions hashed into those accounts' password_hash. Anyone could read it in
+// the source, so any account still holding that hash is closed.
+const placeholderPassword = "not-a-real-user-password"
+
+// invalidatePlaceholderPasswords closes accounts that still hold the hash of the public placeholder. Earlier
+// versions gave every federated, SCIM and directory-synchronized account that hash, which let anyone sign in to
+// such an account locally. Only accounts that came from an external system are examined, and each is closed once,
+// so after the first start this touches (almost) nothing.
+func (s *Store) invalidatePlaceholderPasswords(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,password_hash FROM users WHERE password_hash<>'!' AND (
+		id IN (SELECT user_id FROM social_identities WHERE provisioned=`+s.boolLiteral(true)+`)
+		OR id IN (SELECT user_id FROM saml_identities WHERE provisioned=`+s.boolLiteral(true)+`)
+		OR id IN (SELECT user_id FROM external_ldap_users) OR id IN (SELECT user_id FROM external_radius_users)
+		OR id IN (SELECT user_id FROM external_scim_users) OR id IN (SELECT resource_id FROM scim_provisioned WHERE kind='user'))`)
+	if err != nil { return err }
+	type account struct{ id, hash string }
+	var all []account
+	for rows.Next() { var a account; if err = rows.Scan(&a.id, &a.hash); err != nil { rows.Close(); return err }; all = append(all, a) }
+	rows.Close()
+	for _, a := range all {
+		if password.Verify(a.hash, placeholderPassword) {
+			// Anyone could have signed in to this account, so whatever they hold (sessions, tokens) ends with the password.
+			tx, terr := s.db.BeginTx(ctx, nil)
+			if terr != nil { return terr }
+			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET password_hash=$1 WHERE id=$2`), unusablePasswordHash, a.id); err == nil { err = s.revokeUserCredentials(ctx, tx, a.id) }
+			if err == nil { err = tx.Commit() } else { tx.Rollback() }
+			if err != nil { return err }
+			_ = s.Audit(ctx, a.id, "security.placeholder_password_closed", "startup", map[string]any{})
+		}
+	}
 	return nil
 }
 
@@ -116,8 +168,14 @@ func (s *Store) CreateInitialAdmin(ctx context.Context, username, email, display
 }
 
 func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) (domain.User, error) {
+	// Non-web callers (LDAP, RADIUS, account re-verification) share one failure
+	// budget per username, so guessing there cannot bypass the web lockout.
+	if blocked, berr := s.serviceLoginBlocked(ctx, username); berr != nil || blocked { return domain.User{}, fmt.Errorf("invalid credentials") }
 	user, challenge, err := s.AuthenticateInteractive(ctx, username, rawPassword)
-	if err != nil { return domain.User{}, err }
+	if err != nil {
+		_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,ip,success,occurred_at) VALUES($1,'service',false,$2)`), strings.ToLower(strings.TrimSpace(username)), time.Now().UTC())
+		return domain.User{}, err
+	}
 	// Non-interactive callers (LDAP and RADIUS server roles, APIs) cannot answer a challenge.
 	if challenge != nil { return domain.User{}, fmt.Errorf("invalid credentials") }
 	return user, nil
@@ -166,6 +224,7 @@ func (s *Store) AuthenticateInteractive(ctx context.Context, username, rawPasswo
 		return domain.User{}, nil, fmt.Errorf("invalid credentials")
 	}
 	if !errors.Is(radiusErr, sql.ErrNoRows) { return domain.User{}, nil, fmt.Errorf("invalid credentials") }
+	if hash == unusablePasswordHash { password.Verify(s.dummyHash, rawPassword); return domain.User{}, nil, fmt.Errorf("invalid credentials") }
 	if password.Verify(hash, rawPassword) { return user, nil, nil }
 	return domain.User{}, nil, fmt.Errorf("invalid credentials")
 }

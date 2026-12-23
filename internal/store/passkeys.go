@@ -63,7 +63,7 @@ func (s *Store) PasskeyLoginUser(ctx context.Context, username string) (domain.U
 }
 
 func (s *Store) UpdatePasskeyUse(ctx context.Context, userID, id string, signCount uint32, remote string) error {
-	result, err := s.db.ExecContext(ctx, s.query(`UPDATE passkey_credentials SET sign_count=$1,last_used_at=CURRENT_TIMESTAMP WHERE id=$2 AND user_id=$3 AND (sign_count=0 OR $1=0 OR sign_count<$1)`), signCount,id,userID)
+	result, err := s.db.ExecContext(ctx, s.query(`UPDATE passkey_credentials SET sign_count=$1,last_used_at=CURRENT_TIMESTAMP WHERE id=$2 AND user_id=$3 AND (sign_count=0 OR sign_count<$1)`), signCount,id,userID)
 	if err != nil{return err};changed,err:=result.RowsAffected();if err!=nil||changed!=1{return fmt.Errorf("passkey signature counter did not advance")}
 	return s.Audit(ctx,userID,"auth.passkey_verified",remote,map[string]any{"credential_id":id})
 }

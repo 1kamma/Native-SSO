@@ -2,6 +2,7 @@ package ldapserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"nativesso/internal/domain"
@@ -40,7 +42,10 @@ type Config struct {
 	AnonAttributes []string
 }
 
-type Server struct { config Config; backend Backend; listener net.Listener; tlsConfig *tls.Config }
+type Server struct {
+	config Config; backend Backend; listener net.Listener; tlsConfig *tls.Config
+	connMu sync.Mutex; connTotal int; connPerHost map[string]int
+}
 
 type element struct { tag byte; value []byte }
 
@@ -64,8 +69,37 @@ func (s *Server) ListenAndServe() error {
 	for {
 		connection, acceptErr := listener.Accept()
 		if acceptErr != nil { if errors.Is(acceptErr, net.ErrClosed) { return nil }; return acceptErr }
-		go s.handleConnection(connection)
+		release, ok := s.admit(connection)
+		if !ok { connection.Close(); continue }
+		go func() { defer release(); s.handleConnection(connection) }()
 	}
+}
+
+const (
+	maxConnections       = 512
+	maxConnectionsPerIP  = 32
+	preBindMessageLimit  = 64 * 1024
+	preBindIdleTimeout   = 30 * time.Second
+	boundIdleTimeout     = 5 * time.Minute
+	maxFilterDepth       = 16
+)
+
+// admit limits concurrent connections overall and per client address, so unauthenticated clients cannot hold unbounded memory and goroutines.
+func (s *Server) admit(connection net.Conn) (func(), bool) {
+	host, _, err := net.SplitHostPort(connection.RemoteAddr().String())
+	if err != nil { host = connection.RemoteAddr().String() }
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.connTotal >= maxConnections || s.connPerHost[host] >= maxConnectionsPerIP { return nil, false }
+	if s.connPerHost == nil { s.connPerHost = map[string]int{} }
+	s.connTotal++
+	s.connPerHost[host]++
+	return func() {
+		s.connMu.Lock()
+		s.connTotal--
+		if s.connPerHost[host]--; s.connPerHost[host] <= 0 { delete(s.connPerHost, host) }
+		s.connMu.Unlock()
+	}, true
 }
 
 func (s *Server) Shutdown() error {
@@ -75,13 +109,20 @@ func (s *Server) Shutdown() error {
 
 func (s *Server) handleConnection(connection net.Conn) {
 	defer connection.Close()
-	_ = connection.SetDeadline(time.Now().Add(10 * time.Minute))
+	lifetime := time.Now().Add(10 * time.Minute)
+	_ = connection.SetDeadline(lifetime)
 	reader := bufio.NewReader(connection)
 	boundUserID := ""
 	boundDN := ""
 	_, secure := connection.(*tls.Conn)
 	for {
-		message, err := readElement(reader)
+		// A client that has not authenticated gets little time and small messages; it can still ask for the root DSE.
+		idle, limit := boundIdleTimeout, 4*1024*1024
+		if boundDN == "" { idle, limit = preBindIdleTimeout, preBindMessageLimit }
+		deadline := time.Now().Add(idle)
+		if deadline.After(lifetime) { deadline = lifetime }
+		_ = connection.SetReadDeadline(deadline)
+		message, err := readElementLimit(reader, limit)
 		if err != nil { if !errors.Is(err, io.EOF) { slog.Debug("LDAP connection closed", "error", err) }; return }
 		if message.tag != 0x30 { return }
 		parts, err := children(message.value)
@@ -295,7 +336,10 @@ func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter
 	return nil
 }
 
-func matchFilter(filter element, values attributes) bool {
+func matchFilter(filter element, values attributes) bool { return matchFilterDepth(filter, values, 0) }
+
+func matchFilterDepth(filter element, values attributes, depth int) bool {
+	if depth > maxFilterDepth { return false }
 	switch filter.tag {
 	case 0x87:
 		_, ok := attribute(values, string(filter.value)); return ok
@@ -306,11 +350,11 @@ func matchFilter(filter element, values attributes) bool {
 	case 0xa4:
 		return matchSubstring(filter, values)
 	case 0xa0:
-		parts, err := children(filter.value); if err != nil { return false }; for _, child := range parts { if !matchFilter(child, values) { return false } }; return true
+		parts, err := children(filter.value); if err != nil { return false }; for _, child := range parts { if !matchFilterDepth(child, values, depth+1) { return false } }; return true
 	case 0xa1:
-		parts, err := children(filter.value); if err != nil { return false }; for _, child := range parts { if matchFilter(child, values) { return true } }; return false
+		parts, err := children(filter.value); if err != nil { return false }; for _, child := range parts { if matchFilterDepth(child, values, depth+1) { return true } }; return false
 	case 0xa2:
-		parts, err := children(filter.value); return err == nil && len(parts) == 1 && !matchFilter(parts[0], values)
+		parts, err := children(filter.value); return err == nil && len(parts) == 1 && !matchFilterDepth(parts[0], values, depth+1)
 	default:
 		return false
 	}
@@ -350,12 +394,17 @@ func writeMessage(writer io.Writer, messageID int, operation []byte) error {
 	return err
 }
 
-func readElement(reader *bufio.Reader) (element, error) {
+func readElement(reader *bufio.Reader) (element, error) { return readElementLimit(reader, 4*1024*1024) }
+
+// readElementLimit reads one BER element of at most limit bytes. The buffer grows with the data actually received,
+// so a short header announcing a large length does not reserve that memory.
+func readElementLimit(reader *bufio.Reader, limit int) (element, error) {
 	tag, err := reader.ReadByte(); if err != nil { return element{}, err }
 	length, err := readLength(reader); if err != nil { return element{}, err }
-	if length < 0 || length > 4*1024*1024 { return element{}, fmt.Errorf("invalid BER length") }
-	value := make([]byte, length); if _, err = io.ReadFull(reader, value); err != nil { return element{}, err }
-	return element{tag: tag, value: value}, nil
+	if length < 0 || length > limit { return element{}, fmt.Errorf("invalid BER length") }
+	var value bytes.Buffer
+	if _, err = io.CopyN(&value, reader, int64(length)); err != nil { if errors.Is(err, io.EOF) { err = io.ErrUnexpectedEOF }; return element{}, err }
+	return element{tag: tag, value: value.Bytes()}, nil
 }
 
 func readLength(reader *bufio.Reader) (int, error) {

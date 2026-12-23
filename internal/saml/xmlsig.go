@@ -12,6 +12,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"io"
 	"math/big"
 
@@ -116,6 +117,7 @@ func signEd25519(el *etree.Element, key ed25519.PrivateKey, certDER []byte) (*et
 // signed. It accepts RSA, ECDSA (r||s, as XML-DSig specifies) and Ed25519 certificates.
 func ValidateSigned(el *etree.Element, cert *x509.Certificate) (*etree.Element, error) {
 	if err := keys.CheckPublic(cert.PublicKey); err != nil { return nil, err }
+	if err := rejectWeakDigests(el); err != nil { return nil, err }
 	if sig := el.FindElement("./Signature"); sig != nil {
 		if method := sig.FindElement("./SignedInfo/SignatureMethod"); method != nil && method.SelectAttrValue("Algorithm", "") == keys.EdDSA.XML {
 			return validateEd25519(el, sig, cert)
@@ -125,6 +127,17 @@ func ValidateSigned(el *etree.Element, cert *x509.Certificate) (*etree.Element, 
 	defer restoreSignatureValues(convertECDSAValues(el))
 	validator := dsig.NewDefaultValidationContext(&dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{cert}})
 	return validator.Validate(el)
+}
+
+// rejectWeakDigests refuses signatures and digests built on SHA-1, which the XML signature library would
+// otherwise accept.
+func rejectWeakDigests(el *etree.Element) error {
+	for _, tag := range []string{"SignatureMethod", "DigestMethod"} {
+		for _, m := range el.FindElements(".//" + tag) {
+			if strings.Contains(strings.ToLower(m.SelectAttrValue("Algorithm", "")), "sha1") { return fmt.Errorf("SHA-1 signatures are not accepted") }
+		}
+	}
+	return nil
 }
 
 type savedValue struct {

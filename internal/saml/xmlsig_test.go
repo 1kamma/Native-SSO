@@ -156,3 +156,10 @@ func TestVerifiesSignaturesMadeByXmlsec(t *testing.T) {
 		})
 	}
 }
+
+func TestRedirectSignatureRejectsRepeatedParameters(t *testing.T) {
+	for _, q := range []string{"SAMLRequest=a&SAMLRequest=b&SigAlg=x&Signature=y", "SAMLRequest=a&RelayState=1&RelayState=2&SigAlg=x&Signature=y", "SAMLRequest=a&SigAlg=x&Signature=y&Signature=z"} {
+		err := VerifyRedirectSignature(q, nil)
+		if err == nil || !strings.Contains(err.Error(), "repeated") { t.Errorf("%q: %v", q, err) }
+	}
+}
