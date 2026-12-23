@@ -14,6 +14,8 @@ func (c Config) DefaultRADIUSSettings() domain.RADIUSSettings {
 
 func ValidateRADIUSSettings(settings domain.RADIUSSettings) error {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(settings.ListenAddress))
-	if err != nil || host == "" || port == "" { return fmt.Errorf("listen address must contain a host and port") }
+	if err != nil || host == "" || port == "" {
+		return fmt.Errorf("listen address must contain a host and port")
+	}
 	return nil
 }

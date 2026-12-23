@@ -23,8 +23,8 @@ import (
 	"nativesso/internal/ldapsource"
 	"nativesso/internal/pgp"
 	"nativesso/internal/saml"
-	"nativesso/internal/store"
 	"nativesso/internal/socialoidc"
+	"nativesso/internal/store"
 	"nativesso/internal/version"
 )
 
@@ -311,154 +311,155 @@ type Backend interface {
 }
 
 type handler struct {
-	smtpMu        sync.Mutex
-	samlDebugMu      sync.Mutex
-	samlDebugUntil   time.Time
-	samlDebugChecked time.Time
-	smtpEnabled   bool
-	smtpCheckedAt time.Time
-	sessionMu        sync.Mutex
-	sessionSettings  domain.SessionSettings
+	uploadMu          sync.Mutex
+	uploadWindow      time.Time
+	uploadCount       int
+	smtpMu            sync.Mutex
+	samlDebugMu       sync.Mutex
+	samlDebugUntil    time.Time
+	samlDebugChecked  time.Time
+	smtpEnabled       bool
+	smtpCheckedAt     time.Time
+	sessionMu         sync.Mutex
+	sessionSettings   domain.SessionSettings
 	sessionSettingsAt time.Time
-	proxyMu    sync.Mutex
-	proxyHosts map[string]proxyHostEntry
-	config    config.Config
-	backend   Backend
-	templates *template.Template
-	mux       *http.ServeMux
-	limiter   *rateLimiter
-	crlMu     sync.Mutex
-	crlCache  map[string]crlCacheEntry
-	setupToken string
+	proxyMu           sync.Mutex
+	proxyHosts        map[string]proxyHostEntry
+	config            config.Config
+	backend           Backend
+	templates         *template.Template
+	mux               *http.ServeMux
+	limiter           *rateLimiter
+	crlMu             sync.Mutex
+	crlCache          map[string]crlCacheEntry
 }
 
 type page struct {
-	Title   string
-	User    *domain.User
-	Users   []domain.User
-	Clients []domain.OIDCClient
-	Groups []domain.Group
-	Roles []domain.Role
-	ServiceAccounts []domain.ServiceAccount
-	AuditEvents []domain.AuditEvent
-	UserSessions []domain.UserSession
-	Client  *domain.OIDCClient
-	ClientSecret string
-	ServiceAccount *domain.ServiceAccount
-	ServiceToken string
-	CSRF    string
-	Error   string
-	Next    string
-	Authorize map[string]string
-	AccessRows []accessRow
-	AccessDecision *domain.AccessDecision
+	Title                         string
+	User                          *domain.User
+	Users                         []domain.User
+	Clients                       []domain.OIDCClient
+	Groups                        []domain.Group
+	Roles                         []domain.Role
+	ServiceAccounts               []domain.ServiceAccount
+	AuditEvents                   []domain.AuditEvent
+	UserSessions                  []domain.UserSession
+	Client                        *domain.OIDCClient
+	ClientSecret                  string
+	ServiceAccount                *domain.ServiceAccount
+	ServiceToken                  string
+	CSRF                          string
+	Error                         string
+	Next                          string
+	Authorize                     map[string]string
+	AccessRows                    []accessRow
+	AccessDecision                *domain.AccessDecision
 	AccessTestUser, AccessTestApp string
-	DetailUser *domain.User
-	DetailGroups []string
-	DetailDirectory []domain.DirectoryAttribute
-	UserAccess []domain.AccessDecision
-	CanWriteUsers bool
-	SMTP *domain.SMTPSettings
-	SMTPOrigin, SMTPEnvHost string
-	Require string
-	LDAPSettings *domain.LDAPSettings
-	RADIUSSettings *domain.RADIUSSettings
-	RADIUSClients []domain.RADIUSClient
-	RADIUSClient *domain.RADIUSClient
-	RADIUSSecret string
-	LDAPSources []domain.LDAPSource
-	InspectedLDAPSource *domain.LDAPSource
-	EditLDAPSource *domain.LDAPSource
-	AccessPanels map[string]*accessPanel
-	NewLDAPSource *domain.LDAPSource
-	CreateSources []domain.LDAPSource
-	LDAPUserSamples []string
-	LDAPGroupSamples []string
-	RADIUSSources []domain.RADIUSSource
-	EditRADIUSSource *domain.RADIUSSource
-	SourceMessage string
-	CanManageLDAP bool
-	CanManageRADIUS bool
-	Saved bool
-	Version string
-	SAMLProviders []domain.SAMLServiceProvider
-	SCIMSources []domain.SCIMSource
-	SocialSources []domain.SocialSource
-	ProxyApps []domain.ProxyApp
-	RadiusAttrs []domain.RADIUSReplyAttribute
-	RadiusSessions []domain.RADIUSSession
-	RequiredGroups map[string]string
-	AttrNames []string
-	SocialIdentities []domain.SocialIdentity
-	SAMLSources []domain.SAMLSource
-	SAMLLinks []domain.SAMLLink
-	SPInfo []string
-	Redirect string
-	AdminHome string
+	DetailUser                    *domain.User
+	DetailGroups                  []string
+	DetailDirectory               []domain.DirectoryAttribute
+	UserAccess                    []domain.AccessDecision
+	CanWriteUsers                 bool
+	SMTP                          *domain.SMTPSettings
+	SMTPOrigin, SMTPEnvHost       string
+	Require                       string
+	LDAPSettings                  *domain.LDAPSettings
+	RADIUSSettings                *domain.RADIUSSettings
+	RADIUSClients                 []domain.RADIUSClient
+	RADIUSClient                  *domain.RADIUSClient
+	RADIUSSecret                  string
+	LDAPSources                   []domain.LDAPSource
+	InspectedLDAPSource           *domain.LDAPSource
+	EditLDAPSource                *domain.LDAPSource
+	AccessPanels                  map[string]*accessPanel
+	NewLDAPSource                 *domain.LDAPSource
+	CreateSources                 []domain.LDAPSource
+	LDAPUserSamples               []string
+	LDAPGroupSamples              []string
+	RADIUSSources                 []domain.RADIUSSource
+	EditRADIUSSource              *domain.RADIUSSource
+	SourceMessage                 string
+	CanManageLDAP                 bool
+	CanManageRADIUS               bool
+	Saved                         bool
+	Version                       string
+	SAMLProviders                 []domain.SAMLServiceProvider
+	SCIMSources                   []domain.SCIMSource
+	SocialSources                 []domain.SocialSource
+	ProxyApps                     []domain.ProxyApp
+	RadiusAttrs                   []domain.RADIUSReplyAttribute
+	RadiusSessions                []domain.RADIUSSession
+	RequiredGroups                map[string]string
+	AttrNames                     []string
+	SocialIdentities              []domain.SocialIdentity
+	SAMLSources                   []domain.SAMLSource
+	SAMLLinks                     []domain.SAMLLink
+	SPInfo                        []string
+	Redirect                      string
+	AdminHome                     string
 	// The signed-in user's temporary API tokens (/account/api).
-	UserAPITokens []domain.UserAPIToken
-	MissingUsers []domain.MissingLDAPUser
-	SyncHolds []store.LDAPSyncHold
-	CanManageUsers bool
-	NewAPIToken string
-	NewAPITokenExpiry time.Time
-	MyAPIPermissions []string
-	Brand domain.Brand
-	Brands []domain.Brand
-	BrandForm domain.Brand
-	BrandEditing bool
-	BrandSchemes []brand.Scheme
-	BrandIcons []brand.Icon
-	PKICAs []domain.PKICA
-	PKIProfiles []domain.PKIProfile
-	PKIOIDs []domain.PKIOIDDef
-	PKIRequests []domain.PKIRequest
-	PKICerts []domain.PKICertificate
-	PKIInspect []pkiCertInfo
+	UserAPITokens                                            []domain.UserAPIToken
+	MissingUsers                                             []domain.MissingLDAPUser
+	SyncHolds                                                []store.LDAPSyncHold
+	CanManageUsers                                           bool
+	NewAPIToken                                              string
+	NewAPITokenExpiry                                        time.Time
+	MyAPIPermissions                                         []string
+	Brand                                                    domain.Brand
+	Brands                                                   []domain.Brand
+	BrandForm                                                domain.Brand
+	BrandEditing                                             bool
+	BrandSchemes                                             []brand.Scheme
+	BrandIcons                                               []brand.Icon
+	PKICAs                                                   []domain.PKICA
+	PKIProfiles                                              []domain.PKIProfile
+	PKIOIDs                                                  []domain.PKIOIDDef
+	PKIRequests                                              []domain.PKIRequest
+	PKICerts                                                 []domain.PKICertificate
+	PKIInspect                                               []pkiCertInfo
 	PKIKeyUsages, PKIExtKeyUsages, PKIValueTypes, PKIReasons []string
-	CanManagePKI, CanApprovePKI, CanRequestPKI bool
-	CanGrantAdmin bool
-	PKINote string
-	GPGSettings domain.GPGSettings
-	GPGKeys []domain.GPGKey
-	GPGUpstreams []domain.GPGUpstream
-	GPGAlgorithms []pgp.Algorithm
-	GPGGenerated *pgp.Generated
-	GPGProtected, GPGPublished bool
-	GPGQuery, GPGMessage string
-	GPGForm gpgLDAPForm
-	GPGSchema *ldapsource.SchemaState
-	GPGPublishRows []gpgPublishRow
-	SCIMBase string
-	SCIMEnabled bool
-	Tasks []domain.ScheduledTask
-	Rules []domain.NotificationRule
-	SAMLPost *samlPost
-	MetadataURL string
-	Issuer string
-	SAMLEnabled bool
-	SAMLCertPEM, SAMLCertSHA256 string
-	SAMLCreated *domain.SAMLServiceProvider
-	SAMLWrite bool
+	CanManagePKI, CanApprovePKI, CanRequestPKI               bool
+	CanGrantAdmin                                            bool
+	PKINote                                                  string
+	GPGSettings                                              domain.GPGSettings
+	GPGKeys                                                  []domain.GPGKey
+	GPGUpstreams                                             []domain.GPGUpstream
+	GPGAlgorithms                                            []pgp.Algorithm
+	GPGGenerated                                             *pgp.Generated
+	GPGProtected, GPGPublished                               bool
+	GPGQuery, GPGMessage                                     string
+	GPGForm                                                  gpgLDAPForm
+	GPGSchema                                                *ldapsource.SchemaState
+	GPGPublishRows                                           []gpgPublishRow
+	SCIMBase                                                 string
+	SCIMEnabled                                              bool
+	Tasks                                                    []domain.ScheduledTask
+	Rules                                                    []domain.NotificationRule
+	SAMLPost                                                 *samlPost
+	MetadataURL                                              string
+	Issuer                                                   string
+	SAMLEnabled                                              bool
+	SAMLCertPEM, SAMLCertSHA256                              string
+	SAMLCreated                                              *domain.SAMLServiceProvider
+	SAMLWrite                                                bool
 	// The sign-in page for an application that accepts only some methods.
 	LoginApp, LoginAppRef     string
 	HidePassword, HidePasskey bool
 	AccessMethodNames         []string
 	SAMLDebug                 []samlDebugEntry
 	SAMLDebugUntil            *time.Time
-	SAMLStaged bool
-	SAMLFingerprints []string
-	Recovery bool
-	Notice string
-	Token string
-	MFAStatus domain.MFAStatus
-	TOTPSecret string
-	TOTPURI string
-	RecoveryCodes []string
-	Passkeys []domain.PasskeyCredential
-	Policies []domain.AuthenticationPolicy
-	SessionSettings *domain.SessionSettings
-	RequireSetupToken bool
+	SAMLStaged                bool
+	SAMLFingerprints          []string
+	Recovery                  bool
+	Notice                    string
+	Token                     string
+	MFAStatus                 domain.MFAStatus
+	TOTPSecret                string
+	TOTPURI                   string
+	RecoveryCodes             []string
+	Passkeys                  []domain.PasskeyCredential
+	Policies                  []domain.AuthenticationPolicy
+	SessionSettings           *domain.SessionSettings
 }
 
 type sessionKey struct{}
@@ -467,7 +468,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
 		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
-		mux: http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: newRateLimiter(),
+		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: newRateLimiter(),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)
@@ -535,8 +536,9 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /oauth2/userinfo", h.userinfo)
 	h.mux.HandleFunc("POST /oauth2/userinfo", h.userinfo)
 	h.mux.HandleFunc("GET /", h.home)
-	h.mux.HandleFunc("GET /setup", h.setupGet)
-	h.mux.HandleFunc("POST /setup", h.setupPost)
+	h.mux.HandleFunc("GET /setup", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "An operator must run nativesso admin create on the server before sign-in.", http.StatusServiceUnavailable)
+	})
 	h.mux.HandleFunc("GET /login", h.loginGet)
 	h.mux.HandleFunc("POST /login", h.loginPost)
 	h.mux.HandleFunc("POST /login/challenge", h.loginChallengePost)
@@ -646,7 +648,6 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
-	h.initSetupToken()
 	return clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))
 }
 
@@ -670,19 +671,32 @@ func (h *handler) cachedSessionSettings(ctx context.Context) domain.SessionSetti
 
 func (h *handler) sessionLifetime(ctx context.Context) time.Duration {
 	ss := h.cachedSessionSettings(ctx)
-	if ss.SessionLifetimeMinutes <= 0 { return 12 * time.Hour }
+	if ss.SessionLifetimeMinutes <= 0 {
+		return 12 * time.Hour
+	}
 	return time.Duration(ss.SessionLifetimeMinutes) * time.Minute
 }
 
 func (h *handler) loadSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The idle status check must not count as activity; it reads the session itself.
-		if r.URL.Path == idleStatusPath { next.ServeHTTP(w, r); return }
+		if r.URL.Path == idleStatusPath {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if cookie, err := r.Cookie("nativesso_session"); err == nil {
 			if session, err := h.backend.Session(r.Context(), cookie.Value); err == nil {
 				ss := h.cachedSessionSettings(r.Context())
 				active, _ := h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
 				if active {
+					if h.config.RequireAdminMFA && session.MFAAt == nil && (r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") || strings.HasPrefix(r.URL.Path, "/account/api")) {
+						if r.Method != http.MethodGet {
+							http.Error(w, "strong authentication required", http.StatusForbidden)
+							return
+						}
+						http.Redirect(w, r, stepUpURL(r.URL.RequestURI(), domain.AuthMFA), http.StatusSeeOther)
+						return
+					}
 					r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
 					if ss.IdleTimeoutMinutes > 0 {
 						h.setCookie(w, "nativesso_idle_hint", strconv.Itoa(ss.IdleTimeoutMinutes), time.Duration(ss.IdleTimeoutMinutes)*time.Minute, false)
@@ -707,61 +721,62 @@ func (h *handler) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	initialized, err := h.backend.Initialized(r.Context())
-	if err != nil { h.internalError(w, err); return }
-	if !initialized { http.Redirect(w, r, "/setup", http.StatusSeeOther); return }
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
-func (h *handler) setupGet(w http.ResponseWriter, r *http.Request) {
-	initialized, err := h.backend.Initialized(r.Context())
-	if err != nil { h.internalError(w, err); return }
-	if initialized { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
-	token, err := h.formCSRF(w, r, "nativesso_setup_csrf", 20*time.Minute)
-	if err != nil { h.internalError(w, err); return }
-	h.render(w, "setup.html", page{Title: "Create administrator", CSRF: token, RequireSetupToken: h.setupToken != ""})
-}
-
-func (h *handler) setupPost(w http.ResponseWriter, r *http.Request) {
-	if !validDoubleSubmit(r, "nativesso_setup_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
-	if !h.setupTokenOK(r) {
-		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: true, Error: "The setup token is missing or wrong. It was written to the server log when NativeSSO started."})
+	if err != nil {
+		h.internalError(w, err)
 		return
 	}
-	username := strings.TrimSpace(r.FormValue("username"))
-	display := strings.TrimSpace(r.FormValue("display_name"))
-	if username == "" || display == "" {
-		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: h.setupToken != "", Error: "Username and display name are required."})
+	if !initialized {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
 		return
 	}
-	err := h.backend.CreateInitialAdmin(r.Context(), username, strings.TrimSpace(r.FormValue("email")), display, r.FormValue("password"), r.RemoteAddr)
-	if err != nil { h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: h.setupToken != "", Error: err.Error()}); return }
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
 func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
 	initialized, err := h.backend.Initialized(r.Context())
-	if err != nil { h.internalError(w, err); return }
-	if !initialized { http.Redirect(w, r, "/setup", http.StatusSeeOther); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !initialized {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
 	token, err := h.formCSRF(w, r, "nativesso_login_csrf", 20*time.Minute)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	notice, problem := "", ""
-	if r.URL.Query().Get("reset") == "1" { notice = "Your password was changed. Sign in with the new password." }
+	if r.URL.Query().Get("reset") == "1" {
+		notice = "Your password was changed. Sign in with the new password."
+	}
 	problem = socialErrorMessages[r.URL.Query().Get("error")]
 	h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: token, Next: safeNext(r.URL.Query().Get("next")), Notice: notice, Error: problem}))
 }
 
 func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
-	if !validDoubleSubmit(r, "nativesso_login_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
+	if !validDoubleSubmit(r, "nativesso_login_csrf") {
+		http.Error(w, "invalid CSRF token", http.StatusBadRequest)
+		return
+	}
 	next := safeNext(r.FormValue("next"))
-	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr == nil && wait > 0 {
+	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr != nil {
+		h.internalError(w, blockErr)
+		return
+	} else if wait > 0 {
 		_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		setFormActionCSP(w, h.formActionCSP("login.html", page{})); w.WriteHeader(http.StatusTooManyRequests)
+		setFormActionCSP(w, h.formActionCSP("login.html", page{}))
+		w.WriteHeader(http.StatusTooManyRequests)
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Too many failed attempts. Try again in " + wait.Round(time.Minute+time.Second).String() + "."}))
 		return
 	}
 	user, challenge, err := h.backend.AuthenticateInteractive(r.Context(), r.FormValue("username"), r.FormValue("password"))
-	if err == nil && challenge != nil { h.showRADIUSChallenge(w, r, challenge, next); return }
+	if err == nil && challenge != nil {
+		h.showRADIUSChallenge(w, r, challenge, next)
+		return
+	}
 	if err != nil {
 		_ = h.backend.RecordLoginFailure(r.Context(), r.FormValue("username"), r.RemoteAddr)
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
@@ -779,52 +794,103 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 // fail reports a message on the sign-in page.
 func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domain.User, next, source string, fail func(message string)) {
 	status, err := h.backend.MFAStatus(r.Context(), user.ID)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	if status.Enabled {
 		challenge, challengeErr := h.backend.CreateMFAChallenge(r.Context(), user.ID, next, source, 10*time.Minute)
-		if challengeErr != nil { h.internalError(w, challengeErr); return }
+		if challengeErr != nil {
+			h.internalError(w, challengeErr)
+			return
+		}
 		h.setCookie(w, "nativesso_mfa_challenge", challenge, 10*time.Minute, true)
 		http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
 		return
 	}
 	decision, err := h.backend.EvaluateAuthenticationPolicy(r.Context(), user.ID, "login")
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	if decision.RequireMFA || status.Always {
-		if status.Passkeys > 0 { fail("This account requires multifactor authentication. Use Sign in with a passkey."); return }
+		if status.Passkeys > 0 {
+			fail("This account requires multifactor authentication. Use Sign in with a passkey.")
+			return
+		}
 		fail("This account requires multifactor authentication, but no usable factor is enrolled. Contact an administrator.")
 		return
 	}
 	lt := h.sessionLifetime(r.Context())
 	token, _, err := h.backend.CreateSourcedSession(r.Context(), user.ID, lt, r.RemoteAddr, "password", source, false)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.setCookie(w, "nativesso_session", token, lt, true)
-	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
+	if next == "" {
+		next = h.adminLanding(r.Context(), user.ID)
+	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (h *handler) loginMFAGet(w http.ResponseWriter, r *http.Request) {
-	if _, err := r.Cookie("nativesso_mfa_challenge"); err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
-	token, err := h.formCSRF(w, r, "nativesso_mfa_csrf", 10*time.Minute); if err != nil { h.internalError(w, err); return }
+	if _, err := r.Cookie("nativesso_mfa_challenge"); err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	token, err := h.formCSRF(w, r, "nativesso_mfa_csrf", 10*time.Minute)
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: token})
 }
 
 func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
-	if !validDoubleSubmit(r, "nativesso_mfa_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
-	cookie, err := r.Cookie("nativesso_mfa_challenge"); if err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
+	if !validDoubleSubmit(r, "nativesso_mfa_csrf") {
+		http.Error(w, "invalid CSRF token", http.StatusBadRequest)
+		return
+	}
+	cookie, err := r.Cookie("nativesso_mfa_challenge")
+	if err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	key := credentialSource(r, "mfa")
+	if !h.credentialAllowed(r, key) {
+		http.Error(w, "retry later", http.StatusTooManyRequests)
+		return
+	}
 	user, next, source, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
-	if err != nil { h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."}); return }
+	if err != nil {
+		h.credentialFailure(r, key)
+		h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."})
+		return
+	}
 	lt := h.sessionLifetime(r.Context())
-	token, _, err := h.backend.CreateSourcedSession(r.Context(), user.ID, lt, r.RemoteAddr, "totp", source, true); if err != nil { h.internalError(w, err); return }
+	token, _, err := h.backend.CreateSourcedSession(r.Context(), user.ID, lt, r.RemoteAddr, "totp", source, true)
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
 	h.setCookie(w, "nativesso_session", token, lt, true)
-	if next == "" { next = h.adminLanding(r.Context(), user.ID) }
+	if next == "" {
+		next = h.adminLanding(r.Context(), user.ID)
+	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r)
-	if !ok || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	if cookie, err := r.Cookie("nativesso_session"); err == nil { _ = h.backend.DeleteSession(r.Context(), cookie.Value) }
+	if !ok || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if cookie, err := r.Cookie("nativesso_session"); err == nil {
+		_ = h.backend.DeleteSession(r.Context(), cookie.Value)
+	}
 	h.setCookie(w, "nativesso_session", "", -time.Hour, true)
 	h.setCookie(w, "nativesso_idle_hint", "", -time.Hour, false)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -832,22 +898,42 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) admin(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "users.read")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	users, err := h.backend.ListUsers(r.Context())
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
 	h.render(w, "admin.html", page{Title: "Administration", User: &session.User, Users: users, CSRF: session.CSRFToken, CanGrantAdmin: canGrant, CreateSources: h.creatableSources(r.Context(), true)})
 }
 
-func firstError(errs ...error) error { for _, err := range errs { if err != nil { return err } }; return nil }
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // optionalInt reads a non-negative whole number from a form; blank is 0.
 func optionalInt(value, label string) (int, error) {
 	value = strings.TrimSpace(value)
-	if value == "" { return 0, nil }
+	if value == "" {
+		return 0, nil
+	}
 	number, err := strconv.Atoi(value)
-	if err != nil || number < 0 { return 0, fmt.Errorf("%s must be a whole number", label) }
+	if err != nil || number < 0 {
+		return 0, fmt.Errorf("%s must be a whole number", label)
+	}
 	return number, nil
 }
 
@@ -855,18 +941,28 @@ func optionalInt(value, label string) (int, error) {
 // (or groups) directly in the directory, for the create forms.
 func (h *handler) creatableSources(ctx context.Context, users bool) []domain.LDAPSource {
 	sources, err := h.backend.ListLDAPSources(ctx)
-	if err != nil { return nil }
+	if err != nil {
+		return nil
+	}
 	var out []domain.LDAPSource
 	for _, source := range sources {
-		if source.Active && ((users && source.Provision.CreateUsers) || (!users && source.Provision.CreateGroups)) { out = append(out, source) }
+		if source.Active && ((users && source.Provision.CreateUsers) || (!users && source.Provision.CreateGroups)) {
+			out = append(out, source)
+		}
 	}
 	return out
 }
 
 func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "users.write")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	username, email, display := strings.TrimSpace(r.FormValue("username")), strings.TrimSpace(r.FormValue("email")), strings.TrimSpace(r.FormValue("display_name"))
 	if sourceID := r.FormValue("directory"); sourceID != "" {
 		uid, uidErr := optionalInt(r.FormValue("uid_number"), "UID number")
@@ -890,8 +986,14 @@ func (h *handler) createUser(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) userAction(w http.ResponseWriter, r *http.Request, msg string, run func(session domain.Session) error) {
 	session, allowed, err := h.permission(r, "users.write")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if err = run(session); err != nil {
 		users, _ := h.backend.ListUsers(r.Context())
 		canGrant, _ := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
@@ -908,7 +1010,11 @@ func (h *handler) userAction(w http.ResponseWriter, r *http.Request, msg string,
 // must never be a path to full control.
 func (h *handler) setUserAdmin(w http.ResponseWriter, r *http.Request) {
 	h.userAction(w, r, "Administrator role updated", func(session domain.Session) error {
-		if ok, err := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID); err != nil { return err } else if !ok { return fmt.Errorf("only administrators can grant or remove administrator rights") }
+		if ok, err := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("only administrators can grant or remove administrator rights")
+		}
 		return h.backend.SetUserAdmin(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("admin") == "true", r.RemoteAddr)
 	})
 }
@@ -921,14 +1027,18 @@ func (h *handler) setUserStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 	h.userAction(w, r, "Password reset", func(session domain.Session) error {
-		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil { return err }
+		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil {
+			return err
+		}
 		return h.backend.SetUserPassword(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("password"), r.RemoteAddr)
 	})
 }
 
 func (h *handler) updateUserProfile(w http.ResponseWriter, r *http.Request) {
 	h.userAction(w, r, "Profile saved", func(session domain.Session) error {
-		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil { return err }
+		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil {
+			return err
+		}
 		return h.backend.UpdateUserProfile(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("email"), r.FormValue("display_name"), r.RemoteAddr)
 	})
 }
@@ -940,10 +1050,16 @@ func (h *handler) updateUserProfile(w http.ResponseWriter, r *http.Request) {
 // also reaches the directory.
 func (h *handler) guardAdminTarget(r *http.Request, session domain.Session, userID string) error {
 	target, err := h.backend.IsEffectiveAdmin(r.Context(), userID)
-	if err != nil || !target { return err }
+	if err != nil || !target {
+		return err
+	}
 	actor, err := h.backend.IsEffectiveAdmin(r.Context(), session.User.ID)
-	if err != nil { return err }
-	if !actor { return fmt.Errorf("only administrators can change an administrator's password or profile") }
+	if err != nil {
+		return err
+	}
+	if !actor {
+		return fmt.Errorf("only administrators can change an administrator's password or profile")
+	}
 	return nil
 }
 
@@ -953,20 +1069,88 @@ func (h *handler) guardAdminTarget(r *http.Request, session domain.Session, user
 func (h *handler) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if _, err := h.backend.Initialized(ctx); err != nil { writeJSON(w, http.StatusServiceUnavailable, `{"status":"unavailable"}`); return }
+	if _, err := h.backend.Initialized(ctx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, `{"status":"unavailable"}`)
+		return
+	}
 	writeJSON(w, http.StatusOK, `{"status":"ok"}`)
 }
 
-func (h *handler) health(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, `{"status":"ok"}`) }
-func (h *handler) css(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/app.css"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/css; charset=utf-8"); w.Header().Set("Cache-Control", "no-cache"); _, _ = w.Write(data) }
-func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/passkeys.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); _, _ = w.Write(data) }
-func (h *handler) uiJS(w http.ResponseWriter, r *http.Request) { data, err := assets.ReadFile("static/ui.js"); if err != nil { http.NotFound(w, r); return }; w.Header().Set("Content-Type", "text/javascript; charset=utf-8"); w.Header().Set("Cache-Control", "no-cache"); _, _ = w.Write(data) }
-func (h *handler) render(w http.ResponseWriter, name string, data page) { data.Version = version.String(); data.Issuer = h.config.Issuer; data.Brand = brandOf(w); data.Recovery = h.emailEnabled(context.Background()); setFormActionCSP(w, h.formActionCSP(name, data)); w.Header().Set("Content-Type", "text/html; charset=utf-8"); if w.Header().Get("Cache-Control") == "" { w.Header().Set("Cache-Control", "no-store") }; if err := h.templates.ExecuteTemplate(w, name, data); err != nil { slog.Error("render failed", "error", err) } }
-func (h *handler) internalError(w http.ResponseWriter, err error) { slog.Error("request failed", "error", err); http.Error(w, "internal server error", http.StatusInternalServerError) }
-func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) { http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode}) }
-func (h *handler) flash(w http.ResponseWriter, msg string) { http.SetCookie(w, &http.Cookie{Name: "flash", Value: url.QueryEscape(msg), Path: "/", MaxAge: 10, Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: false, SameSite: http.SameSiteLaxMode}) }
-func validDoubleSubmit(r *http.Request, name string) bool { if err := r.ParseForm(); err != nil { return false }; cookie, err := r.Cookie(name); if err != nil { return false }; a, b := []byte(cookie.Value), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
-func validSessionCSRF(r *http.Request, session domain.Session) bool { if err := r.ParseForm(); err != nil { return false }; a, b := []byte(session.CSRFToken), []byte(r.FormValue("csrf")); return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
+func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, `{"status":"ok"}`)
+}
+func (h *handler) css(w http.ResponseWriter, r *http.Request) {
+	data, err := assets.ReadFile("static/app.css")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
+}
+func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) {
+	data, err := assets.ReadFile("static/passkeys.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	_, _ = w.Write(data)
+}
+func (h *handler) uiJS(w http.ResponseWriter, r *http.Request) {
+	data, err := assets.ReadFile("static/ui.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
+}
+func (h *handler) render(w http.ResponseWriter, name string, data page) {
+	data.Version = version.String()
+	data.Issuer = h.config.Issuer
+	data.Brand = brandOf(w)
+	data.Recovery = h.emailEnabled(context.Background())
+	setFormActionCSP(w, h.formActionCSP(name, data))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if err := h.templates.ExecuteTemplate(w, name, data); err != nil {
+		slog.Error("render failed", "error", err)
+	}
+}
+func (h *handler) internalError(w http.ResponseWriter, err error) {
+	slog.Error("request failed", "error", err)
+	http.Error(w, "internal server error", http.StatusInternalServerError)
+}
+func (h *handler) setCookie(w http.ResponseWriter, name, value string, lifetime time.Duration, httpOnly bool) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: httpOnly, SameSite: http.SameSiteLaxMode})
+}
+func (h *handler) flash(w http.ResponseWriter, msg string) {
+	http.SetCookie(w, &http.Cookie{Name: "flash", Value: url.QueryEscape(msg), Path: "/", MaxAge: 10, Secure: strings.HasPrefix(h.config.Issuer, "https://"), HttpOnly: false, SameSite: http.SameSiteLaxMode})
+}
+func validDoubleSubmit(r *http.Request, name string) bool {
+	if err := r.ParseForm(); err != nil {
+		return false
+	}
+	cookie, err := r.Cookie(name)
+	if err != nil {
+		return false
+	}
+	a, b := []byte(cookie.Value), []byte(r.FormValue("csrf"))
+	return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1
+}
+func validSessionCSRF(r *http.Request, session domain.Session) bool {
+	if err := r.ParseForm(); err != nil {
+		return false
+	}
+	a, b := []byte(session.CSRFToken), []byte(r.FormValue("csrf"))
+	return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1
+}
+
 // formCSRF returns the double-submit token for an anonymous form, reusing the
 // one already in the browser's cookie when it is well formed. Minting a fresh
 // token on every GET broke forms that were already open: a second tab, the
@@ -975,27 +1159,49 @@ func validSessionCSRF(r *http.Request, session domain.Session) bool { if err := 
 // failed with "invalid CSRF token". The cookie's lifetime is extended on reuse.
 func (h *handler) formCSRF(w http.ResponseWriter, r *http.Request, name string, lifetime time.Duration) (string, error) {
 	token := ""
-	if cookie, err := r.Cookie(name); err == nil && wellFormedToken(cookie.Value) { token = cookie.Value }
+	if cookie, err := r.Cookie(name); err == nil && wellFormedToken(cookie.Value) {
+		token = cookie.Value
+	}
 	if token == "" {
 		var err error
-		if token, err = randomToken(); err != nil { return "", err }
+		if token, err = randomToken(); err != nil {
+			return "", err
+		}
 	}
 	h.setCookie(w, name, token, lifetime, true)
 	return token, nil
 }
+
 // wellFormedToken reports whether value has the shape randomToken produces.
 func wellFormedToken(value string) bool {
 	b, err := base64.RawURLEncoding.DecodeString(value)
 	return err == nil && len(b) == 32
 }
-func randomToken() (string, error) { b := make([]byte, 32); if _, err := rand.Read(b); err != nil { return "", err }; return base64.RawURLEncoding.EncodeToString(b), nil }
-func writeJSON(w http.ResponseWriter, status int, value string) { w.Header().Set("Content-Type", "application/json"); w.WriteHeader(status); _, _ = w.Write([]byte(value)) }
+func randomToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+func writeJSON(w http.ResponseWriter, status int, value string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(value))
+}
+
 // safeNext accepts only same-site paths for post-login redirects. Besides
 // requiring a single leading slash it rejects backslashes (browsers read "/\evil.example"
 // as "//evil.example", a protocol-relative URL) and control characters (header injection).
 func safeNext(value string) string {
-	if !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.ContainsRune(value, '\\') { return "" }
-	for _, r := range value { if r < 0x20 || r == 0x7f { return "" } }
+	if !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.ContainsRune(value, '\\') {
+		return ""
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
 	return value
 }
 
@@ -1007,10 +1213,16 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 		{"radius.manage", "/admin/radius"}, {"policies.manage", "/admin/policies"},
 		{"audit.read", "/admin/audit"}, {"tasks.manage", "/admin/tasks"}, {"scim.manage", "/admin/scim"}, {"social.manage", "/admin/social"}, {"proxy.manage", "/admin/proxy"}, {"branding.manage", "/admin/branding"}, {"pki.read", "/admin/pki"}, {"pki.request", "/admin/pki/requests"}, {"pki.approve", "/admin/pki/requests"}, {"notifications.manage", "/admin/notifications"},
 	} {
-		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed { return target.path }
+		if allowed, err := h.backend.HasPermission(ctx, userID, target.permission); err == nil && allowed {
+			return target.path
+		}
 	}
-	if scope, err := h.backend.ScopeFor(ctx, userID, "groups.read", "group"); err == nil && scope.Any() { return "/admin/groups" }
-	if scope, err := h.backend.ScopeFor(ctx, userID, "applications.read", "application"); err == nil && scope.Any() { return "/admin/applications" }
+	if scope, err := h.backend.ScopeFor(ctx, userID, "groups.read", "group"); err == nil && scope.Any() {
+		return "/admin/groups"
+	}
+	if scope, err := h.backend.ScopeFor(ctx, userID, "applications.read", "application"); err == nil && scope.Any() {
+		return "/admin/applications"
+	}
 	// Not an administrator of anything: the self-management screen is the user's home.
 	return selfServicePath
 }

@@ -1,9 +1,6 @@
 package httpserver
 
 import (
-	"context"
-	"crypto/subtle"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -34,15 +31,28 @@ func (l *rateLimiter) allow(key string, burst int, perSecond float64) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.buckets) >= maxLimiterKeys {
-		for k, b := range l.buckets { if now.Sub(b.last) > 5*time.Minute { delete(l.buckets, k) } }
-		if len(l.buckets) >= maxLimiterKeys { l.buckets = map[string]*bucket{} }
+		for k, b := range l.buckets {
+			if now.Sub(b.last) > 5*time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+		if len(l.buckets) >= maxLimiterKeys {
+			l.buckets = map[string]*bucket{}
+		}
 	}
 	b := l.buckets[key]
-	if b == nil { b = &bucket{tokens: float64(burst), last: now}; l.buckets[key] = b }
+	if b == nil {
+		b = &bucket{tokens: float64(burst), last: now}
+		l.buckets[key] = b
+	}
 	b.tokens += now.Sub(b.last).Seconds() * perSecond
-	if b.tokens > float64(burst) { b.tokens = float64(burst) }
+	if b.tokens > float64(burst) {
+		b.tokens = float64(burst)
+	}
 	b.last = now
-	if b.tokens < 1 { return false }
+	if b.tokens < 1 {
+		return false
+	}
 	b.tokens--
 	return true
 }
@@ -80,7 +90,9 @@ func (h *handler) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if class, ok := limitFor(r); ok {
 			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil { host = r.RemoteAddr }
+			if err != nil {
+				host = r.RemoteAddr
+			}
 			if !h.limiter.allow(class.name+"|"+host, class.burst, class.rate) {
 				w.Header().Set("Retry-After", "30")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
@@ -89,31 +101,6 @@ func (h *handler) rateLimit(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// ---- first-run setup token ----
-
-// initSetupToken arms the /setup page: until the first administrator exists, the
-// request must carry a token that is logged once at start (or given in
-// NATIVESSO_SETUP_TOKEN). Without it the first visitor to a new server would
-// become its administrator.
-func (h *handler) initSetupToken() {
-	initialized, err := h.backend.Initialized(context.Background())
-	if err == nil && initialized { return }
-	token := strings.TrimSpace(h.config.SetupToken)
-	if token == "" {
-		generated, gerr := randomToken()
-		if gerr != nil { return }
-		token = generated
-	}
-	h.setupToken = token
-	slog.Warn("NativeSSO is not set up yet. Open /setup and enter this one-time setup token to create the first administrator", "setup_token", token)
-}
-
-func (h *handler) setupTokenOK(r *http.Request) bool {
-	if h.setupToken == "" { return true }
-	got := strings.TrimSpace(r.FormValue("setup_token"))
-	return len(got) == len(h.setupToken) && subtle.ConstantTimeCompare([]byte(got), []byte(h.setupToken)) == 1
 }
 
 // ---- security headers ----
@@ -128,7 +115,9 @@ func securityHeadersFor(issuer string, next http.Handler) http.Handler {
 		hd.Set("X-Frame-Options", "DENY")
 		hd.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 		hd.Set("Cross-Origin-Opener-Policy", "same-origin")
-		if hsts { hd.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains") }
+		if hsts {
+			hd.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

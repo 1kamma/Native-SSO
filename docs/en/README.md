@@ -1,5 +1,7 @@
 # NativeSSO documentation (English)
 
+**Evaluation only. Read the [offline upgrade procedure](../HARDENING.md) before starting this version.**
+
 NativeSSO is a self-hosted single sign-on and identity platform shipped as **one static Go
 binary** (AMD64 or ARM64) that runs under systemd with PostgreSQL or SQLite. No containers,
 Python or extracted runtime are needed.
@@ -54,11 +56,13 @@ PostgreSQL database; work is claimed with leases.
 ## Quick start (development)
 
 ```bash
-go test ./...                       # needs Go 1.26.10+
-NATIVESSO_DATABASE_DRIVER=sqlite \
-NATIVESSO_DATABASE_URL=file:nativesso.db \
-  go run ./cmd/nativesso server
-# open http://127.0.0.1:8080/  -> /setup creates the first administrator
+go test ./...
+export NATIVESSO_DATABASE_DRIVER=sqlite
+export NATIVESSO_DATABASE_URL=file:nativesso.db
+# Fresh development database only. Save this key securely before restarting.
+export NATIVESSO_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+go run ./cmd/nativesso admin create --username admin
+go run ./cmd/nativesso server
 ```
 
 For a real server use the guided setup page (`nativesso setup`), described in

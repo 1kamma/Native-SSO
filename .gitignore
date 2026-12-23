@@ -2,3 +2,4 @@
 data/
 dist/
 .claude/
+/tools/swagger/node_modules/

@@ -1,5 +1,7 @@
 # תיעוד NativeSSO (עברית)
 
+**לפני שדרוג יש לקרוא את [הוראות המעבר](operations.md). אין אישור לשימוש בייצור.**
+
 NativeSSO היא פלטפורמת זהויות והתחברות יחידה (SSO) לאירוח עצמי, המסופקת כ**קובץ הרצה סטטי אחד** ב-Go
 (AMD64 או ARM64) ורצה תחת systemd עם PostgreSQL או SQLite. אין צורך בקונטיינרים, ב-Python או בסביבת ריצה מחולצת.
 
@@ -51,11 +53,13 @@ English: [../en/README.md](../en/README.md)
 ## התחלה מהירה (פיתוח)
 
 ```bash
-go test ./...                       # נדרש Go 1.26.10 ומעלה
-NATIVESSO_DATABASE_DRIVER=sqlite \
-NATIVESSO_DATABASE_URL=file:nativesso.db \
-  go run ./cmd/nativesso server
-# פתחו http://127.0.0.1:8080/  -> הדף /setup יוצר את המנהל הראשון
+go test ./...
+export NATIVESSO_DATABASE_DRIVER=sqlite
+export NATIVESSO_DATABASE_URL=file:nativesso.db
+# מסד חדש בלבד. שמרו את המפתח במקום מאובטח לפני ההפעלה.
+export NATIVESSO_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+go run ./cmd/nativesso admin create --username admin
+go run ./cmd/nativesso server
 ```
 
 בשרת אמיתי משתמשים בדף ההתקנה המודרכת (`nativesso setup`), המתואר ב-[operations.md](operations.md).

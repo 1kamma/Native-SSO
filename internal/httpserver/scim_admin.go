@@ -14,10 +14,19 @@ func (h *handler) scimAdminData(r *http.Request, session domain.Session) (page, 
 
 func (h *handler) scimAdmin(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "scim.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.scimAdminData(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "scim.html", data)
 }
 
@@ -38,20 +47,26 @@ func (h *handler) scimSourceStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) scimSourceDelete(w http.ResponseWriter, r *http.Request) {
-	h.scimAction(w, r, "SCIM source deleted", func(s domain.Session) error { return h.backend.DeleteSCIMSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.scimAction(w, r, "SCIM source deleted", func(s domain.Session) error {
+		return h.backend.DeleteSCIMSource(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr)
+	})
 }
 
 func (h *handler) scimSourceSync(w http.ResponseWriter, r *http.Request) {
 	h.scimAction(w, r, "Directory synchronised", func(s domain.Session) error {
 		_, err := h.backend.SyncSCIMSourceNow(r.Context(), r.FormValue("id"))
-		if err != nil { return fmt.Errorf("synchronization failed: %w", err) }
+		if err != nil {
+			return fmt.Errorf("synchronization failed: %w", err)
+		}
 		return nil
 	})
 }
 
 func (h *handler) scimSourceTest(w http.ResponseWriter, r *http.Request) {
 	h.scimAction(w, r, "Connection test passed", func(s domain.Session) error {
-		if _, _, err := h.backend.TestSCIMSource(r.Context(), r.FormValue("id")); err != nil { return fmt.Errorf("connection test failed: %w", err) }
+		if _, _, err := h.backend.TestSCIMSource(r.Context(), r.FormValue("id")); err != nil {
+			return fmt.Errorf("connection test failed: %w", err)
+		}
 		return nil
 	})
 }

@@ -28,7 +28,7 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 
 | ☐ | Check | Steps | Expected | Notes |
 | --- | --- | --- | --- | --- |
-| ☐ | First administrator | Complete `/setup` | Admin can sign in; `/setup` is no longer usable | |
+| ☐ | First administrator | Run `admin create` locally and enroll MFA | Admin can step up and web bootstrap remains disabled | |
 | ☐ | User lifecycle | Create user; disable; enable; reset password | Disabled user's open session ends at once; old password stops working after reset | |
 | ☐ | Last-admin protection | Try to disable yourself / the last admin | Refused | |
 | ☐ | Nested groups | Create A ⊃ B ⊃ C, add user to C | User is effectively a member of A (see claims/proxy/LDAP) | |

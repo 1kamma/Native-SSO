@@ -41,9 +41,6 @@ database fail with 5xx until the new primary accepts connections; the processes
 reconnect on their own and need no restart. Take regular `nativesso backup`s and test
 `nativesso restore` on a scratch instance: replication copies mistakes too.
 
-## Upgrades without downtime
+## Coordinated offline upgrade
 
-Schema migrations are additive and idempotent (enforced by tests), and every process
-runs them at start-up. Roll the fleet one process at a time: an old binary keeps
-working against a newer schema, which is also what makes rollback safe
-(`nativesso update rollback`). Do not mix versions for longer than the rollout.
+Stop every writer and reader before [secret conversion](HARDENING.md). Keep one verified pre-upgrade backup and its matching key. The new stored representation requires every process to move together. A rollback across this boundary requires the old binary, database and key together. Rehearse database failover and worker lease recovery before enabling traffic.

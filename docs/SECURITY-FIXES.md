@@ -9,7 +9,7 @@ Fixes made after the December 2026 audit (`reports/nativesso/SECURITY-AUDIT-REPO
 | GO-2026-6817 / GO-2026-5932 | `etree` 1.7.1, `x/crypto` 0.62.0 |
 | F-01/F-02/F-08 throttling | Second-factor failures counted per user; LDAP/RADIUS/re-verification password failures share a per-user budget |
 | F-04 JIT email | Unverified provider emails are not stored; an address already in use is never given to a second account |
-| F-05 `/setup` | One-time setup token |
+| F-05 `/setup` | The page no longer creates an administrator; an operator runs `nativesso admin create` on the server |
 | F-07 proxy samples | nginx/HAProxy samples forward the client address |
 | F-09 SAML duplicate params | Repeated `SAMLRequest/RelayState/SigAlg/Signature` rejected |
 | F-10 ACS wildcard | Dot-segments, encoded slashes/dots, backslashes and `//` rejected |

@@ -1,5 +1,7 @@
 # NativeSSO
 
+**Pre-production only. Read the [offline upgrade instructions](docs/HARDENING.md) before starting this version.**
+
 NativeSSO is the foundation for a multi-service SSO platform distributed as one
 static Go binary per architecture. One artifact runs `server`, `worker` and
 future migration/outpost roles. It targets PostgreSQL or SQLite and systemd without
@@ -34,20 +36,21 @@ suite and interoperability with third-party products; read the
 
 ## Development
 
-Go 1.26.10 or newer is required.
+Go 1.26.12 or newer is required.
 
 ```bash
 go test ./...
-NATIVESSO_DATABASE_URL=postgres://nativesso:password@127.0.0.1/nativesso \
-  go run ./cmd/nativesso server
-curl http://127.0.0.1:8080/health/ready
+export NATIVESSO_DATABASE_DRIVER=sqlite
+export NATIVESSO_DATABASE_URL=file:nativesso.db
+# Fresh development database only. Save this key securely before restarting.
+export NATIVESSO_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+go run ./cmd/nativesso admin create --username admin
+go run ./cmd/nativesso server
 ```
 
 For PostgreSQL, create the role and database before the first start. SQLite
 creates its database file automatically. Then open `http://127.0.0.1:8080/`.
-NativeSSO applies its schema and redirects to `/setup`
-to create the initial administrator. Later starts redirect unauthenticated users
-to the login interface.
+Sign in and enroll a passkey or authenticator under `/account/security`. Administration requires a second factor.
 
 ## Guided server setup
 
@@ -80,9 +83,7 @@ PostgreSQL server, database and login first; the wizard verifies the supplied
 connection, applies the NativeSSO schema and stops without installing services
 if the connection or migration fails.
 
-After bootstrap completes, open the displayed `/setup` URL to create the first
-NativeSSO administrator. The bootstrap page locks after a successful apply and
-can then be stopped with Ctrl+C.
+After bootstrap, run `nativesso --env-file /etc/nativesso/nativesso.env admin create --username admin` with the installed service configuration, then stop the wizard. Use the generated key.
 
 Alternative setup options:
 
@@ -131,7 +132,7 @@ records expire after five minutes and are consumed after successful use.
 
 ### Authenticator applications and recovery codes
 
-Generate one encryption key before allowing users to enroll an authenticator:
+For a new deployment without a wizard-generated key, generate one before the first command. Keep it for the lifetime of this database or perform an offline rotation.
 
 ```bash
 openssl rand -base64 32
@@ -456,8 +457,7 @@ account by matching a username or email; that would let anyone who controls such
 an identity take the account over. Signed-in users link and unlink providers from
 Account security. If a source allows account creation, an unknown identity gets a
 new non-administrator account with no password (username collisions get a numeric
-suffix). Restricting creation to email domains requires the provider to report the
-email as verified. Local MFA and authentication policies still apply after a social
+suffix). Automatic creation requires an explicit domain list and verified email. Local MFA and authentication policies still apply after a social
 sign-in. A created account cannot unlink its only provider, since it has no other
 way in.
 
@@ -648,14 +648,14 @@ for legacy apps, and single logout from the application.
 ```sh
 nativesso backup --to /var/backups/nativesso-$(date +%F).db   # safe while the server runs
 nativesso backup-verify /var/backups/nativesso-2026-12-14.db   # integrity + schema version
-systemctl stop nativesso-server nativesso-worker
+systemctl stop nativesso-server nativesso-worker  # also stop any LDAP and RADIUS roles
 nativesso restore --from /var/backups/nativesso-2026-12-14.db --force
 ```
 
 SQLite backups use the engine's online backup (a consistent snapshot, mode 0600,
 verified after writing; existing files are never overwritten). On restore the
 current database is kept as `<file>.before-restore`, and a backup from a newer
-schema is refused. PostgreSQL backups call `pg_dump`/`pg_restore`. **A backup holds
+schema is refused. PostgreSQL backups call `pg_dump`/`pg_restore`. Restore only into a new, empty database. **A backup holds
 secrets** (OIDC/SAML private keys, connector credentials, encrypted MFA secrets);
 protect it like the database, and store `NATIVESSO_ENCRYPTION_KEY` separately, or
 the MFA secrets in a restored backup cannot be decrypted.
@@ -664,7 +664,7 @@ the MFA secrets in a restored backup cannot be decrypted.
   previous key stays in the JWKS for 24 hours so tokens issued just before keep
   verifying. The `key-rotation` scheduled task (disabled by default) does this
   automatically when the newest key is older than its retention (default 90 days).
-* `nativesso admin rotate-encryption-key` re-encrypts all TOTP secrets under
+* `nativesso admin rotate-encryption-key` requires all roles stopped and re-encrypts the [protected fields](docs/HARDENING.md) under
   `NATIVESSO_NEW_ENCRYPTION_KEY` in one transaction (a wrong current key changes
   nothing). Then switch `NATIVESSO_ENCRYPTION_KEY` everywhere and restart.
 * **SAML signing certificate** rotation is two-step (at `/admin/saml`): *stage* a new
@@ -695,9 +695,7 @@ failures for one username from one address, 20 for one username from anywhere, o
 (HTTP 429, audited as `auth.login_blocked`); a successful sign-in clears the
 per-address counter. A sign-in from a network (IPv4 /24, IPv6 /48) the account has
 not used in 90 days is audited as `auth.new_location` and, when email is
-configured, the user is notified. Addresses come from the connection, so behind a
-reverse proxy all users share the proxy's address: terminate TLS at NativeSSO or
-treat these limits accordingly. LDAP, RADIUS and API logins are not yet throttled.
+configured, the user is notified. The proxy must replace client-supplied forwarding headers. Set `NATIVESSO_TRUSTED_PROXIES` to its exact addresses. LDAP binds, RADIUS access, factor checks and bearer credentials also use failure limits. Apply load and connection limits at the edge.
 
 ## Blueprints (configuration as code)
 
@@ -727,7 +725,8 @@ nativesso update sign --binary nativesso --version 1.4.0 --key release.key
 # transfer nativesso, nativesso.manifest.json, nativesso.manifest.sig
 nativesso update verify --binary nativesso --pubkey release.pub
 nativesso update apply  --binary nativesso --pubkey release.pub --target /usr/local/bin/nativesso
-nativesso update rollback --target /usr/local/bin/nativesso
+# Provide original signed metadata as nativesso.previous.manifest.json and .sig first
+nativesso update rollback --pubkey release.pub --target /usr/local/bin/nativesso
 ```
 
 The manifest (version, OS, architecture, size, SHA-256) is signed with Ed25519; verification
@@ -793,8 +792,7 @@ a pending request of this browser, and issuer, audience, recipient, destination 
 validity window all check out; each login attempt works once. Linking and account
 creation follow the same rules as social sources: no automatic linking by name or
 email, optional creation with domain restriction, local MFA still applies, and
-creating accounts without a domain restriction trusts the identity provider to name
-only people you want. Attribute names for username, email and display name are
+automatic provisioning requires an explicit email domain list and a trusted signed assertion. Attribute names for username, email and display name are
 configurable. Over HTTPS the state cookie is `SameSite=None; Secure` (required because
 the identity provider returns the user with a cross-site POST); over plain HTTP, which
 is for development only, `Lax` is used and the browser binding is weaker. Not

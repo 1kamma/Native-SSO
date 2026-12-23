@@ -10,8 +10,14 @@ import (
 // adminAction runs a mutating admin request that needs one permission and a valid CSRF token.
 func (h *handler) adminAction(w http.ResponseWriter, r *http.Request, permission, template, redirect, msg string, render func(session domain.Session) (page, error), run func(session domain.Session) error) {
 	session, allowed, err := h.permission(r, permission)
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if err = run(session); err != nil {
 		data, _ := render(session)
 		data.Error = err.Error()
@@ -19,7 +25,9 @@ func (h *handler) adminAction(w http.ResponseWriter, r *http.Request, permission
 		h.render(w, template, data)
 		return
 	}
-	if msg != "" { h.flash(w, msg) }
+	if msg != "" {
+		h.flash(w, msg)
+	}
 	http.Redirect(w, r, redirect, http.StatusSeeOther)
 }
 
@@ -30,19 +38,32 @@ func (h *handler) tasksData(r *http.Request, session domain.Session) (page, erro
 
 func (h *handler) tasksPage(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "tasks.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.tasksData(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "tasks.html", data)
 }
 
 func (h *handler) tasksUpdate(w http.ResponseWriter, r *http.Request) {
 	h.adminAction(w, r, "tasks.manage", "tasks.html", "/admin/tasks", "Task saved", func(s domain.Session) (page, error) { return h.tasksData(r, s) }, func(s domain.Session) error {
 		interval, err := strconv.Atoi(r.FormValue("interval_minutes"))
-		if err != nil { interval = 0 }
+		if err != nil {
+			interval = 0
+		}
 		param, err := strconv.Atoi(r.FormValue("param"))
-		if err != nil { param = 0 }
+		if err != nil {
+			param = 0
+		}
 		return h.backend.UpdateScheduledTask(r.Context(), s.User.ID, r.FormValue("name"), r.FormValue("enabled") == "on", interval, param, r.RemoteAddr)
 	})
 }
@@ -60,10 +81,19 @@ func (h *handler) notificationsData(r *http.Request, session domain.Session) (pa
 
 func (h *handler) notificationsPage(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "notifications.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.notificationsData(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "notifications.html", data)
 }
 

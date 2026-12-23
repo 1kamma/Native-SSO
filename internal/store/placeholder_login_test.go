@@ -16,12 +16,18 @@ import (
 func TestProvisionedUsersCannotSignInWithPlaceholderPassword(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t, "placeholder-login")
-	src := domain.SocialSource{ID: "src1", Name: "Example", AllowCreate: true, Active: true}
-	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO social_sources(id,name,issuer,client_id,client_secret,scopes,allow_create,active) VALUES($1,$2,'https://idp.example','c','s','openid email profile',true,true)`), src.ID, src.Name); err != nil { t.Skipf("cannot seed social source: %v", err) }
+	src := domain.SocialSource{ID: "src1", Name: "Example", AllowCreate: true, Active: true, AllowedDomains: "example.com"}
+	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO social_sources(id,name,issuer,client_id,client_secret,scopes,allow_create,allowed_domains,active) VALUES($1,$2,'https://idp.example','c','s','openid email profile',true,'example.com',true)`), src.ID, src.Name); err != nil {
+		t.Skipf("cannot seed social source: %v", err)
+	}
 	user, err := database.SocialSignIn(ctx, src, socialoidc.Claims{Subject: "sub-1", Email: "jit@example.com", EmailVerified: true, Name: "Jit"}, "127.0.0.1:1")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, guess := range []string{"not-a-real-user-password", "anything at all 123"} {
-		if _, err = database.Authenticate(ctx, user.Username, guess); err == nil { t.Fatalf("social-provisioned user %q signed in with %q", user.Username, guess) }
+		if _, err = database.Authenticate(ctx, user.Username, guess); err == nil {
+			t.Fatalf("social-provisioned user %q signed in with %q", user.Username, guess)
+		}
 	}
 }
 
@@ -29,13 +35,29 @@ func TestStartupClosesAccountsHoldingThePlaceholderHash(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t, "placeholder-legacy")
 	legacy, err := password.Hash(placeholderPassword)
-	if err != nil { t.Fatal(err) }
-	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES('legacy-1','legacy','','Legacy',$1,true)`), legacy); err != nil { t.Fatal(err) }
-	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO external_scim_users(source_id,user_id,external_id) VALUES('s','legacy-1','x')`)); err != nil { t.Skipf("cannot seed link: %v", err) }
-	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err != nil { t.Fatalf("precondition: legacy account should accept the placeholder before migration: %v", err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES('legacy-1','legacy','','Legacy',$1,true)`), legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO external_scim_users(source_id,user_id,external_id) VALUES('s','legacy-1','x')`)); err != nil {
+		t.Skipf("cannot seed link: %v", err)
+	}
+	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err != nil {
+		t.Fatalf("precondition: legacy account should accept the placeholder before migration: %v", err)
+	}
 	token, _, err := database.CreateSession(ctx, "legacy-1", time.Hour, "127.0.0.1:1")
-	if err != nil { t.Fatal(err) }
-	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
-	if _, err = database.Session(ctx, token); err == nil { t.Fatal("a session of the closed account survived") }
-	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err == nil { t.Fatal("account still accepts the placeholder password after startup") }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.Session(ctx, token); err == nil {
+		t.Fatal("a session of the closed account survived")
+	}
+	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err == nil {
+		t.Fatal("account still accepts the placeholder password after startup")
+	}
 }

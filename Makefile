@@ -10,12 +10,13 @@ LDFLAGS ?= -s -w -X nativesso/internal/version.Version=$(VERSION)
 .PHONY: deps build build-amd64 build-arm64 release test test-postgres fmt vet clean
 
 deps:
-	$(GO) mod tidy
+	$(GO) mod tidy -diff
+	$(GO) mod verify
 
 build: deps
 	mkdir -p $(OUTPUT)
 	CGO_ENABLED=$(CGO_ENABLED) GOOS=$(GOOS) GOARCH=$(GOARCH) \
-		$(GO) build -trimpath -buildvcs=false -tags "$(TAGS)" \
+		$(GO) build -mod=readonly -trimpath -buildvcs=true -tags "$(TAGS)" \
 		-ldflags "$(LDFLAGS)" -o $(OUTPUT)/nativesso-$(GOOS)-$(GOARCH) ./cmd/nativesso
 
 build-amd64:
@@ -32,7 +33,7 @@ test: deps
 
 test-postgres: deps
 	@test -n "$$NATIVESSO_TEST_POSTGRES_URL" || (echo "NATIVESSO_TEST_POSTGRES_URL is required" >&2; exit 2)
-	$(GO) test ./internal/store -run TestPostgres
+	$(GO) test -count=1 -mod=readonly ./...
 
 fmt:
 	$(GO) fmt ./...

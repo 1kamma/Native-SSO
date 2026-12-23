@@ -23,7 +23,9 @@ func TestACSRegistered(t *testing.T) {
 		"https://evil.example/saml/acs":               false,
 		"https://sp.example.com/saml/acs#x":           false,
 	} {
-		if got := acsRegistered(registered, requested); got != want { t.Errorf("%s: got %v, want %v", requested, got, want) }
+		if got := acsRegistered(registered, requested); got != want {
+			t.Errorf("%s: got %v, want %v", requested, got, want)
+		}
 	}
 }
 
@@ -33,7 +35,10 @@ func TestSAMLACSMismatchExplainsItself(t *testing.T) {
 	f := newOIDCFixture(t)
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
-	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.publishTestApp("saml")
 	f.login()
 	sso := func(acs string) (*http.Response, string) {
 		return f.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest("_r1", spEntity, acs, true)}}.Encode())
@@ -62,7 +67,9 @@ func TestACSWildcards(t *testing.T) {
 		"https://monitor.example.com.evil.example/x":     false,
 		"https://monitor.example.com/*":                  false, // the request itself must be a real URL
 	} {
-		if got := acsRegistered(registered, requested); got != want { t.Errorf("%s: got %v, want %v", requested, got, want) }
+		if got := acsRegistered(registered, requested); got != want {
+			t.Errorf("%s: got %v, want %v", requested, got, want)
+		}
 	}
 	for _, c := range []struct {
 		pattern, value string
@@ -71,7 +78,9 @@ func TestACSWildcards(t *testing.T) {
 		{"/a*", "/abca", true}, {"/a*a", "/abca", true}, {"/a*b*a", "/abca", true},
 		{"/a*b*c", "/abca", false}, {"/x*", "/abca", false}, {"/a*a", "/a", false}, {"/*", "/", true},
 	} {
-		if got := globMatch(c.pattern, c.value); got != c.want { t.Errorf("globMatch(%q, %q) = %v", c.pattern, c.value, got) }
+		if got := globMatch(c.pattern, c.value); got != c.want {
+			t.Errorf("globMatch(%q, %q) = %v", c.pattern, c.value, got)
+		}
 	}
 }
 
@@ -81,10 +90,20 @@ func TestSAMLWildcardRegistration(t *testing.T) {
 	f := newOIDCFixture(t)
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
-	for _, bad := range []string{"https://*.example.com/acs", "https://sp.example.com*/acs", "https://*/acs", "https://sp.example.com/acs#*"} {
-		if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, "urn:bad:"+bad, "Bad", bad, "email", ""); err == nil { t.Errorf("accepted %s", bad) }
+	t.Setenv("NATIVESSO_ALLOW_WILDCARD_ACS", "")
+	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, "urn:default", "Test", "https://sp.example.com/*", "email", ""); err == nil {
+		t.Fatal("default accepted wildcard")
 	}
-	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Zabbix", "https://sp.example.com/*", "email", ""); err != nil { t.Fatal(err) }
+	t.Setenv("NATIVESSO_ALLOW_WILDCARD_ACS", "true")
+	for _, bad := range []string{"https://*.example.com/acs", "https://sp.example.com*/acs", "https://*/acs", "https://sp.example.com/acs#*"} {
+		if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, "urn:bad:"+bad, "Bad", bad, "email", ""); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Zabbix", "https://sp.example.com/*", "email", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.publishTestApp("saml")
 	f.login()
 	sso := func(acs string) (*http.Response, string) {
 		return f.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest("_w1", spEntity, acs, true)}}.Encode())
@@ -92,5 +111,7 @@ func TestSAMLWildcardRegistration(t *testing.T) {
 	if resp, body := sso("https://sp.example.com/index_sso.php?acs"); resp.StatusCode != http.StatusOK || !strings.Contains(body, `action="https://sp.example.com/index_sso.php?acs"`) {
 		t.Errorf("wildcard ACS refused: %d %s", resp.StatusCode, body)
 	}
-	if resp, body := sso(""); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "only wildcard") { t.Errorf("no ACS with only patterns: %d %q", resp.StatusCode, body) }
+	if resp, body := sso(""); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "only wildcard") {
+		t.Errorf("no ACS with only patterns: %d %q", resp.StatusCode, body)
+	}
 }

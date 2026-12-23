@@ -4,7 +4,6 @@
 {{if .LDAPSources}}<label>Start from an LDAP source<select name="source_id"><option value="">— none —</option>{{range .LDAPSources}}<option value="{{.ID}}" {{if eq .ID $.GPGForm.SourceID}}selected{{end}}>{{.Name}}</option>{{end}}</select><small>Fills the address, StartTLS, CA and base DN when those are empty. Its stored password is not used.</small></label>{{end}}
 <label>LDAP address<input name="url" value="{{.GPGForm.URL}}" placeholder="ldaps://ldap.example.org"><small>ldaps://, ldap:// with StartTLS, or ldapi:// (SASL EXTERNAL when no account is given)</small></label>
 <label><span><input type="checkbox" name="starttls" {{if .GPGForm.StartTLS}}checked{{end}}> Use StartTLS</span></label>
-<label><span><input type="checkbox" name="skip_verify" {{if .GPGForm.SkipVerify}}checked{{end}}> Do not verify the server certificate (testing only)</span></label>
 <label>CA certificate (PEM, optional)<textarea name="ca_pem" rows="3">{{.GPGForm.CAPEM}}</textarea></label>
 <label>Account DN (temporary)<input name="bind_dn" value="{{.GPGForm.BindDN}}" autocomplete="off" placeholder="cn=admin,dc=example,dc=org"></label>
 <label>Password<input name="password" type="password" autocomplete="off"></label></div>

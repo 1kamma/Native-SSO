@@ -3,11 +3,12 @@ package password
 import (
 	"crypto/rand"
 	"crypto/subtle"
-	"runtime"
 	"encoding/base64"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -28,7 +29,7 @@ func Hash(value string) (string, error) {
 	if len(value) > 1024 {
 		return "", fmt.Errorf("password must be at most 1024 characters")
 	}
-	if len(value) < 12 {
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) < 12 {
 		return "", fmt.Errorf("password must be at least 12 characters")
 	}
 	salt := make([]byte, 16)
@@ -63,9 +64,12 @@ func Verify(encoded, value string) bool {
 			return false
 		}
 		switch pair[0] {
-		case "m": m = n
-		case "t": t = n
-		case "p": p = n
+		case "m":
+			m = n
+		case "t":
+			t = n
+		case "p":
+			p = n
 		}
 	}
 	if m == 0 || m > 1024*1024 || t == 0 || t > 10 || p == 0 || p > 32 {

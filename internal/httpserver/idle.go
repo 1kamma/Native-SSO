@@ -37,7 +37,10 @@ func (h *handler) idleStatus(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"active": active, "remaining_seconds": int(remaining.Seconds())})
 	}
 	cookie, err := r.Cookie("nativesso_session")
-	if err != nil { reply(false, 0); return }
+	if err != nil {
+		reply(false, 0)
+		return
+	}
 	session, err := h.backend.Session(r.Context(), cookie.Value)
 	if err != nil {
 		h.setCookie(w, "nativesso_idle_hint", "", -time.Hour, false)
@@ -46,8 +49,13 @@ func (h *handler) idleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ss := h.cachedSessionSettings(r.Context())
 	remaining, active, err := h.backend.SessionIdleRemaining(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
-	if err != nil { http.Error(w, "unavailable", http.StatusServiceUnavailable); return }
-	if !active { h.endIdleSession(w, r.Context(), session, ss.IdleTimeoutMinutes) }
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !active {
+		h.endIdleSession(w, r.Context(), session, ss.IdleTimeoutMinutes)
+	}
 	reply(active, remaining)
 }
 

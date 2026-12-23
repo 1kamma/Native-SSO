@@ -24,11 +24,15 @@ func (h *handler) formActionCSP(name string, data page) string {
 	switch {
 	case name == "authorize.html" && data.Authorize != nil:
 		// The request was validated: redirect_uri is registered for this client.
-		if origin := originOf(data.Authorize["redirect_uri"]); origin != "" { origins = []string{origin} }
+		if origin := originOf(data.Authorize["redirect_uri"]); origin != "" {
+			origins = []string{origin}
+		}
 	case signInPages[name]:
 		origins = h.applicationOrigins(context.Background())
 	}
-	if len(origins) == 0 { return "" }
+	if len(origins) == 0 {
+		return ""
+	}
 	return strings.Replace(baseCSP, "form-action 'self'", "form-action 'self' "+strings.Join(origins, " "), 1)
 }
 
@@ -36,13 +40,27 @@ func (h *handler) formActionCSP(name string, data page) string {
 func (h *handler) applicationOrigins(ctx context.Context) []string {
 	set := map[string]bool{}
 	if clients, err := h.backend.ListOIDCClients(ctx); err == nil {
-		for _, c := range clients { for _, uri := range c.RedirectURIs { if o := originOf(uri); o != "" { set[o] = true } } }
+		for _, c := range clients {
+			for _, uri := range c.RedirectURIs {
+				if o := originOf(uri); o != "" {
+					set[o] = true
+				}
+			}
+		}
 	}
 	if apps, err := h.backend.ListProxyApps(ctx); err == nil {
-		for _, a := range apps { if a.Active { if o := originOf(a.ExternalURL); o != "" { set[o] = true } } }
+		for _, a := range apps {
+			if a.Active {
+				if o := originOf(a.ExternalURL); o != "" {
+					set[o] = true
+				}
+			}
+		}
 	}
 	out := make([]string, 0, len(set))
-	for o := range set { out = append(out, o) }
+	for o := range set {
+		out = append(out, o)
+	}
 	sort.Strings(out)
 	return out
 }
@@ -51,10 +69,18 @@ func (h *handler) applicationOrigins(ctx context.Context) []string {
 // else (custom schemes, characters that could break the header) is dropped.
 func originOf(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" { return "" }
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
 	origin := u.Scheme + "://" + u.Host
-	if strings.ContainsAny(origin, " ;,'\"\r\n\t") { return "" }
+	if strings.ContainsAny(origin, " ;,'\"\r\n\t") {
+		return ""
+	}
 	return origin
 }
 
-func setFormActionCSP(w http.ResponseWriter, policy string) { if policy != "" { w.Header().Set("Content-Security-Policy", policy) } }
+func setFormActionCSP(w http.ResponseWriter, policy string) {
+	if policy != "" {
+		w.Header().Set("Content-Security-Policy", policy)
+	}
+}

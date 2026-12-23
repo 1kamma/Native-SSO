@@ -13,112 +13,285 @@ import (
 
 func (h *handler) directorySources(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.sourcePermission(r)
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.sourcesPage(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "sources.html", data)
 }
 
 func (h *handler) createRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	source, parseErr := radiusSourceFromForm(r); if parseErr != nil { h.renderSourcesError(w, r, session, parseErr.Error()); return }
-	if source.Name == "" { h.renderSourcesError(w, r, session, "source name is required"); return }
-	if err = radiussource.Validate(source); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
-	if _, err = h.backend.CreateRADIUSSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	source, parseErr := radiusSourceFromForm(r)
+	if parseErr != nil {
+		h.renderSourcesError(w, r, session, parseErr.Error())
+		return
+	}
+	if source.Name == "" {
+		h.renderSourcesError(w, r, session, "source name is required")
+		return
+	}
+	if err = radiussource.Validate(source); err != nil {
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
+	if _, err = h.backend.CreateRADIUSSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil {
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
 	h.flash(w, "RADIUS source created")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
 func (h *handler) editRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
-	if err != nil { h.internalError(w, err); return }; if !allowed { h.rejectAdmin(w, r, session); return }
-	source, err := h.backend.RADIUSSource(r.Context(), r.PathValue("id")); if err != nil { http.NotFound(w, r); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
+	source, err := h.backend.RADIUSSource(r.Context(), r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	h.render(w, "radius_source_edit.html", page{Title: "Edit RADIUS source", User: &session.User, CSRF: session.CSRFToken, EditRADIUSSource: &source})
 }
 
 func (h *handler) updateRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
-	if err != nil { h.internalError(w, err); return }; if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	existing, err := h.backend.RADIUSSource(r.Context(), r.PathValue("id")); if err != nil { http.NotFound(w, r); return }
-	source, parseErr := radiusSourceFromForm(r); if parseErr != nil { h.renderEditRADIUSSourceError(w, session, existing, parseErr.Error()); return }
-	source.ID = existing.ID; if source.Secret == "" { source.Secret = existing.Secret }
-	if source.Name == "" { h.renderEditRADIUSSourceError(w, session, source, "source name is required"); return }
-	if err = radiussource.Validate(source); err != nil { h.renderEditRADIUSSourceError(w, session, source, err.Error()); return }
-	if err = h.backend.UpdateRADIUSSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderEditRADIUSSourceError(w, session, source, err.Error()); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	existing, err := h.backend.RADIUSSource(r.Context(), r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	source, parseErr := radiusSourceFromForm(r)
+	if parseErr != nil {
+		h.renderEditRADIUSSourceError(w, session, existing, parseErr.Error())
+		return
+	}
+	source.ID = existing.ID
+	if source.Secret == "" {
+		source.Secret = existing.Secret
+	}
+	if source.Name == "" {
+		h.renderEditRADIUSSourceError(w, session, source, "source name is required")
+		return
+	}
+	if err = radiussource.Validate(source); err != nil {
+		h.renderEditRADIUSSourceError(w, session, source, err.Error())
+		return
+	}
+	if err = h.backend.UpdateRADIUSSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil {
+		h.renderEditRADIUSSourceError(w, session, source, err.Error())
+		return
+	}
 	h.flash(w, "RADIUS source updated")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
 func (h *handler) testRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
-	if err != nil { h.internalError(w, err); return }; if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	source, err := h.backend.RADIUSSource(r.Context(), r.FormValue("source_id")); if err != nil { h.renderSourcesError(w, r, session, "RADIUS source not found"); return }
-	username := strings.TrimSpace(r.FormValue("username")); err = radiussource.Authenticate(source, username, r.FormValue("password"))
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	source, err := h.backend.RADIUSSource(r.Context(), r.FormValue("source_id"))
+	if err != nil {
+		h.renderSourcesError(w, r, session, "RADIUS source not found")
+		return
+	}
+	username := strings.TrimSpace(r.FormValue("username"))
+	err = radiussource.Authenticate(source, username, r.FormValue("password"))
 	status := "Access-Accept received for " + username
-	if err != nil { status = err.Error() }
+	if err != nil {
+		status = err.Error()
+	}
 	_ = h.backend.RecordRADIUSSourceTest(r.Context(), session.User.ID, source.ID, status, r.RemoteAddr)
-	if err != nil { h.renderSourcesError(w, r, session, status); return }
-	data, pageErr := h.sourcesPage(r, session); if pageErr != nil { h.internalError(w, pageErr); return }; data.SourceMessage = status; h.render(w, "sources.html", data)
+	if err != nil {
+		h.renderSourcesError(w, r, session, status)
+		return
+	}
+	data, pageErr := h.sourcesPage(r, session)
+	if pageErr != nil {
+		h.internalError(w, pageErr)
+		return
+	}
+	data.SourceMessage = status
+	h.render(w, "sources.html", data)
 }
 
 func (h *handler) linkRADIUSUser(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "radius.manage")
-	if err != nil { h.internalError(w, err); return }; if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	if err = h.backend.LinkRADIUSUser(r.Context(), session.User.ID, r.FormValue("source_id"), r.FormValue("user_id"), r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err = h.backend.LinkRADIUSUser(r.Context(), session.User.ID, r.FormValue("source_id"), r.FormValue("user_id"), r.RemoteAddr); err != nil {
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
 	h.flash(w, "User linked")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
 func (h *handler) createLDAPSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "ldap.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
-	source, parseErr := ldapSourceFromForm(r); if parseErr != nil { h.renderSourcesError(w, r, session, parseErr.Error()); return }
-	if source.Name == "" { h.renderSourcesError(w, r, session, "source name is required"); return }
-	if err = ldapsource.Validate(source); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
-	if _, err = h.backend.CreateLDAPSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	source, parseErr := ldapSourceFromForm(r)
+	if parseErr != nil {
+		h.renderSourcesError(w, r, session, parseErr.Error())
+		return
+	}
+	if source.Name == "" {
+		h.renderSourcesError(w, r, session, "source name is required")
+		return
+	}
+	if err = ldapsource.Validate(source); err != nil {
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
+	if _, err = h.backend.CreateLDAPSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil {
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
 	h.flash(w, "LDAP source created")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
 func (h *handler) editLDAPSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "ldap.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	source, err := h.backend.LDAPSource(r.Context(), r.PathValue("id"))
-	if err != nil { http.NotFound(w, r); return }
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	h.render(w, "source_edit.html", page{Title: "Edit LDAP source", User: &session.User, CSRF: session.CSRFToken, EditLDAPSource: &source})
 }
 
 func (h *handler) updateLDAPSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "ldap.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	existing, err := h.backend.LDAPSource(r.Context(), r.PathValue("id"))
-	if err != nil { http.NotFound(w, r); return }
-	source, parseErr := ldapSourceFromForm(r); if parseErr != nil { h.renderEditSourceError(w, session, existing, parseErr.Error()); return }; source.ID = existing.ID
-	if source.BindDN != "" && source.BindPassword == "" { source.BindPassword = existing.BindPassword }
-	if source.Name == "" { h.renderEditSourceError(w, session, source, "source name is required"); return }
-	if err = ldapsource.Validate(source); err != nil { h.renderEditSourceError(w, session, source, err.Error()); return }
-	if err = h.backend.UpdateLDAPSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil { h.renderEditSourceError(w, session, source, err.Error()); return }
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	source, parseErr := ldapSourceFromForm(r)
+	if parseErr != nil {
+		h.renderEditSourceError(w, session, existing, parseErr.Error())
+		return
+	}
+	source.ID = existing.ID
+	if source.BindDN != "" && source.BindPassword == "" {
+		source.BindPassword = existing.BindPassword
+	}
+	if source.Name == "" {
+		h.renderEditSourceError(w, session, source, "source name is required")
+		return
+	}
+	if err = ldapsource.Validate(source); err != nil {
+		h.renderEditSourceError(w, session, source, err.Error())
+		return
+	}
+	if err = h.backend.UpdateLDAPSource(r.Context(), session.User.ID, source, r.RemoteAddr); err != nil {
+		h.renderEditSourceError(w, session, source, err.Error())
+		return
+	}
 	h.flash(w, "LDAP source updated")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
 
 func (h *handler) inspectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "ldap.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	source, err := h.backend.LDAPSource(r.Context(), r.FormValue("source_id"))
-	if err != nil { h.renderSourcesError(w, r, session, "LDAP source not found"); return }
+	if err != nil {
+		h.renderSourcesError(w, r, session, "LDAP source not found")
+		return
+	}
 	inspection, err := ldapsource.Inspect(source)
 	status := "trusted connection and searches succeeded"
-	if err != nil { status = err.Error(); _ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, status, r.RemoteAddr); h.renderSourcesError(w, r, session, status); return }
-	if err = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, inspection.UserCount, inspection.GroupCount, status, r.RemoteAddr); err != nil { h.internalError(w, err); return }
-	data, pageErr := h.sourcesPage(r, session); if pageErr != nil { h.internalError(w, pageErr); return }
+	if err != nil {
+		status = err.Error()
+		_ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, status, r.RemoteAddr)
+		h.renderSourcesError(w, r, session, status)
+		return
+	}
+	if err = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, inspection.UserCount, inspection.GroupCount, status, r.RemoteAddr); err != nil {
+		h.internalError(w, err)
+		return
+	}
+	data, pageErr := h.sourcesPage(r, session)
+	if pageErr != nil {
+		h.internalError(w, pageErr)
+		return
+	}
 	source.LastUserCount, source.LastGroupCount, source.LastStatus = inspection.UserCount, inspection.GroupCount, status
 	data.InspectedLDAPSource, data.LDAPUserSamples, data.LDAPGroupSamples = &source, inspection.UserSamples, inspection.GroupSamples
 	h.render(w, "sources.html", data)
@@ -129,31 +302,62 @@ func (h *handler) inspectLDAPSource(w http.ResponseWriter, r *http.Request) {
 // opens the source's settings so they can be reviewed and adjusted.
 func (h *handler) detectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "ldap.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	id := r.FormValue("source_id")
 	notes, err := h.backend.DetectLDAPSource(r.Context(), session.User.ID, id, r.RemoteAddr)
-	if err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	if err != nil {
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
 	h.flash(w, "Detected from the directory: "+strings.Join(notes, "; ")+". Review the settings below.")
 	http.Redirect(w, r, "/admin/sources/ldap/"+id, http.StatusSeeOther)
 }
 
 func (h *handler) ldapSyncPermission(r *http.Request) (domain.Session, bool, error) {
-	session, allowed, err := h.permission(r, "ldap.manage"); if err != nil || allowed { return session, allowed, err }
+	session, allowed, err := h.permission(r, "ldap.manage")
+	if err != nil || allowed {
+		return session, allowed, err
+	}
 	return h.permission(r, "sources.sync")
 }
 
 func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.ldapSyncPermission(r)
-	if err != nil { h.internalError(w, err); return }
-	if !allowed || !validSessionCSRF(r, session) { http.Error(w, "forbidden", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	source, err := h.backend.LDAPSource(r.Context(), r.FormValue("source_id"))
-	if err != nil { h.renderSourcesError(w, r, session, "LDAP source not found"); return }
+	if err != nil {
+		h.renderSourcesError(w, r, session, "LDAP source not found")
+		return
+	}
 	snapshot, err := ldapsource.Fetch(source)
-	if err != nil { _ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, err.Error(), r.RemoteAddr); h.renderSourcesError(w, r, session, err.Error()); return }
-	if err = h.backend.SyncLDAPSource(r.Context(), session.User.ID, source.ID, snapshot, r.RemoteAddr); err != nil { h.renderSourcesError(w, r, session, err.Error()); return }
+	if err != nil {
+		_ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, err.Error(), r.RemoteAddr)
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
+	if err = h.backend.SyncLDAPSource(r.Context(), session.User.ID, source.ID, snapshot, r.RemoteAddr); err != nil {
+		h.renderSourcesError(w, r, session, err.Error())
+		return
+	}
 	status := "trusted connection; directory synchronization succeeded"
-	if err = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr); err != nil { h.internalError(w, err); return }
+	if err = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr); err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.flash(w, "Directory synchronised")
 	http.Redirect(w, r, "/admin/sources", http.StatusSeeOther)
 }
@@ -162,21 +366,33 @@ func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 // ldap.manage or sources.sync. POST /api/v1/sources/ldap/{id}/sync
 func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	value := r.Header.Get("Authorization")
-	if !strings.HasPrefix(value, "Bearer ") { oauthError(w, http.StatusUnauthorized, "invalid_token", "service bearer token is required"); return }
-	account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
-	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_token", "service token is invalid"); return }
+	if !strings.HasPrefix(value, "Bearer ") {
+		oauthError(w, http.StatusUnauthorized, "invalid_token", "service bearer token is required")
+		return
+	}
+	account, permissions, err := h.serviceCredential(r, strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	if err != nil {
+		oauthError(w, http.StatusUnauthorized, "invalid_token", "service token is invalid")
+		return
+	}
 	if !serviceHasPermission(permissions, "ldap.manage") && !serviceHasPermission(permissions, "sources.sync") {
-		oauthError(w, http.StatusForbidden, "insufficient_scope", "ldap.manage or sources.sync is required"); return
+		oauthError(w, http.StatusForbidden, "insufficient_scope", "ldap.manage or sources.sync is required")
+		return
 	}
 	source, err := h.backend.LDAPSource(r.Context(), r.PathValue("id"))
-	if err != nil { writeObject(w, http.StatusNotFound, map[string]any{"error": "LDAP source not found"}); return }
+	if err != nil {
+		writeObject(w, http.StatusNotFound, map[string]any{"error": "LDAP source not found"})
+		return
+	}
 	snapshot, err := ldapsource.Fetch(source)
 	if err != nil {
 		_ = h.backend.RecordLDAPSourceInspection(r.Context(), account.ID, source.ID, 0, 0, err.Error(), r.RemoteAddr)
-		writeObject(w, http.StatusBadGateway, map[string]any{"error": err.Error()}); return
+		writeObject(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
 	}
 	if err = h.backend.SyncLDAPSource(r.Context(), account.ID, source.ID, snapshot, r.RemoteAddr); err != nil {
-		writeObject(w, http.StatusInternalServerError, map[string]any{"error": err.Error()}); return
+		writeObject(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
 	}
 	status := "trusted connection; directory synchronization succeeded"
 	_ = h.backend.RecordLDAPSourceInspection(r.Context(), account.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr)
@@ -184,36 +400,75 @@ func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func serviceHasPermission(permissions []string, name string) bool {
-	for _, p := range permissions { if p == name { return true } }
+	for _, p := range permissions {
+		if p == name {
+			return true
+		}
+	}
 	return false
 }
 
 func (h *handler) sourcesPage(r *http.Request, session domain.Session) (page, error) {
-	sources, err := h.backend.ListLDAPSources(r.Context()); if err != nil { return page{}, err }
-	radiusSources, err := h.backend.ListRADIUSSources(r.Context()); if err != nil { return page{}, err }
-	canLDAP, err := h.backend.HasPermission(r.Context(), session.User.ID, "ldap.manage"); if err != nil { return page{}, err }
-	canRADIUS, err := h.backend.HasPermission(r.Context(), session.User.ID, "radius.manage"); if err != nil { return page{}, err }
-	users, err := h.backend.ListUsers(r.Context()); if err != nil { return page{}, err }
+	sources, err := h.backend.ListLDAPSources(r.Context())
+	if err != nil {
+		return page{}, err
+	}
+	radiusSources, err := h.backend.ListRADIUSSources(r.Context())
+	if err != nil {
+		return page{}, err
+	}
+	canLDAP, err := h.backend.HasPermission(r.Context(), session.User.ID, "ldap.manage")
+	if err != nil {
+		return page{}, err
+	}
+	canRADIUS, err := h.backend.HasPermission(r.Context(), session.User.ID, "radius.manage")
+	if err != nil {
+		return page{}, err
+	}
+	users, err := h.backend.ListUsers(r.Context())
+	if err != nil {
+		return page{}, err
+	}
 	fresh := &domain.LDAPSource{Provision: domain.LDAPProvisioning{UserClasses: "inetOrgPerson", UserRDNAttr: "uid", GroupKind: domain.LDAPGroupOfNames, HomeTemplate: "/home/{username}", LoginShell: "/bin/bash"}}
 	return page{Title: "Directory sources", NewLDAPSource: fresh, User: &session.User, CSRF: session.CSRFToken, Users: users, LDAPSources: sources, RADIUSSources: radiusSources, CanManageLDAP: canLDAP, CanManageRADIUS: canRADIUS}, nil
 }
 
 func (h *handler) renderSourcesError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {
-	data, err := h.sourcesPage(r, session); if err != nil { h.internalError(w, err); return }; data.Error = problem; h.render(w, "sources.html", data)
+	data, err := h.sourcesPage(r, session)
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	data.Error = problem
+	h.render(w, "sources.html", data)
 }
 
-func valueOr(value, fallback string) string { value = strings.TrimSpace(value); if value == "" { return fallback }; return value }
+func valueOr(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	return value
+}
 
 func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 	base := strings.TrimSpace(r.FormValue("base_dn"))
 	interval := 0
 	if value := strings.TrimSpace(r.FormValue("sync_interval_minutes")); value != "" {
-		parsed, err := strconv.Atoi(value); if err != nil { return domain.LDAPSource{}, fmt.Errorf("sync interval must be a number of minutes") }; interval = parsed
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return domain.LDAPSource{}, fmt.Errorf("sync interval must be a number of minutes")
+		}
+		interval = parsed
 	}
 	defaultGID, err := optionalInt(r.FormValue("default_gid"), "default GID")
-	if err != nil { return domain.LDAPSource{}, err }
+	if err != nil {
+		return domain.LDAPSource{}, err
+	}
 	firstID, err := optionalInt(r.FormValue("first_id"), "first ID")
-	if err != nil { return domain.LDAPSource{}, err }
+	if err != nil {
+		return domain.LDAPSource{}, err
+	}
 	provisioning := domain.LDAPProvisioning{
 		CreateUsers: r.FormValue("create_users") == "true", CreateGroups: r.FormValue("create_groups") == "true",
 		UserClasses: strings.TrimSpace(r.FormValue("user_classes")), UserRDNAttr: strings.TrimSpace(r.FormValue("user_rdn_attr")), UserExtraAttrs: strings.TrimSpace(r.FormValue("user_extra_attrs")),
@@ -221,7 +476,9 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 		HomeTemplate: strings.TrimSpace(r.FormValue("home_template")), LoginShell: strings.TrimSpace(r.FormValue("login_shell")), DefaultGID: defaultGID, FirstID: firstID,
 	}
 	imports, err := ldapsource.ParseAttributeList(r.FormValue("import_attributes"))
-	if err != nil { return domain.LDAPSource{}, err }
+	if err != nil {
+		return domain.LDAPSource{}, err
+	}
 	source := domain.LDAPSource{ImportAttributes: imports,
 		Name: strings.TrimSpace(r.FormValue("name")), URL: strings.TrimSpace(r.FormValue("url")), StartTLS: r.FormValue("start_tls") == "true", Active: r.FormValue("active") == "true",
 		BaseDN: base, UserBaseDN: valueOr(r.FormValue("user_base_dn"), base), GroupBaseDN: valueOr(r.FormValue("group_base_dn"), base),
@@ -231,10 +488,12 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 		BindDN: strings.TrimSpace(r.FormValue("bind_dn")), BindPassword: r.FormValue("bind_password"), CAPEM: strings.TrimSpace(r.FormValue("ca_pem")), SyncIntervalMinutes: interval,
 		WriteProfile: r.FormValue("write_profile") == "true", PasswordWrite: strings.TrimSpace(r.FormValue("password_write")),
 		WriteGroups: r.FormValue("write_groups") == "true",
-		Provision: provisioning,
+		Provision:   provisioning,
 	}
 	if preset := strings.TrimSpace(r.FormValue("preset")); preset != "" {
-		if err := ldapsource.ApplyPreset(&source, preset); err != nil { return domain.LDAPSource{}, err }
+		if err := ldapsource.ApplyPreset(&source, preset); err != nil {
+			return domain.LDAPSource{}, err
+		}
 	}
 	return source, nil
 }
@@ -244,12 +503,18 @@ func (h *handler) renderEditSourceError(w http.ResponseWriter, session domain.Se
 }
 
 func (h *handler) sourcePermission(r *http.Request) (domain.Session, bool, error) {
-	session, allowed, err := h.permission(r, "ldap.manage"); if err != nil || allowed { return session, allowed, err }
+	session, allowed, err := h.permission(r, "ldap.manage")
+	if err != nil || allowed {
+		return session, allowed, err
+	}
 	return h.permission(r, "radius.manage")
 }
 
 func radiusSourceFromForm(r *http.Request) (domain.RADIUSSource, error) {
-	timeout, err := strconv.Atoi(strings.TrimSpace(r.FormValue("timeout_seconds"))); if err != nil { return domain.RADIUSSource{}, fmt.Errorf("timeout must be a number") }
+	timeout, err := strconv.Atoi(strings.TrimSpace(r.FormValue("timeout_seconds")))
+	if err != nil {
+		return domain.RADIUSSource{}, fmt.Errorf("timeout must be a number")
+	}
 	return domain.RADIUSSource{Name: strings.TrimSpace(r.FormValue("name")), Server: strings.TrimSpace(r.FormValue("server")), Secret: r.FormValue("secret"), TimeoutSecs: timeout, JITProvision: r.FormValue("jit_provision") == "true", Active: r.FormValue("active") == "true"}, nil
 }
 

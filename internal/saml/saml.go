@@ -35,7 +35,7 @@ const (
 
 // AuthnRequest holds the parts of a request the IdP acts on.
 type AuthnRequest struct {
-	ID, Issuer, ACSURL string
+	ID, Issuer, ACSURL    string
 	ForceAuthn, IsPassive bool
 }
 
@@ -43,18 +43,32 @@ type AuthnRequest struct {
 // deflates the XML; HTTP-POST does not, so both encodings are accepted.
 func DecodeRequest(encoded string) (AuthnRequest, error) {
 	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil { return AuthnRequest{}, fmt.Errorf("SAMLRequest is not valid base64") }
+	if err != nil {
+		return AuthnRequest{}, fmt.Errorf("SAMLRequest is not valid base64")
+	}
 	data, err := readLimited(flate.NewReader(bytes.NewReader(raw)))
-	if err != nil || len(data) == 0 { data = raw }
-	if len(data) > maxRequestBytes { return AuthnRequest{}, fmt.Errorf("SAMLRequest is too large") }
+	if err != nil || len(data) == 0 {
+		data = raw
+	}
+	if len(data) > maxRequestBytes {
+		return AuthnRequest{}, fmt.Errorf("SAMLRequest is too large")
+	}
 	doc := etree.NewDocument()
 	doc.ReadSettings.Permissive = false
-	if err = doc.ReadFromBytes(data); err != nil { return AuthnRequest{}, fmt.Errorf("SAMLRequest is not valid XML") }
+	if err = doc.ReadFromBytes(data); err != nil {
+		return AuthnRequest{}, fmt.Errorf("SAMLRequest is not valid XML")
+	}
 	root := doc.Root()
-	if root == nil || root.Tag != "AuthnRequest" || root.NamespaceURI() != nsProtocol { return AuthnRequest{}, fmt.Errorf("SAMLRequest must be an AuthnRequest") }
+	if root == nil || root.Tag != "AuthnRequest" || root.NamespaceURI() != nsProtocol {
+		return AuthnRequest{}, fmt.Errorf("SAMLRequest must be an AuthnRequest")
+	}
 	req := AuthnRequest{ID: root.SelectAttrValue("ID", ""), ACSURL: root.SelectAttrValue("AssertionConsumerServiceURL", ""), ForceAuthn: root.SelectAttrValue("ForceAuthn", "") == "true", IsPassive: root.SelectAttrValue("IsPassive", "") == "true"}
-	if issuer := root.FindElement("./Issuer"); issuer != nil { req.Issuer = issuer.Text() }
-	if req.ID == "" || req.Issuer == "" { return AuthnRequest{}, fmt.Errorf("AuthnRequest needs an ID and Issuer") }
+	if issuer := root.FindElement("./Issuer"); issuer != nil {
+		req.Issuer = issuer.Text()
+	}
+	if req.ID == "" || req.Issuer == "" {
+		return AuthnRequest{}, fmt.Errorf("AuthnRequest needs an ID and Issuer")
+	}
 	return req, nil
 }
 
@@ -70,12 +84,18 @@ func NewIdentity() (Identity, error) { return NewIdentityOf("rsa") }
 // NewIdentityOf creates a key of the given kind (see keys.Kinds) and a ten-year self-signed certificate.
 func NewIdentityOf(kind string) (Identity, error) {
 	key, err := keys.Generate(kind)
-	if err != nil { return Identity{}, err }
+	if err != nil {
+		return Identity{}, err
+	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
-	if err != nil { return Identity{}, err }
+	if err != nil {
+		return Identity{}, err
+	}
 	template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "NativeSSO SAML IdP"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
-	if err != nil { return Identity{}, err }
+	if err != nil {
+		return Identity{}, err
+	}
 	return Identity{Key: key, CertDER: der}, nil
 }
 
@@ -101,7 +121,9 @@ func (id Identity) Metadata(entityID, ssoURL, sloURL string, extraCerts ...[]byt
 		slo.CreateAttr("Binding", bindingRedirect)
 		slo.CreateAttr("Location", sloURL)
 	}
-	for _, format := range []string{NameIDEmail, NameIDPersistent} { idp.CreateElement("md:NameIDFormat").SetText(format) }
+	for _, format := range []string{NameIDEmail, NameIDPersistent} {
+		idp.CreateElement("md:NameIDFormat").SetText(format)
+	}
 	for _, binding := range []string{bindingRedirect, bindingPOST} {
 		sso := idp.CreateElement("md:SingleSignOnService")
 		sso.CreateAttr("Binding", binding)
@@ -123,7 +145,9 @@ type Assertion struct {
 
 func newID() (string, error) {
 	b := make([]byte, 20)
-	if _, err := rand.Read(b); err != nil { return "", err }
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
 	return "_" + hex.EncodeToString(b), nil // XML IDs must not start with a digit
 }
 
@@ -132,11 +156,17 @@ func ts(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
 // SignedResponse builds a SAML Response whose Assertion carries an enveloped
 // signature (RSA-SHA256, ECDSA or Ed25519 by key type) using exclusive canonicalization.
 func (id Identity) SignedResponse(a Assertion, now time.Time) ([]byte, error) {
-	if a.Lifetime == 0 { a.Lifetime = 5 * time.Minute }
+	if a.Lifetime == 0 {
+		a.Lifetime = 5 * time.Minute
+	}
 	respID, err := newID()
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	assertID, err := newID()
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	doc := etree.NewDocument()
 	resp := doc.CreateElement("samlp:Response")
 	resp.CreateAttr("xmlns:samlp", nsProtocol)
@@ -145,7 +175,9 @@ func (id Identity) SignedResponse(a Assertion, now time.Time) ([]byte, error) {
 	resp.CreateAttr("Version", "2.0")
 	resp.CreateAttr("IssueInstant", ts(now))
 	resp.CreateAttr("Destination", a.Recipient)
-	if a.InResponseTo != "" { resp.CreateAttr("InResponseTo", a.InResponseTo) }
+	if a.InResponseTo != "" {
+		resp.CreateAttr("InResponseTo", a.InResponseTo)
+	}
 	resp.CreateElement("saml:Issuer").SetText(a.Issuer)
 	resp.CreateElement("samlp:Status").CreateElement("samlp:StatusCode").CreateAttr("Value", "urn:oasis:names:tc:SAML:2.0:status:Success")
 
@@ -163,7 +195,9 @@ func (id Identity) SignedResponse(a Assertion, now time.Time) ([]byte, error) {
 	confirm := subject.CreateElement("saml:SubjectConfirmation")
 	confirm.CreateAttr("Method", "urn:oasis:names:tc:SAML:2.0:cm:bearer")
 	data := confirm.CreateElement("saml:SubjectConfirmationData")
-	if a.InResponseTo != "" { data.CreateAttr("InResponseTo", a.InResponseTo) }
+	if a.InResponseTo != "" {
+		data.CreateAttr("InResponseTo", a.InResponseTo)
+	}
 	data.CreateAttr("NotOnOrAfter", ts(now.Add(a.Lifetime)))
 	data.CreateAttr("Recipient", a.Recipient)
 	cond := as.CreateElement("saml:Conditions")
@@ -191,10 +225,14 @@ func (id Identity) SignedResponse(a Assertion, now time.Time) ([]byte, error) {
 	}
 
 	sig, err := id.signEnveloped(as)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	// The schema wants the signature directly after the assertion's Issuer.
 	as.InsertChildAt(1, sig)
 	return doc.WriteToBytes()
 }
 
-func readLimited(r io.Reader) ([]byte, error) { return io.ReadAll(io.LimitReader(r, maxRequestBytes+1)) }
+func readLimited(r io.Reader) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r, maxRequestBytes+1))
+}

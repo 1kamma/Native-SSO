@@ -35,8 +35,10 @@ SystemCallFilter=~@privileged @resources
 UMask=0077
 StateDirectoryMode=0700
 MemoryDenyWriteExecute=yes
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+UMask=0077
+StateDirectoryMode=0700
+AmbientCapabilities=
+CapabilityBoundingSet=
 
 [Install]
 WantedBy=multi-user.target

@@ -30,37 +30,70 @@ type proxyHostEntry struct {
 func (h *handler) proxyAppForHost(r *http.Request, host string) (domain.ProxyApp, bool) {
 	host = strings.ToLower(host)
 	h.proxyMu.Lock()
-	if e, ok := h.proxyHosts[host]; ok && time.Now().Before(e.expires) { h.proxyMu.Unlock(); return e.app, e.found }
+	if e, ok := h.proxyHosts[host]; ok && time.Now().Before(e.expires) {
+		h.proxyMu.Unlock()
+		return e.app, e.found
+	}
 	h.proxyMu.Unlock()
 	app, err := h.backend.ProxyAppByHost(r.Context(), host)
 	found := err == nil
-	if err != nil && err != sql.ErrNoRows { return domain.ProxyApp{}, false }
+	if err != nil && err != sql.ErrNoRows {
+		return domain.ProxyApp{}, false
+	}
 	h.proxyMu.Lock()
 	if len(h.proxyHosts) >= 1000 {
-		for k, e := range h.proxyHosts { if time.Now().After(e.expires) { delete(h.proxyHosts, k) } }
-		if len(h.proxyHosts) >= 1000 { h.proxyHosts = map[string]proxyHostEntry{} }
+		for k, e := range h.proxyHosts {
+			if time.Now().After(e.expires) {
+				delete(h.proxyHosts, k)
+			}
+		}
+		if len(h.proxyHosts) >= 1000 {
+			h.proxyHosts = map[string]proxyHostEntry{}
+		}
 	}
 	h.proxyHosts[host] = proxyHostEntry{app, found, time.Now().Add(proxyHostTTL)}
 	h.proxyMu.Unlock()
 	return app, found
 }
 
-func (h *handler) clearProxyCache() { h.proxyMu.Lock(); h.proxyHosts = map[string]proxyHostEntry{}; h.proxyMu.Unlock() }
+func (h *handler) clearProxyCache() {
+	h.proxyMu.Lock()
+	h.proxyHosts = map[string]proxyHostEntry{}
+	h.proxyMu.Unlock()
+}
 
 // forwardedHost is the host the browser asked for, as reported by the proxy.
 func forwardedHost(r *http.Request) string {
 	// Only a trusted proxy may say which host the browser asked for.
-	if trusted, _ := r.Context().Value(trustedPeerKey{}).(bool); !trusted { return r.Host }
-	if v := r.Header.Get("X-Forwarded-Host"); v != "" { return strings.TrimSpace(strings.Split(v, ",")[0]) }
+	if trusted, _ := r.Context().Value(trustedPeerKey{}).(bool); !trusted {
+		return r.Host
+	}
+	if v := r.Header.Get("X-Forwarded-Host"); v != "" {
+		return strings.TrimSpace(strings.Split(v, ",")[0])
+	}
 	// ingress-nginx and some others describe the original request in X-Original-URL instead
-	if v := r.Header.Get("X-Original-Url"); v != "" { if u, err := url.Parse(v); err == nil && u.Host != "" { return u.Host } }
+	if v := r.Header.Get("X-Original-Url"); v != "" {
+		if u, err := url.Parse(v); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
 	return r.Host
 }
 
 // originalPath is where the browser was heading, as reported by the proxy.
 func originalPath(r *http.Request) string {
-	for _, name := range []string{"X-Forwarded-Uri", "X-Original-Uri"} { if v := safeNext(r.Header.Get(name)); v != "" { return v } }
-	if v := r.Header.Get("X-Original-Url"); v != "" { if u, err := url.Parse(v); err == nil { if p := safeNext(u.RequestURI()); p != "" { return p } } }
+	for _, name := range []string{"X-Forwarded-Uri", "X-Original-Uri"} {
+		if v := safeNext(r.Header.Get(name)); v != "" {
+			return v
+		}
+	}
+	if v := r.Header.Get("X-Original-Url"); v != "" {
+		if u, err := url.Parse(v); err == nil {
+			if p := safeNext(u.RequestURI()); p != "" {
+				return p
+			}
+		}
+	}
 	return ""
 }
 
@@ -78,16 +111,22 @@ func (h *handler) setIdentityHeaders(header http.Header, user domain.User, group
 func stripIdentityHeaders(header http.Header) {
 	for name := range header {
 		lower := strings.ToLower(name)
-		if strings.HasPrefix(lower, "x-nativesso-") || strings.HasPrefix(lower, "remote-") { header.Del(name) }
+		if strings.HasPrefix(lower, "x-nativesso-") || strings.HasPrefix(lower, "remote-") {
+			header.Del(name)
+		}
 	}
 }
 
 // proxySession returns the signed-in user of an application request, or false.
 func (h *handler) proxySession(r *http.Request, app domain.ProxyApp) (domain.User, bool) {
 	cookie, err := r.Cookie(outpostCookie)
-	if err != nil { return domain.User{}, false }
+	if err != nil {
+		return domain.User{}, false
+	}
 	user, err := h.backend.ProxySessionUser(r.Context(), cookie.Value, app.ID)
-	if err != nil { return domain.User{}, false }
+	if err != nil {
+		return domain.User{}, false
+	}
 	return user, true
 }
 
@@ -99,7 +138,9 @@ func startURL(app domain.ProxyApp, returnPath string) string {
 	return app.ExternalURL + outpostPrefix + "start?rd=" + url.QueryEscape(returnPath)
 }
 
-func wantsHTML(r *http.Request) bool { return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") }
+func wantsHTML(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html")
+}
 
 func (h *handler) registerOutpost() {
 	h.mux.HandleFunc("GET "+outpostPrefix+"auth", func(w http.ResponseWriter, r *http.Request) { h.forwardAuth(w, r, false) })
@@ -111,7 +152,9 @@ func (h *handler) registerOutpost() {
 			// the proxy appended the path (and query) the browser asked for
 			if originalPath(r) == "" {
 				target := "/" + r.PathValue("rest")
-				if r.URL.RawQuery != "" { target += "?" + r.URL.RawQuery }
+				if r.URL.RawQuery != "" {
+					target += "?" + r.URL.RawQuery
+				}
 				r.Header.Set("X-Forwarded-Uri", target)
 			}
 			h.forwardAuth(w, r, false)
@@ -133,12 +176,17 @@ func (h *handler) registerOutpost() {
 func (h *handler) forwardAuth(w http.ResponseWriter, r *http.Request, nginx bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	app, ok := h.proxyAppForHost(r, forwardedHost(r))
-	if !ok { http.Error(w, "no application is configured for this host", http.StatusForbidden); return }
+	if !ok {
+		http.Error(w, "no application is configured for this host", http.StatusForbidden)
+		return
+	}
 	user, signedIn := h.proxySession(r, app)
 	if !signedIn {
 		if !nginx && wantsHTML(r) {
 			uri := originalPath(r)
-			if uri == "" { uri = "/" }
+			if uri == "" {
+				uri = "/"
+			}
 			http.Redirect(w, r, startURL(app, uri), http.StatusFound)
 			return
 		}
@@ -146,61 +194,113 @@ func (h *handler) forwardAuth(w http.ResponseWriter, r *http.Request, nginx bool
 		return
 	}
 	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { http.Error(w, "you do not have access to this application", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		http.Error(w, "you do not have access to this application", http.StatusForbidden)
+		return
+	}
 	groups, err := h.backend.UserGroupNames(r.Context(), user.ID)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.setIdentityHeaders(w.Header(), user, groups)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (h *handler) outpostStart(w http.ResponseWriter, r *http.Request) {
 	app, ok := h.proxyAppForHost(r, forwardedHost(r))
-	if !ok { http.NotFound(w, r); return }
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	rd := safeNext(r.URL.Query().Get("rd"))
 	// rd_raw takes the rest of the query verbatim. It exists for proxies (plain nginx) that cannot
 	// URL-encode $request_uri: "start?rd_raw=/a?b=1&c=2" must keep "&c=2" as part of the target.
-	if raw := r.URL.RawQuery; strings.HasPrefix(raw, "rd_raw=") { rd = safeNext(raw[len("rd_raw="):]) }
-	if rd == "" || len(rd) > 2048 { rd = "/" }
+	if raw := r.URL.RawQuery; strings.HasPrefix(raw, "rd_raw=") {
+		rd = safeNext(raw[len("rd_raw="):])
+	}
+	if rd == "" || len(rd) > 2048 {
+		rd = "/"
+	}
 	state, err := h.backend.CreateProxyLogin(r.Context(), app.ID, rd)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.outpostCookie(w, app, outpostStateCookie, state, 10*time.Minute)
 	http.Redirect(w, r, h.config.Issuer+outpostPrefix+"authorize?"+url.Values{"app": {app.ID}, "state": {state}}.Encode(), http.StatusSeeOther)
 }
 
 // outpostAuthorize runs on the NativeSSO host, where the user's main session lives.
 func (h *handler) outpostAuthorize(w http.ResponseWriter, r *http.Request) {
-	if iu, err := url.Parse(h.config.Issuer); err != nil || !strings.EqualFold(iu.Host, r.Host) { http.NotFound(w, r); return }
+	if iu, err := url.Parse(h.config.Issuer); err != nil || !strings.EqualFold(iu.Host, r.Host) {
+		http.NotFound(w, r)
+		return
+	}
 	session, signedIn := currentSession(r)
-	if !signedIn { http.Redirect(w, r, h.loginURL(r.Context(), r.URL.RequestURI(), domain.AppProxy, r.URL.Query().Get("app")), http.StatusSeeOther); return }
+	if !signedIn {
+		http.Redirect(w, r, h.loginURL(r.Context(), r.URL.RequestURI(), domain.AppProxy, r.URL.Query().Get("app")), http.StatusSeeOther)
+		return
+	}
 	app, err := h.backend.ProxyAppByID(r.Context(), r.URL.Query().Get("app"))
-	if err != nil { http.NotFound(w, r); return }
-	if !h.enforceAppAccess(w, r, session, domain.AppProxy, app.ID, r.URL.RequestURI(), true, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) { return }
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !h.enforceAppAccess(w, r, session, domain.AppProxy, app.ID, r.URL.RequestURI(), true, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) {
+		return
+	}
 	code, err := h.backend.AuthorizeProxyLogin(r.Context(), r.URL.Query().Get("state"), app.ID, session.User.ID)
-	if err != nil { http.Error(w, "this sign-in link has expired; start again from the application", http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, "this sign-in link has expired; start again from the application", http.StatusBadRequest)
+		return
+	}
 	http.Redirect(w, r, app.ExternalURL+outpostPrefix+"callback?"+url.Values{"code": {code}, "state": {r.URL.Query().Get("state")}}.Encode(), http.StatusSeeOther)
 }
 
 func (h *handler) outpostCallback(w http.ResponseWriter, r *http.Request) {
 	app, ok := h.proxyAppForHost(r, forwardedHost(r))
-	if !ok { http.NotFound(w, r); return }
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	state, code := r.URL.Query().Get("state"), r.URL.Query().Get("code")
 	cookie, err := r.Cookie(outpostStateCookie)
-	if state == "" || code == "" || err != nil || cookie.Value != state { http.Error(w, "invalid sign-in state", http.StatusBadRequest); return }
+	if state == "" || code == "" || err != nil || cookie.Value != state {
+		http.Error(w, "invalid sign-in state", http.StatusBadRequest)
+		return
+	}
 	lifetime := time.Duration(app.SessionHours) * time.Hour
 	token, returnPath, err := h.backend.ConsumeProxyLogin(r.Context(), state, code, app.ID, lifetime)
-	if err != nil { http.Error(w, "this sign-in link has expired; start again from the application", http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, "this sign-in link has expired; start again from the application", http.StatusBadRequest)
+		return
+	}
 	h.outpostCookie(w, app, outpostStateCookie, "", -time.Hour)
 	h.outpostCookie(w, app, outpostCookie, token, lifetime)
 	http.Redirect(w, r, safeNextOrRoot(returnPath), http.StatusSeeOther)
 }
 
-func safeNextOrRoot(p string) string { if s := safeNext(p); s != "" { return s }; return "/" }
+func safeNextOrRoot(p string) string {
+	if s := safeNext(p); s != "" {
+		return s
+	}
+	return "/"
+}
 
 func (h *handler) outpostSignOut(w http.ResponseWriter, r *http.Request) {
 	app, ok := h.proxyAppForHost(r, forwardedHost(r))
-	if !ok { http.NotFound(w, r); return }
-	if cookie, err := r.Cookie(outpostCookie); err == nil { _ = h.backend.DeleteProxySession(r.Context(), cookie.Value) }
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if cookie, err := r.Cookie(outpostCookie); err == nil {
+		_ = h.backend.DeleteProxySession(r.Context(), cookie.Value)
+	}
 	h.outpostCookie(w, app, outpostCookie, "", -time.Hour)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -210,9 +310,15 @@ func (h *handler) outpostSignOut(w http.ResponseWriter, r *http.Request) {
 // Outpost endpoints themselves (and every other host) continue to the router.
 func (h *handler) proxyIntercept(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, outpostPrefix) { next.ServeHTTP(w, r); return }
+		if strings.HasPrefix(r.URL.Path, outpostPrefix) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		app, ok := h.proxyAppForHost(r, r.Host)
-		if !ok || app.Mode != "proxy" { next.ServeHTTP(w, r); return }
+		if !ok || app.Mode != "proxy" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		h.serveProxy(w, r, app)
 	})
 }
@@ -220,17 +326,32 @@ func (h *handler) proxyIntercept(next http.Handler) http.Handler {
 func (h *handler) serveProxy(w http.ResponseWriter, r *http.Request, app domain.ProxyApp) {
 	user, signedIn := h.proxySession(r, app)
 	if !signedIn {
-		if wantsHTML(r) { http.Redirect(w, r, startURL(app, r.URL.RequestURI()), http.StatusFound); return }
+		if wantsHTML(r) {
+			http.Redirect(w, r, startURL(app, r.URL.RequestURI()), http.StatusFound)
+			return
+		}
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
 	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { http.Error(w, "you do not have access to this application", http.StatusForbidden); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		http.Error(w, "you do not have access to this application", http.StatusForbidden)
+		return
+	}
 	groups, err := h.backend.UserGroupNames(r.Context(), user.ID)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	target, err := url.Parse(app.UpstreamURL)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: safehttp.Transport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -242,9 +363,15 @@ func (h *handler) serveProxy(w http.ResponseWriter, r *http.Request, app domain.
 			// the application never sees the outpost session token
 			cookies := pr.In.Cookies()
 			pr.Out.Header.Del("Cookie")
-			for _, c := range cookies { if c.Name != outpostCookie && c.Name != outpostStateCookie { pr.Out.AddCookie(c) } }
+			for _, c := range cookies {
+				if c.Name != outpostCookie && c.Name != outpostStateCookie {
+					pr.Out.AddCookie(c)
+				}
+			}
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { http.Error(w, "the application is unavailable", http.StatusBadGateway) },
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			http.Error(w, "the application is unavailable", http.StatusBadGateway)
+		},
 	}
 	// The server-wide read/write deadlines suit pages, not proxied uploads, downloads and streams.
 	rc := http.NewResponseController(w)
@@ -257,19 +384,32 @@ func (h *handler) serveProxy(w http.ResponseWriter, r *http.Request, app domain.
 
 func (h *handler) proxyAdminData(r *http.Request, session domain.Session) (page, error) {
 	apps, err := h.backend.ListProxyApps(r.Context())
-	if err != nil { return page{}, err }
+	if err != nil {
+		return page{}, err
+	}
 	groups, err := h.backend.ListGroups(r.Context())
-	if err != nil { return page{}, err }
+	if err != nil {
+		return page{}, err
+	}
 	data := page{Title: "Proxy applications", User: &session.User, CSRF: session.CSRFToken, ProxyApps: apps, Groups: groups}
 	return data, h.attachAccess(r, session, "/admin/proxy", &data)
 }
 
 func (h *handler) proxyAdmin(w http.ResponseWriter, r *http.Request) {
 	session, allowed, err := h.permission(r, "proxy.manage")
-	if err != nil { h.internalError(w, err); return }
-	if !allowed { h.rejectAdmin(w, r, session); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed {
+		h.rejectAdmin(w, r, session)
+		return
+	}
 	data, err := h.proxyAdminData(r, session)
-	if err != nil { h.internalError(w, err); return }
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
 	h.render(w, "proxy.html", data)
 }
 
@@ -283,15 +423,27 @@ func (h *handler) proxyAction(w http.ResponseWriter, r *http.Request, msg string
 func (h *handler) proxyCreate(w http.ResponseWriter, r *http.Request) {
 	h.proxyAction(w, r, "Proxy application created", func(s domain.Session) error {
 		hours := 0
-		if v := strings.TrimSpace(r.FormValue("session_hours")); v != "" { for _, c := range v { if c < '0' || c > '9' { hours = -1; break }; hours = hours*10 + int(c-'0') } }
+		if v := strings.TrimSpace(r.FormValue("session_hours")); v != "" {
+			for _, c := range v {
+				if c < '0' || c > '9' {
+					hours = -1
+					break
+				}
+				hours = hours*10 + int(c-'0')
+			}
+		}
 		return h.backend.CreateProxyApp(r.Context(), s.User.ID, domain.ProxyApp{Name: r.FormValue("name"), ExternalURL: r.FormValue("external_url"), Mode: r.FormValue("mode"), UpstreamURL: r.FormValue("upstream_url"), RequiredGroupID: r.FormValue("required_group_id"), SessionHours: hours}, h.config.Issuer, r.RemoteAddr)
 	})
 }
 
 func (h *handler) proxyStatus(w http.ResponseWriter, r *http.Request) {
-	h.proxyAction(w, r, "Proxy application updated", func(s domain.Session) error { return h.backend.SetProxyAppActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr) })
+	h.proxyAction(w, r, "Proxy application updated", func(s domain.Session) error {
+		return h.backend.SetProxyAppActive(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("active") == "true", r.RemoteAddr)
+	})
 }
 
 func (h *handler) proxyDelete(w http.ResponseWriter, r *http.Request) {
-	h.proxyAction(w, r, "Proxy application deleted", func(s domain.Session) error { return h.backend.DeleteProxyApp(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr) })
+	h.proxyAction(w, r, "Proxy application deleted", func(s domain.Session) error {
+		return h.backend.DeleteProxyApp(r.Context(), s.User.ID, r.FormValue("id"), r.RemoteAddr)
+	})
 }

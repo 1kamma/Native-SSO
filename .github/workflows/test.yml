@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       postgres:
-        image: postgres:17
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
         env:
           POSTGRES_USER: nativesso
           POSTGRES_PASSWORD: test-password
@@ -25,10 +25,13 @@ jobs:
     env:
       NATIVESSO_TEST_POSTGRES_URL: postgres://nativesso:test-password@127.0.0.1:5432/nativesso_test?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          go-version: 1.26.10
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.12
           cache: true
       - run: go mod verify
-      - run: go test ./...
+      - run: go mod tidy -diff
+      - run: go test -mod=readonly -race -count=1 -timeout=30m ./...

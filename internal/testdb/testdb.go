@@ -24,19 +24,31 @@ func Open(t *testing.T) *store.Store {
 	base := os.Getenv("NATIVESSO_TEST_POSTGRES_URL")
 	if base == "" {
 		db, err := store.Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "test.db"))
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetEncryptionKey(make([]byte, 32))
 		t.Cleanup(db.Close)
 		return db
 	}
 	admin, err := sql.Open("pgx", base)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	schema := fmt.Sprintf("t_%d", time.Now().UnixNano())
-	if _, err = admin.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil { t.Fatal(err) }
+	if _, err = admin.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { admin.ExecContext(context.Background(), `DROP SCHEMA `+schema+` CASCADE`); admin.Close() })
 	sep := "?"
-	if strings.Contains(base, "?") { sep = "&" }
+	if strings.Contains(base, "?") {
+		sep = "&"
+	}
 	db, err := store.Open(ctx, "postgres", base+sep+"search_path="+schema)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetEncryptionKey(make([]byte, 32))
 	t.Cleanup(db.Close)
 	return db
 }
