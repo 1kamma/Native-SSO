@@ -26,7 +26,11 @@ func TestApplicationAccessDecisions(t *testing.T) {
 	ids := map[string]domain.AppRef{}
 	for _, app := range apps { ids[app.Kind] = app }
 
-	// Open by default.
+	// All kinds deny by default. Explicitly publish each for the open-app checks.
+ for _,app:=range apps{
+  d,e:=database.CheckAppAccess(ctx,ann.ID,app.Kind,app.ID);if e!=nil||d.Allowed||!d.Restricted{t.Fatalf("new app %+v %v",d,e)}
+  if e=database.SetAppAccessSettings(ctx,admin.ID,app.Kind,app.ID,false,domain.AuthAny,"");e!=nil{t.Fatal(e)}
+ }
 	decision, err := database.CheckAppAccess(ctx, ann.ID, domain.AppOIDC, client.ID)
 	if err != nil || !decision.Allowed || !strings.Contains(decision.Reasons[0], "open to all users") { t.Fatalf("open app: %+v %v", decision, err) }
 

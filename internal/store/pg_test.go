@@ -43,9 +43,9 @@ func TestPostgresMigrationsApplyAndAreIdempotent(t *testing.T) {
 // set (each test gets its own schema), SQLite otherwise.
 func openTest(t *testing.T, ctx context.Context) (*Store, error) {
 	t.Helper()
-	if os.Getenv("NATIVESSO_TEST_POSTGRES_URL") != "" { return pgStore(t), nil }
+	if os.Getenv("NATIVESSO_TEST_POSTGRES_URL") != "" { db:=pgStore(t); db.SetEncryptionKey(make([]byte,32)); return db,nil }
 	db, err := Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "test.db"))
-	return db, err
+	if err==nil { db.SetEncryptionKey(make([]byte,32)) }; return db, err
 }
 
 // tq adapts a SQL statement written with ? placeholders to the store's dialect.

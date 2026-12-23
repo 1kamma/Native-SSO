@@ -49,6 +49,7 @@ type Role struct {
 }
 
 type ServiceAccount struct {
+ TokenExpiresAt,LastUsedAt *time.Time
 	ID        string
 	Name      string
 	Active    bool
@@ -94,7 +95,7 @@ type LDAPSettings struct {
 	SearchLimit    int
 	Compat         string
 	BindGroupID    string // only members may bind; empty = every active user
-	AnonAttributes string // comma-separated attributes anonymous searches may see; empty = all
+	AnonAttributes string // comma-separated attributes anonymous searches may see; default uid, cn, objectClass
 }
 
 type RADIUSSettings struct {

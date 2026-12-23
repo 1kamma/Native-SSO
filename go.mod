@@ -1,6 +1,6 @@
 module nativesso
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
@@ -10,6 +10,7 @@ require (
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/russellhaering/goxmldsig v1.6.1
 	golang.org/x/crypto v0.62.0
+	golang.org/x/term v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.61.0
 )

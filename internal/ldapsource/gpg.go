@@ -73,7 +73,8 @@ func (c GPGLDAP) connect() (*ldap.Conn, error) {
 	roots, err := x509.SystemCertPool()
 	if err != nil || roots == nil { roots = x509.NewCertPool() }
 	if strings.TrimSpace(c.CAPEM) != "" && !roots.AppendCertsFromPEM([]byte(c.CAPEM)) { return nil, fmt.Errorf("the CA certificate is not valid PEM") }
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname(), RootCAs: roots, InsecureSkipVerify: c.InsecureSkipVerify}
+	if c.InsecureSkipVerify || (parsed.Scheme=="ldap"&&!c.StartTLS) || (parsed.Scheme=="ldaps"&&c.StartTLS){return nil,fmt.Errorf("use verified LDAPS or LDAP with StartTLS")}
+ tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname(), RootCAs: roots}
 	conn, err := ldap.DialURL(c.URL, ldap.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}), ldap.DialWithTLSConfig(tlsConfig))
 	if err != nil { return nil, fmt.Errorf("connecting to the directory: %w", err) }
 	conn.SetTimeout(30 * time.Second)

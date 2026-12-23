@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"net/netip"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -11,6 +10,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/netip"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
@@ -38,8 +38,9 @@ type oidcFixture struct {
 	db       *store.Store
 }
 
-// newOIDCFixture runs the real handler against a real SQLite store.
-func newOIDCFixture(t *testing.T) *oidcFixture {
+// Use the database selected for this test run.
+func newOIDCFixture(t *testing.T)*oidcFixture{return configuredFixture(t,false,nil)}
+func configuredFixture(t *testing.T,strongAdmin bool,wrap func(Backend)Backend)*oidcFixture{
 	t.Helper()
 	ctx := context.Background()
 	database := testdb.Open(t)
@@ -52,11 +53,13 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	client, secret, err := database.CreateOIDCClient(ctx, admin.ID, "Example", []string{f.redirect}, true, "")
 	if err != nil { t.Fatal(err) }
 	f.clientID, f.secret, f.db = client.ID, secret, database
+ f.publishTestApp("oidc")
 	var handler http.Handler
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(f.server.Close)
 	f.issuer = f.server.URL
-	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, SAMLEnabled: true, SCIMEnabled: true, DatabaseDriver: "sqlite", SMTPHost: "smtp.example.com", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}, database)
+	var backend Backend=database;if wrap!=nil{backend=wrap(database)}
+ handler = New(config.Config{RequireAdminMFA:strongAdmin,Issuer: f.issuer, OIDCEnabled: true, SAMLEnabled: true, SCIMEnabled: true, DatabaseDriver: "sqlite", SMTPHost: "smtp.example.com", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}, backend)
 	jar, _ := cookiejar.New(nil)
 	f.http = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return f
@@ -330,6 +333,7 @@ func TestAdminPagesRender(t *testing.T) {
 	if _, _, err := f.db.CreateServiceAccount(ctx, admin.ID, "ci", roles[0].ID, ""); err != nil { t.Fatal(err) }
 	if err := f.db.SetClaimMapping(ctx, admin.ID, f.clientID, "dept", "static", "x", ""); err != nil { t.Fatal(err) }
 	if err := f.db.CreateProxyApp(ctx, admin.ID, domain.ProxyApp{Name: "Wiki", ExternalURL: "https://wiki.example.com", Mode: "proxy", UpstreamURL: "http://10.0.0.5:8080"}, f.issuer, ""); err != nil { t.Fatal(err) }
+f.publishTestApp("proxy")
 	f.login()
 	for _, path := range []string{"/admin", "/admin/groups", "/admin/roles", "/admin/service-accounts", "/admin/applications", "/admin/audit", "/admin/policies", "/admin/sources", "/admin/saml", "/admin/saml/sources", "/admin/scim", "/admin/social", "/admin/proxy", "/admin/radius/policy", "/admin/radius/sessions", "/admin/branding", "/admin/pki", "/admin/pki/requests", "/admin/pki/certificates", "/admin/pki/inspect", "/admin/tasks", "/admin/notifications"} {
 		req, _ := http.NewRequest("GET", f.issuer+path, nil)
@@ -406,4 +410,23 @@ func TestPasswordRecoveryDisabledWithoutSMTP(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 		if rec.Code != http.StatusNotFound { t.Errorf("%s: status %d, want 404 when email is not configured", path, rec.Code) }
 	}
+}
+
+// publishTestApp opts existing protocol fixtures into all-user access.
+func(f *oidcFixture)publishTestApp(kind string){
+ f.t.Helper()
+ ctx:=context.Background()
+ apps,err:=f.db.ListApps(ctx);if err!=nil{f.t.Fatal(err)}
+ for _,app:=range apps{
+  if app.Kind==kind{if err=f.db.SetAppAccessSettings(ctx,"",kind,app.ID,false,"","");err!=nil{f.t.Fatal(err)}}
+ }
+}
+
+func TestProductionAdminStepUp(t *testing.T){
+ f:=configuredFixture(t,true,nil)
+ f.login()
+ resp,_:=f.page("/admin/applications")
+ if resp.StatusCode!=http.StatusSeeOther||!strings.HasPrefix(resp.Header.Get("Location"),"/step-up?"){t.Fatal("password-only access to admin",resp.StatusCode)}
+ if resp,_=f.page("/account/security");resp.StatusCode!=http.StatusOK{t.Fatal("enrollment blocked")}
+ if resp,_=f.postForm("/setup",url.Values{},false);resp.StatusCode!=http.StatusMethodNotAllowed{t.Fatal("web bootstrap still available",resp.StatusCode)}
 }

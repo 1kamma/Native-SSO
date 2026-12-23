@@ -3,6 +3,7 @@ package radiusserver
 import (
 	"context"
 	"crypto/md5"
+ "crypto/hmac"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -109,6 +110,9 @@ func accessRequest(id byte, user, password string, state []byte) ([]byte, [16]by
 	packet[0], packet[1] = 1, id
 	copy(packet[4:20], auth[:])
 	packet = append(packet, attrs...)
+ packet=append(packet,80,18);packet=append(packet,make([]byte,16)...)
+ binary.BigEndian.PutUint16(packet[2:4],uint16(len(packet)))
+ mac:=hmac.New(md5.New,[]byte(testSecret));mac.Write(packet);copy(packet[len(packet)-16:],mac.Sum(nil))
 	binary.BigEndian.PutUint16(packet[2:4], uint16(len(packet)))
 	return packet, auth
 }
@@ -125,6 +129,7 @@ func exchange(t *testing.T, conn *net.UDPConn, packet []byte, auth [16]byte) (co
 	check := append(append([]byte{}, resp[:4]...), auth[:]...)
 	check = append(append(check, resp[20:]...), []byte(testSecret)...)
 	want := md5.Sum(check)
+ if packet[0]==1&&(len(resp)<38||resp[20]!=80||!validMessageAuthenticator(check[:n],[]byte(testSecret),22,resp[22:38])){t.Fatal("bad reply Message-Authenticator")}
 	if string(want[:]) != string(resp[4:20]) { t.Fatal("invalid Response Authenticator") }
 	attrs = map[byte][]byte{}
 	for off := 20; off < n; { l := int(resp[off+1]); attrs[resp[off]] = append(attrs[resp[off]], resp[off+2:off+l]...); off += l }
@@ -216,4 +221,17 @@ func TestEncodeReplyAttributeValidation(t *testing.T) {
 	}
 	b, err := EncodeReplyAttribute("Framed-IP-Address", "10.1.2.3")
 	if err != nil || len(b) != 6 || b[0] != 8 || b[2] != 10 { t.Errorf("framed ip: %v %v", b, err) }
+}
+
+func (*fakeRadiusBackend) LoginBlocked(context.Context,string,string)(time.Duration,error){return 0,nil}
+func (*fakeRadiusBackend) RecordLoginFailure(context.Context,string,string)error{return nil}
+
+func TestMissingMessageAuthenticatorIsDiscarded(t *testing.T){
+ conn,_:=startServer(t,&fakeRadiusBackend{})
+ packet,_:=accessRequest(1,"alice","secret",nil)
+ packet=packet[:len(packet)-18]
+ binary.BigEndian.PutUint16(packet[2:4],uint16(len(packet)))
+ if _,err:=conn.Write(packet);err!=nil{t.Fatal(err)}
+ conn.SetReadDeadline(time.Now().Add(250*time.Millisecond))
+ if _,err:=conn.Read(make([]byte,4096));err==nil{t.Fatal("unsigned request got a reply")}else if e,ok:=err.(net.Error);!ok||!e.Timeout(){t.Fatal(err)}
 }

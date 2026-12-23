@@ -83,7 +83,10 @@ func (h *handler) apiHandler(route apiRoute) http.HandlerFunc {
 		var allowed bool
 		if strings.HasPrefix(token, store.UserAPITokenPrefix) {
 			// A user's temporary token: it acts as the user, with the permissions the user holds.
-			user, issued, err := h.backend.UserByAPIToken(r.Context(), token)
+			key:=credentialSource(r,"bearer")
+ if !h.credentialAllowed(r,key){apiFail(w,http.StatusTooManyRequests,"rate_limited","retry later");return}
+ user, issued, err := h.backend.UserByAPIToken(r.Context(), token)
+ if err!=nil{h.credentialFailure(r,key)}
 			if err != nil { w.Header().Set("WWW-Authenticate", "Bearer"); apiFail(w, http.StatusUnauthorized, "unauthorized", "the token is invalid, expired or revoked"); return }
 			principal = apiPrincipal{Kind: "user", ID: user.ID, Name: user.Username}
 			actor = user.ID
@@ -91,7 +94,7 @@ func (h *handler) apiHandler(route apiRoute) http.HandlerFunc {
 			allowed = route.Permission == ""
 			if !allowed { ok, perr := h.backend.HasPermission(r.Context(), user.ID, route.Permission); if perr != nil { h.internalError(w, perr); return }; allowed = ok }
 		} else {
-			account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), token)
+			account, permissions, err := h.serviceCredential(r, token)
 			if err != nil { w.Header().Set("WWW-Authenticate", "Bearer"); apiFail(w, http.StatusUnauthorized, "unauthorized", "the token is invalid or the account is disabled"); return }
 			principal = apiPrincipal{Kind: "service_account", ID: account.ID, Name: account.Name, Permissions: permissions}
 			// Audit events record a user as their actor, so a service account is named in the request details instead.

@@ -28,19 +28,19 @@ func (s *Store) RADIUSSource(ctx context.Context, id string) (domain.RADIUSSourc
 	var source domain.RADIUSSource
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,server_address,shared_secret,timeout_seconds,jit_provision,active,last_status,created_at FROM radius_sources WHERE id=$1`), id).
 		Scan(&source.ID, &source.Name, &source.Server, &source.Secret, &source.TimeoutSecs, &source.JITProvision, &source.Active, &source.LastStatus, &source.CreatedAt)
-	return source, err
+	if err==nil{source.Secret,err=s.openSecret("RADIUS source:"+source.ID,source.Secret)};return source, err
 }
 
 func (s *Store) CreateRADIUSSource(ctx context.Context, actorID string, source domain.RADIUSSource, remote string) (domain.RADIUSSource, error) {
 	id, err := randomUUID(); if err != nil { return domain.RADIUSSource{}, err }; source.ID, source.Active = id, true
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO radius_sources(id,name,server_address,shared_secret,timeout_seconds,jit_provision) VALUES($1,$2,$3,$4,$5,$6)`), source.ID, source.Name, source.Server, source.Secret, source.TimeoutSecs, source.JITProvision)
+	stored,err:=s.sealSecret("RADIUS source:"+source.ID,source.Secret);if err!=nil{return domain.RADIUSSource{},err};_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO radius_sources(id,name,server_address,shared_secret,timeout_seconds,jit_provision) VALUES($1,$2,$3,$4,$5,$6)`), source.ID, source.Name, source.Server, stored, source.TimeoutSecs, source.JITProvision)
 	if err != nil { return domain.RADIUSSource{}, err }
 	_ = s.Audit(ctx, actorID, "radius_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "server": source.Server})
 	return source, nil
 }
 
 func (s *Store) UpdateRADIUSSource(ctx context.Context, actorID string, source domain.RADIUSSource, remote string) error {
-	result, err := s.db.ExecContext(ctx, s.query(`UPDATE radius_sources SET name=$1,server_address=$2,shared_secret=$3,timeout_seconds=$4,jit_provision=$5,active=$6,last_status=$7 WHERE id=$8`), source.Name, source.Server, source.Secret, source.TimeoutSecs, source.JITProvision, source.Active, "configuration changed; test required", source.ID)
+	stored,err:=s.sealSecret("RADIUS source:"+source.ID,source.Secret);if err!=nil{return err};result, err := s.db.ExecContext(ctx, s.query(`UPDATE radius_sources SET name=$1,server_address=$2,shared_secret=$3,timeout_seconds=$4,jit_provision=$5,active=$6,last_status=$7 WHERE id=$8`), source.Name, source.Server, stored, source.TimeoutSecs, source.JITProvision, source.Active, "configuration changed; test required", source.ID)
 	if err != nil { return err }; changed, err := result.RowsAffected(); if err != nil { return err }; if changed != 1 { return fmt.Errorf("RADIUS source not found") }
 	return s.Audit(ctx, actorID, "radius_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "server": source.Server})
 }
@@ -55,14 +55,14 @@ func (s *Store) ExternalRADIUSSourceForUser(ctx context.Context, userID string) 
 	var source domain.RADIUSSource
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.server_address,s.shared_secret,s.timeout_seconds,s.jit_provision,s.active,s.last_status,s.created_at FROM radius_sources s JOIN external_radius_users e ON e.source_id=s.id WHERE e.user_id=$1`), userID).
 		Scan(&source.ID, &source.Name, &source.Server, &source.Secret, &source.TimeoutSecs, &source.JITProvision, &source.Active, &source.LastStatus, &source.CreatedAt)
-	return source, err
+	if err==nil{source.Secret,err=s.openSecret("RADIUS source:"+source.ID,source.Secret)};return source, err
 }
 
 func (s *Store) ActiveJITRADIUSSources(ctx context.Context) ([]domain.RADIUSSource, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,name,server_address,shared_secret,timeout_seconds,jit_provision,active,last_status,created_at FROM radius_sources WHERE active=true AND jit_provision=true ORDER BY lower(name)`)
 	if err != nil { return nil, err }; defer rows.Close()
 	var sources []domain.RADIUSSource
-	for rows.Next() { var source domain.RADIUSSource; if err = rows.Scan(&source.ID, &source.Name, &source.Server, &source.Secret, &source.TimeoutSecs, &source.JITProvision, &source.Active, &source.LastStatus, &source.CreatedAt); err != nil { return nil, err }; sources = append(sources, source) }
+	for rows.Next() { var source domain.RADIUSSource; if err = rows.Scan(&source.ID, &source.Name, &source.Server, &source.Secret, &source.TimeoutSecs, &source.JITProvision, &source.Active, &source.LastStatus, &source.CreatedAt); err != nil { return nil, err }; if source.Secret,err=s.openSecret("RADIUS source:"+source.ID,source.Secret);err!=nil{return nil,err};sources = append(sources, source) }
 	return sources, rows.Err()
 }
 

@@ -163,7 +163,7 @@ func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	value := r.Header.Get("Authorization")
 	if !strings.HasPrefix(value, "Bearer ") { oauthError(w, http.StatusUnauthorized, "invalid_token", "service bearer token is required"); return }
-	account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	account, permissions, err := h.serviceCredential(r, strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
 	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_token", "service token is invalid"); return }
 	if !serviceHasPermission(permissions, "ldap.manage") && !serviceHasPermission(permissions, "sources.sync") {
 		oauthError(w, http.StatusForbidden, "insufficient_scope", "ldap.manage or sources.sync is required"); return

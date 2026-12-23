@@ -17,7 +17,7 @@ func (s *Store) CreateSCIMSource(ctx context.Context, actorID, name, baseURL, to
 	if err := scimsource.Validate(src); err != nil { return err }
 	id, err := randomUUID()
 	if err != nil { return err }
-	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO scim_sources(id,name,base_url,token) VALUES($1,$2,$3,$4)`), id, src.Name, src.BaseURL, src.Token); err != nil { return err }
+	if src.Token,err=s.sealSecret("SCIM source:"+id,src.Token);err!=nil{return err};if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO scim_sources(id,name,base_url,token) VALUES($1,$2,$3,$4)`), id, src.Name, src.BaseURL, src.Token); err != nil { return err }
 	return s.Audit(ctx, actorID, "scim_source.created", remote, map[string]any{"source_id": id, "name": src.Name})
 }
 
@@ -42,7 +42,7 @@ func (s *Store) SCIMSource(ctx context.Context, id string) (domain.SCIMSource, e
 	var src domain.SCIMSource
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,base_url,token,active FROM scim_sources WHERE id=$1`), id).Scan(&src.ID, &src.Name, &src.BaseURL, &src.Token, &src.Active)
 	if err == sql.ErrNoRows { return src, fmt.Errorf("SCIM source not found") }
-	return src, err
+	if err==nil{src.Token,err=s.openSecret("SCIM source:"+src.ID,src.Token)};return src, err
 }
 
 func (s *Store) SetSCIMSourceActive(ctx context.Context, actorID, id string, active bool, remote string) error {

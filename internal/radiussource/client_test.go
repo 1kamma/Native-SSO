@@ -2,6 +2,7 @@ package radiussource
 
 import (
 	"crypto/md5"
+ "crypto/hmac"
 	"errors"
 	"encoding/binary"
 	"fmt"
@@ -26,7 +27,10 @@ func TestAuthenticateAccept(t *testing.T) {
 		buffer := make([]byte, 4096); length, remote, readErr := server.ReadFrom(buffer); if readErr != nil { done <- readErr; return }
 		request := buffer[:length]; if len(request) < 20 || request[0] != 1 { done <- fmt.Errorf("invalid request"); return }
 		response := make([]byte, 20); response[0], response[1] = 2, request[1]; binary.BigEndian.PutUint16(response[2:4], 20); copy(response[4:20], request[4:20])
-		digest := md5.Sum(append(append([]byte(nil), response...), secret...)); copy(response[4:20], digest[:]); _, writeErr := server.WriteTo(response, remote); done <- writeErr
+		response=append(response,80,18);response=append(response,make([]byte,16)...)
+ binary.BigEndian.PutUint16(response[2:4],uint16(len(response)))
+ mac:=hmac.New(md5.New,secret);mac.Write(response);copy(response[len(response)-16:],mac.Sum(nil))
+ digest := md5.Sum(append(append([]byte(nil), response...), secret...)); copy(response[4:20], digest[:]); _, writeErr := server.WriteTo(response, remote); done <- writeErr
 	}()
 	source := domain.RADIUSSource{Server: server.LocalAddr().String(), Secret: string(secret), TimeoutSecs: 2}
 	if err = Authenticate(source, "alice", "correct horse battery staple"); err != nil { t.Fatal(err) }
@@ -36,7 +40,10 @@ func TestAuthenticateAccept(t *testing.T) {
 func TestResponseAuthenticator(t *testing.T) {
 	secret := []byte("a-long-shared-secret"); var request [16]byte; copy(request[:], []byte("0123456789abcdef"))
 	packet := make([]byte, 20); packet[0], packet[1] = 2, 9; binary.BigEndian.PutUint16(packet[2:4], 20); copy(packet[4:20], request[:])
-	digest := md5.Sum(append(append([]byte(nil), packet...), secret...)); copy(packet[4:20], digest[:])
+	packet=append(packet,80,18);packet=append(packet,make([]byte,16)...)
+ binary.BigEndian.PutUint16(packet[2:4],uint16(len(packet)))
+ mac:=hmac.New(md5.New,secret);mac.Write(packet);copy(packet[len(packet)-16:],mac.Sum(nil))
+ digest := md5.Sum(append(append([]byte(nil), packet...), secret...)); copy(packet[4:20], digest[:])
 	if err := validateResponse(packet, 9, request, secret); err != nil { t.Fatal(err) }
 	packet[4] ^= 1; if err := validateResponse(packet, 9, request, secret); err == nil { t.Fatal("accepted invalid authenticator") }
 }
@@ -53,7 +60,10 @@ func TestExchangeChallengeAndStateEcho(t *testing.T) {
 		r = append(r, attrs...)
 		binary.BigEndian.PutUint16(r[2:4], uint16(len(r)))
 		copy(r[4:20], req[4:20])
-		d := md5.Sum(append(append([]byte{}, r...), secret...))
+		r=append(r,80,18);r=append(r,make([]byte,16)...)
+ binary.BigEndian.PutUint16(r[2:4],uint16(len(r)))
+ mac:=hmac.New(md5.New,secret);mac.Write(r);copy(r[len(r)-16:],mac.Sum(nil))
+ d := md5.Sum(append(append([]byte{}, r...), secret...))
 		copy(r[4:20], d[:])
 		return r
 	}
@@ -85,4 +95,13 @@ func TestExchangeChallengeAndStateEcho(t *testing.T) {
 func TestAuthenticateReportsChallengeAsTypedError(t *testing.T) {
 	var target *ChallengeError
 	if err := error(&ChallengeError{Outcome{Code: Challenge, State: []byte("s")}}); !errors.As(err, &target) || target.Code != Challenge { t.Error("ChallengeError does not unwrap") }
+}
+
+func TestResponseRequiresMessageAuthenticator(t *testing.T){
+ key:=[]byte("fixture-secret-01")
+ for _,attrs:=range [][]byte{nil,append([]byte{80,18},make([]byte,16)...),{80,3,1}}{
+  p:=append(make([]byte,20),attrs...);p[0]=2;binary.BigEndian.PutUint16(p[2:4],uint16(len(p)))
+  digest:=md5.Sum(append(p,key...));copy(p[4:20],digest[:])
+  if validateResponse(p,0,[16]byte{},key)==nil{t.Fatal("missing or invalid message authenticator accepted")}
+ }
 }

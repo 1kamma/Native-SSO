@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+ "log/slog"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type Store struct {
 	dummyHash string
 	encryptionKey []byte
 	publicBaseURL string
+ releaseMaintenance func()
 }
 
 // SetPublicBaseURL sets the externally reachable URL of this server; it is
@@ -74,7 +76,7 @@ func restrictSQLiteFiles(url string) {
 	for _, suffix := range []string{"", "-wal", "-shm"} { _ = os.Chmod(path+suffix, 0o600) }
 }
 
-func (s *Store) Close() { _ = s.db.Close() }
+func (s *Store) Close() { _ = s.db.Close(); if s.releaseMaintenance!=nil{s.releaseMaintenance();s.releaseMaintenance=nil} }
 
 // Migrate applies the schema. The script is idempotent and runs on every start, so it may only hold statements
 // that are safe to repeat; one-time data steps belong in Go, guarded by whether the schema step is new.
@@ -89,7 +91,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if _, err = s.db.ExecContext(ctx, statement); err != nil { return fmt.Errorf("migration: %w", err) }
 	}
 	if err = s.invalidatePlaceholderPasswords(ctx); err != nil { return err }
-	if firstWithLDAPStates { return s.backfillLDAPUserStates(ctx) }
+	// Start a bounded transition window for pre-expiry service accounts.
+ now:=time.Now().UTC()
+ if _,err=s.db.ExecContext(ctx,s.query("INSERT INTO service_token_lifetime(account_id,issued_at,expires_at) SELECT id,$1,$2 FROM service_accounts WHERE true ON CONFLICT(account_id) DO NOTHING"),now,now.Add(90*24*time.Hour));err!=nil{return err}
+ if firstWithLDAPStates { return s.backfillLDAPUserStates(ctx) }
 	return nil
 }
 
@@ -318,13 +323,13 @@ func (s *Store) Audit(ctx context.Context, actorID, event, remote string, payloa
 		for k, v := range payload { stored[k] = v }
 		if _, exists := stored["request"]; !exists { stored["request"] = meta }
 	}
-	data, err := json.Marshal(stored); if err != nil { return err }
+	data, err := json.Marshal(stored); if err != nil {slog.Error("audit serialization failed","event",event);return err}
 	var actor any
 	if actorID != "" { actor = actorID }
 	statement := `INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,$4)`
 	if s.dialect == "postgres" { statement = `INSERT INTO audit_events(actor_id,event_type,remote_address,payload) VALUES($1,$2,$3,CAST($4 AS jsonb))` }
 	_, err = s.db.ExecContext(ctx, s.query(statement), actor, event, nullableIP(remote), string(data))
-	if err == nil { s.dispatchNotifications(ctx, actorID, event, time.Now(), payload) }
+	if err == nil { s.dispatchNotifications(ctx, actorID, event, time.Now(), payload) }else{slog.Error("audit persistence failed","event",event)}
 	return err
 }
 

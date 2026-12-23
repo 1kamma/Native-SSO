@@ -196,7 +196,7 @@ func (h *handler) auditEvents(w http.ResponseWriter, r *http.Request) {
 func (h *handler) apiWhoAmI(w http.ResponseWriter, r *http.Request) {
 	value := r.Header.Get("Authorization")
 	if !strings.HasPrefix(value, "Bearer ") { oauthError(w, http.StatusUnauthorized, "invalid_token", "service bearer token is required"); return }
-	account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	account, permissions, err := h.serviceCredential(r, strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
 	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_token", "service token is invalid"); return }
 	writeObject(w, http.StatusOK, map[string]any{"id": account.ID, "name": account.Name, "type": "service_account", "permissions": permissions})
 }

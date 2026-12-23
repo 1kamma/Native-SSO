@@ -54,7 +54,7 @@ func (s *Store) RequestPasswordReset(ctx context.Context, identifier, baseURL, r
 	body := fmt.Sprintf("Someone asked to reset the password for your NativeSSO account.\n\nTo choose a new password, open this link within %d minutes:\n\n%s/login/reset?token=%s\n\nThe link works once. If you did not ask for this, ignore this message; your password has not changed.\n", int(passwordResetLifetime.Minutes()), strings.TrimRight(baseURL, "/"), token)
 	id, err := randomUUID()
 	if err != nil { return err }
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO email_outbox(id,to_address,subject,body) VALUES($1,$2,$3,$4)`), id, email, "Reset your NativeSSO password", body); err != nil { return err }
+	if body,err=s.sealSecret("Recovery email:"+id,body);err!=nil{return err};if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO email_outbox(id,to_address,subject,body) VALUES($1,$2,$3,$4)`), id, email, "Reset your NativeSSO password", body); err != nil { return err }
 	if err = tx.Commit(); err != nil { return err }
 	_ = s.Audit(ctx, userID, "user.password_reset_requested", remote, map[string]any{})
 	return nil

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -78,7 +79,14 @@ func TestMissingUsersAreDisabledListedAndLogged(t *testing.T) {
 	if types["ldap_source.user_missing"] != 2 { t.Errorf("one audit event per user expected, got %d", types["ldap_source.user_missing"]) }
 	events, _ := d.ListAuditEvents(ctx, 50)
 	logged := false
-	for _, e := range events { if e.EventType == "ldap_source.user_missing" && strings.Contains(e.Payload, `"username":"erin"`) && strings.Contains(e.Payload, `"action":"disabled"`) && strings.Contains(e.Payload, "deleted or moved") { logged = true } }
+	for _, e := range events {
+		if e.EventType != "ldap_source.user_missing" { continue }
+		var fields struct { Username, Action, Reason string }
+		if err := json.Unmarshal([]byte(e.Payload), &fields); err != nil { t.Fatal(err) }
+		if fields.Username == "erin" && fields.Action == "disabled" && strings.Contains(fields.Reason, "deleted or moved") {
+			logged = true
+		}
+	}
 	if !logged { t.Error("the audit event should name the user, the action and the reason") }
 	// the next sync does not log them again
 	sync(gone)

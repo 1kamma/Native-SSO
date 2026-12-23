@@ -87,8 +87,9 @@ func (s *Store) RunDueScheduledTasks(ctx context.Context, owner string, lease ti
 func (s *Store) runCleanup(ctx context.Context, retentionDays int) (string, error) {
 	now := time.Now().UTC()
 	old := now.AddDate(0, 0, -retentionDays)
-	total := int64(0)
+	total, err := s.PruneRetiredSigningKeys(ctx); if err!=nil{return "",err}
 	for _, statement := range []struct{ sql string; arg time.Time }{
+		{`DELETE FROM saml_debug_messages WHERE created_at<$1`, now.Add(-samlDebugMaxAge)},
 		{`DELETE FROM sessions WHERE expires_at<$1`, now},
 		{`DELETE FROM oidc_authorization_codes WHERE expires_at<$1`, now},
 		{`DELETE FROM oidc_access_tokens WHERE expires_at<$1`, now},
@@ -103,7 +104,10 @@ func (s *Store) runCleanup(ctx context.Context, retentionDays int) (string, erro
 		{`DELETE FROM radius_challenges WHERE expires_at<$1`, now},
 		{`DELETE FROM radius_sessions WHERE status='stopped' AND stopped_at<$1`, old},
 		{`DELETE FROM proxy_logins WHERE expires_at<$1`, now},
-		{`DELETE FROM email_outbox WHERE status='sent' AND sent_at<$1`, old},
+		{`DELETE FROM email_outbox WHERE subject='Reset your NativeSSO password' AND created_at<=$1`, now.Add(-passwordResetLifetime)},
+  {`DELETE FROM email_outbox WHERE status='failed' AND created_at<$1`,old},
+  {`DELETE FROM webhook_outbox WHERE status='failed' AND created_at<$1`,old},
+  {`DELETE FROM email_outbox WHERE status='sent' AND sent_at<$1`, old},
 		{`DELETE FROM webhook_outbox WHERE status='sent' AND sent_at<$1`, old},
 	} {
 		result, err := s.db.ExecContext(ctx, s.query(statement.sql), statement.arg)

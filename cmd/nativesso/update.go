@@ -16,7 +16,7 @@ const updateUsage = `usage:
                                                 write F.manifest.json and F.manifest.sig
   nativesso update verify --binary F --pubkey PUBKEY_FILE
   nativesso update apply --binary F --pubkey PUBKEY_FILE [--target PATH] [--allow-downgrade]
-  nativesso update rollback [--target PATH]
+  nativesso update rollback --pubkey PUBKEY_FILE [--target PATH] (supply the signed .previous.manifest.* files)
 
 For networks without internet access: transfer the binary, its .manifest.json and
 .manifest.sig, and verify them against a public key you obtained out of band.
@@ -68,7 +68,7 @@ func runUpdate(args []string) error {
 	case "rollback":
 		path := *target
 		if path == "" { var err error; if path, err = os.Executable(); err != nil { return err } }
-		if err := update.Rollback(path); err != nil { return err }
+		if err := update.Rollback(path,*pubFile); err != nil { return err }
 		fmt.Printf("restored the previous binary at %s. Restart the nativesso services.\n", path)
 	default:
 		return fmt.Errorf("unknown update command %q\n\n%s", args[0], updateUsage)

@@ -189,11 +189,19 @@ func (h *handler) hkpProxy(w http.ResponseWriter, ctx context.Context, rule doma
 	return true
 }
 
+// Public uploads share a process-wide quota without storing client identities.
+func(h *handler) allowPublicUpload(now time.Time)bool{
+ h.uploadMu.Lock();defer h.uploadMu.Unlock()
+ if now.Sub(h.uploadWindow)>=time.Minute{h.uploadWindow=now;h.uploadCount=0}
+ if h.uploadCount>=30{return false};h.uploadCount++;return true
+}
+
 func (h *handler) hkpAdd(w http.ResponseWriter, r *http.Request) {
 	settings, ok := hkpEnabled(h, w, r)
 	if !ok { return }
 	if settings.UploadPolicy != "anyone" { http.Error(w, "this key server does not accept uploads; ask an administrator to add your key", http.StatusForbidden); return }
-	r.Body = http.MaxBytesReader(w, r.Body, gpgMaxUpload+4096)
+	if !h.allowPublicUpload(time.Now()){w.Header().Set("Retry-After","60");http.Error(w,"upload quota reached",http.StatusTooManyRequests);return}
+ r.Body = http.MaxBytesReader(w, r.Body, gpgMaxUpload+4096)
 	if err := r.ParseForm(); err != nil { http.Error(w, "request too large or malformed", http.StatusRequestEntityTooLarge); return }
 	text := r.PostFormValue("keytext")
 	if text == "" { http.Error(w, "missing keytext", http.StatusBadRequest); return }

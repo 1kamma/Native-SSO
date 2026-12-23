@@ -52,7 +52,7 @@ func (s *Store) RecordSAMLDebug(ctx context.Context, m domain.SAMLDebugMessage) 
 
 // ListSAMLDebug returns the recorded messages, newest first.
 func (s *Store) ListSAMLDebug(ctx context.Context, limit int) ([]domain.SAMLDebugMessage, error) {
-	rows, err := s.db.QueryContext(ctx, s.query(`SELECT id,created_at,direction,party,message_type,binding,endpoint,relay_state,outcome,xml FROM saml_debug_messages ORDER BY created_at DESC LIMIT $1`), limit)
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT id,created_at,direction,party,message_type,binding,endpoint,relay_state,outcome,xml FROM saml_debug_messages WHERE created_at >= $2 ORDER BY created_at DESC LIMIT $1`), limit, time.Now().UTC().Add(-samlDebugMaxAge))
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var out []domain.SAMLDebugMessage

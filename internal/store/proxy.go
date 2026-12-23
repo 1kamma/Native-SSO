@@ -50,11 +50,11 @@ func (s *Store) CreateProxyApp(ctx context.Context, actorID string, app domain.P
 	if err != nil { return err }
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_apps(id,name,external_url,host,mode,upstream_url,required_group_id,session_hours) VALUES($1,$2,$3,$4,$5,$6,'',$7)`), id, app.Name, external, host, app.Mode, app.UpstreamURL, app.SessionHours); err != nil { return err }
-	if app.RequiredGroupID != "" {
-		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO app_access_settings(app_kind,app_id,restricted) VALUES('proxy',$1,true)`), id); err != nil { return err }
+	if err=s.restrictNewApp(ctx,tx,domain.AppProxy,id);err!=nil{return err}
+ if app.RequiredGroupID != "" {
 		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO app_access_assignments(app_kind,app_id,group_id) VALUES('proxy',$1,$2)`), id, app.RequiredGroupID); err != nil { return err }
 	}
-	if err = tx.Commit(); err != nil { return err }
+ if err = tx.Commit(); err != nil { return err }
 	return s.Audit(ctx, actorID, "proxy_app.created", remote, map[string]any{"app_id": id, "host": host, "mode": app.Mode})
 }
 

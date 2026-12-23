@@ -311,6 +311,9 @@ type Backend interface {
 }
 
 type handler struct {
+ uploadMu sync.Mutex
+ uploadWindow time.Time
+ uploadCount int
 	smtpMu        sync.Mutex
 	samlDebugMu      sync.Mutex
 	samlDebugUntil   time.Time
@@ -329,7 +332,6 @@ type handler struct {
 	limiter   *rateLimiter
 	crlMu     sync.Mutex
 	crlCache  map[string]crlCacheEntry
-	setupToken string
 }
 
 type page struct {
@@ -458,7 +460,6 @@ type page struct {
 	Passkeys []domain.PasskeyCredential
 	Policies []domain.AuthenticationPolicy
 	SessionSettings *domain.SessionSettings
-	RequireSetupToken bool
 }
 
 type sessionKey struct{}
@@ -535,8 +536,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /oauth2/userinfo", h.userinfo)
 	h.mux.HandleFunc("POST /oauth2/userinfo", h.userinfo)
 	h.mux.HandleFunc("GET /", h.home)
-	h.mux.HandleFunc("GET /setup", h.setupGet)
-	h.mux.HandleFunc("POST /setup", h.setupPost)
+	h.mux.HandleFunc("GET /setup", func(w http.ResponseWriter,r *http.Request){http.Error(w,"An operator must run nativesso admin create on the server before sign-in.",http.StatusServiceUnavailable)})
 	h.mux.HandleFunc("GET /login", h.loginGet)
 	h.mux.HandleFunc("POST /login", h.loginPost)
 	h.mux.HandleFunc("POST /login/challenge", h.loginChallengePost)
@@ -646,7 +646,6 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
-	h.initSetupToken()
 	return clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))
 }
 
@@ -683,7 +682,11 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 				ss := h.cachedSessionSettings(r.Context())
 				active, _ := h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
 				if active {
-					r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+ if h.config.RequireAdminMFA && session.MFAAt==nil && (r.URL.Path=="/admin"||strings.HasPrefix(r.URL.Path,"/admin/")||strings.HasPrefix(r.URL.Path,"/account/api")){
+  if r.Method!=http.MethodGet{http.Error(w,"strong authentication required",http.StatusForbidden);return}
+  http.Redirect(w,r,stepUpURL(r.URL.RequestURI(),domain.AuthMFA),http.StatusSeeOther);return
+ }
+ r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
 					if ss.IdleTimeoutMinutes > 0 {
 						h.setCookie(w, "nativesso_idle_hint", strconv.Itoa(ss.IdleTimeoutMinutes), time.Duration(ss.IdleTimeoutMinutes)*time.Minute, false)
 					}
@@ -712,32 +715,6 @@ func (h *handler) home(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-func (h *handler) setupGet(w http.ResponseWriter, r *http.Request) {
-	initialized, err := h.backend.Initialized(r.Context())
-	if err != nil { h.internalError(w, err); return }
-	if initialized { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
-	token, err := h.formCSRF(w, r, "nativesso_setup_csrf", 20*time.Minute)
-	if err != nil { h.internalError(w, err); return }
-	h.render(w, "setup.html", page{Title: "Create administrator", CSRF: token, RequireSetupToken: h.setupToken != ""})
-}
-
-func (h *handler) setupPost(w http.ResponseWriter, r *http.Request) {
-	if !validDoubleSubmit(r, "nativesso_setup_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
-	if !h.setupTokenOK(r) {
-		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: true, Error: "The setup token is missing or wrong. It was written to the server log when NativeSSO started."})
-		return
-	}
-	username := strings.TrimSpace(r.FormValue("username"))
-	display := strings.TrimSpace(r.FormValue("display_name"))
-	if username == "" || display == "" {
-		h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: h.setupToken != "", Error: "Username and display name are required."})
-		return
-	}
-	err := h.backend.CreateInitialAdmin(r.Context(), username, strings.TrimSpace(r.FormValue("email")), display, r.FormValue("password"), r.RemoteAddr)
-	if err != nil { h.render(w, "setup.html", page{Title: "Create administrator", CSRF: r.FormValue("csrf"), RequireSetupToken: h.setupToken != "", Error: err.Error()}); return }
-	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
 func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
 	initialized, err := h.backend.Initialized(r.Context())
 	if err != nil { h.internalError(w, err); return }
@@ -753,7 +730,7 @@ func (h *handler) loginGet(w http.ResponseWriter, r *http.Request) {
 func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 	if !validDoubleSubmit(r, "nativesso_login_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
 	next := safeNext(r.FormValue("next"))
-	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr == nil && wait > 0 {
+	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr != nil {h.internalError(w,blockErr);return} else if wait > 0 {
 		_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		setFormActionCSP(w, h.formActionCSP("login.html", page{})); w.WriteHeader(http.StatusTooManyRequests)
@@ -811,8 +788,10 @@ func (h *handler) loginMFAGet(w http.ResponseWriter, r *http.Request) {
 func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 	if !validDoubleSubmit(r, "nativesso_mfa_csrf") { http.Error(w, "invalid CSRF token", http.StatusBadRequest); return }
 	cookie, err := r.Cookie("nativesso_mfa_challenge"); if err != nil { http.Redirect(w, r, "/login", http.StatusSeeOther); return }
-	user, next, source, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
-	if err != nil { h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."}); return }
+	key:=credentialSource(r,"mfa")
+ if !h.credentialAllowed(r,key){http.Error(w,"retry later",http.StatusTooManyRequests);return}
+ user, next, source, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
+	if err != nil {h.credentialFailure(r,key);h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."}); return }
 	lt := h.sessionLifetime(r.Context())
 	token, _, err := h.backend.CreateSourcedSession(r.Context(), user.ID, lt, r.RemoteAddr, "totp", source, true); if err != nil { h.internalError(w, err); return }
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)

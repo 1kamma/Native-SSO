@@ -17,6 +17,7 @@ func TestSAMLMessageLog(t *testing.T) {
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	f.login()
 	sso := func(acs string) {
 		f.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest("_r1", spEntity, acs, true)}, "RelayState": {"relay-123"}}.Encode())

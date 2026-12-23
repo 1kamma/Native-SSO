@@ -84,7 +84,7 @@ func (h *handler) openAPIDocument(w http.ResponseWriter, r *http.Request) {
 	writeObject(w, http.StatusOK, h.openAPISpec())
 }
 
-const swaggerPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NativeSSO API</title><link rel="stylesheet" href="/static/swagger/swagger-ui.css"></head><body><div id="swagger-ui"></div><script src="/static/swagger/swagger-ui-bundle.js"></script><script src="/static/swagger/init.js"></script></body></html>`
+const swaggerPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NativeSSO API</title><link rel="stylesheet" href="/static/swagger/swagger-ui.css?v=5352"></head><body><div id="swagger-ui"></div><script src="/static/swagger/swagger-ui-bundle.js?v=5352"></script><script src="/static/swagger/init.js?v=5352"></script></body></html>`
 
 // swaggerUI serves the interactive API reference. Swagger UI sets inline styles, so this page alone allows them.
 func (h *handler) swaggerUI(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +101,6 @@ func (h *handler) swaggerAsset(w http.ResponseWriter, r *http.Request) {
 	data, err := assets.ReadFile("static/swagger/" + name)
 	if err != nil { http.NotFound(w, r); return }
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(data)
 }

@@ -45,7 +45,7 @@ func (s *Store) radiusClients(ctx context.Context, includeSecrets bool) ([]domai
 	for rows.Next() {
 		var client domain.RADIUSClient
 		if err = rows.Scan(&client.ID, &client.Name, &client.Network, &client.Secret, &client.AllowPAP, &client.AllowAccounting, &client.Active, &client.CreatedAt); err != nil { return nil, err }
-		clients = append(clients, client)
+		if client.Secret,err=s.openSecret("RADIUS client:"+client.ID,client.Secret);err!=nil{return nil,err};clients = append(clients, client)
 	}
 	return clients, rows.Err()
 }
@@ -58,8 +58,8 @@ func (s *Store) CreateRADIUSClient(ctx context.Context, actorID, name, network s
 	if !allowPAP && !allowAccounting { return domain.RADIUSClient{}, "", fmt.Errorf("enable PAP or accounting") }
 	id, err := randomUUID(); if err != nil { return domain.RADIUSClient{}, "", err }
 	secret, err := randomToken(32); if err != nil { return domain.RADIUSClient{}, "", err }
-	canonical := parsed.String()
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO radius_clients(id,name,network,shared_secret,allow_pap,allow_accounting) VALUES($1,$2,$3,$4,$5,$6)`), id, name, canonical, secret, allowPAP, allowAccounting)
+	stored,err:=s.sealSecret("RADIUS client:"+id,secret);if err!=nil{return domain.RADIUSClient{},"",err};canonical := parsed.String()
+	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO radius_clients(id,name,network,shared_secret,allow_pap,allow_accounting) VALUES($1,$2,$3,$4,$5,$6)`), id, name, canonical, stored, allowPAP, allowAccounting)
 	if err != nil { return domain.RADIUSClient{}, "", err }
 	client := domain.RADIUSClient{ID: id, Name: name, Network: canonical, AllowPAP: allowPAP, AllowAccounting: allowAccounting, Active: true}
 	_ = s.Audit(ctx, actorID, "radius.client_created", remote, map[string]any{"client_id": id, "name": name, "network": canonical})

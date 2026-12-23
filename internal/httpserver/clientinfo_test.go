@@ -27,7 +27,9 @@ func TestClientInfoTrustsOnlyConfiguredProxies(t *testing.T) {
 	// a client behind the proxy cannot prepend a forged hop: the rightmost untrusted address wins
 	run("10.1.2.3:1", map[string]string{"X-Forwarded-For": "1.1.1.1, 198.51.100.7"})
 	if gotAddr != "198.51.100.7:1" { t.Errorf("forged hop believed: %q", gotAddr) }
-	// an untrusted peer's headers are ignored entirely
+	run("10.1.2.3:1",map[string]string{"X-Forwarded-For":"198.51.100.7","Forwarded":"for=192.0.2.1"})
+ if gotAddr!="198.51.100.7:1"{t.Errorf("mixed header families: %q",gotAddr)}
+ // an untrusted peer's headers are ignored entirely
 	run("198.51.100.20:9", map[string]string{"X-Forwarded-For": "1.2.3.4", "X-SSL-Client-Fingerprint": "FORGED"})
 	if gotAddr != "198.51.100.20:9" || gotMeta["client_cert_fingerprint"] != "" { t.Errorf("untrusted peer believed: %q %v", gotAddr, gotMeta) }
 	run("127.0.0.1:2", map[string]string{"Forwarded": `for="[2001:db8::5]:4711";proto=https`})

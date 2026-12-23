@@ -25,7 +25,7 @@ func Open(t *testing.T) *store.Store {
 	if base == "" {
 		db, err := store.Open(ctx, "sqlite", "file:"+filepath.Join(t.TempDir(), "test.db"))
 		if err != nil { t.Fatal(err) }
-		t.Cleanup(db.Close)
+		db.SetEncryptionKey(make([]byte,32)); t.Cleanup(db.Close)
 		return db
 	}
 	admin, err := sql.Open("pgx", base)
@@ -37,6 +37,6 @@ func Open(t *testing.T) *store.Store {
 	if strings.Contains(base, "?") { sep = "&" }
 	db, err := store.Open(ctx, "postgres", base+sep+"search_path="+schema)
 	if err != nil { t.Fatal(err) }
-	t.Cleanup(db.Close)
+	db.SetEncryptionKey(make([]byte,32)); t.Cleanup(db.Close)
 	return db
 }

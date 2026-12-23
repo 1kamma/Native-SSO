@@ -35,6 +35,7 @@ SystemCallFilter=~@privileged @resources
 UMask=0077
 StateDirectoryMode=0700
 MemoryDenyWriteExecute=yes
+AmbientCapabilities=
 CapabilityBoundingSet=
 
 [Install]

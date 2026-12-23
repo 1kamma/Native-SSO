@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"strings"
+ "time"
 
 	"nativesso/internal/domain"
 )
@@ -111,14 +112,22 @@ func (s *Store) SetServiceAccountActive(ctx context.Context, actorID, id string,
 }
 
 // RotateServiceAccountToken replaces the token, which revokes the old one at once.
+func(s *Store) issueServiceToken(ctx context.Context,tx *sql.Tx,id string)(time.Time,error){
+ now:=time.Now().UTC();expiry:=now.Add(90*24*time.Hour)
+ _,err:=tx.ExecContext(ctx,s.query("INSERT INTO service_token_lifetime(account_id,issued_at,expires_at) VALUES($1,$2,$3) ON CONFLICT(account_id) DO UPDATE SET issued_at=excluded.issued_at,expires_at=excluded.expires_at,last_used_at=NULL"),id,now,expiry)
+ return expiry,err
+}
+
 func (s *Store) RotateServiceAccountToken(ctx context.Context, actorID, id, remote string) (string, error) {
 	token, err := randomToken(48)
 	if err != nil { return "", err }
 	digest := sha256.Sum256([]byte(token))
-	result, err := s.db.ExecContext(ctx, s.query(`UPDATE service_accounts SET token_hash=$1 WHERE id=$2`), digest[:], id)
+	tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return "",err};defer tx.Rollback()
+ result, err := tx.ExecContext(ctx, s.query(`UPDATE service_accounts SET token_hash=$1 WHERE id=$2`), digest[:], id)
 	if err != nil { return "", err }
 	if n, _ := result.RowsAffected(); n != 1 { return "", fmt.Errorf("service account not found") }
-	_ = s.Audit(ctx, actorID, "service_account.token_rotated", remote, map[string]any{"service_account_id": id})
+	if _,err=s.issueServiceToken(ctx,tx,id);err!=nil{return "",err};if err=tx.Commit();err!=nil{return "",err}
+ _ = s.Audit(ctx, actorID, "service_account.token_rotated", remote, map[string]any{"service_account_id": id})
 	return token, nil
 }
 
@@ -263,11 +272,11 @@ func (s *Store) HasPermission(ctx context.Context, userID, permission string) (b
 }
 
 func (s *Store) ListServiceAccounts(ctx context.Context) ([]domain.ServiceAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,active,created_at FROM service_accounts ORDER BY lower(name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,active,created_at,l.expires_at,l.last_used_at FROM service_accounts LEFT JOIN service_token_lifetime l ON l.account_id=id ORDER BY lower(name)`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var accounts []domain.ServiceAccount
-	for rows.Next() { var account domain.ServiceAccount; if err = rows.Scan(&account.ID, &account.Name, &account.Active, &account.CreatedAt); err != nil { return nil, err }; accounts = append(accounts, account) }
+	for rows.Next() { var account domain.ServiceAccount; if err = rows.Scan(&account.ID, &account.Name, &account.Active, &account.CreatedAt,&account.TokenExpiresAt,&account.LastUsedAt); err != nil { return nil, err }; accounts = append(accounts, account) }
 	return accounts, rows.Err()
 }
 
@@ -284,8 +293,9 @@ func (s *Store) CreateServiceAccount(ctx context.Context, actorID, name, roleID,
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO service_accounts(id,name,token_hash) VALUES($1,$2,$3)`), id, name, digest[:]); err != nil { return domain.ServiceAccount{}, "", err }
 	if roleID != "" { if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO service_account_roles(service_account_id,role_id) VALUES($1,$2)`), id, roleID); err != nil { return domain.ServiceAccount{}, "", err } }
-	if err = tx.Commit(); err != nil { return domain.ServiceAccount{}, "", err }
-	account := domain.ServiceAccount{ID: id, Name: name, Active: true}
+	expiry,err:=s.issueServiceToken(ctx,tx,id);if err!=nil{return domain.ServiceAccount{},"",err}
+ if err = tx.Commit(); err != nil { return domain.ServiceAccount{}, "", err }
+	account := domain.ServiceAccount{TokenExpiresAt:&expiry,ID: id, Name: name, Active: true}
 	_ = s.Audit(ctx, actorID, "service_account.created", remote, map[string]any{"service_account_id": id, "name": name})
 	return account, token, nil
 }
@@ -293,10 +303,13 @@ func (s *Store) CreateServiceAccount(ctx context.Context, actorID, name, roleID,
 func (s *Store) ServiceAccountByToken(ctx context.Context, token string) (domain.ServiceAccount, []string, error) {
 	digest := sha256.Sum256([]byte(token))
 	var account domain.ServiceAccount
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,active,created_at FROM service_accounts WHERE token_hash=$1 AND active=true`), digest[:]).
-		Scan(&account.ID, &account.Name, &account.Active, &account.CreatedAt)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,name,active,created_at,l.expires_at,l.last_used_at FROM service_accounts LEFT JOIN service_token_lifetime l ON l.account_id=id WHERE token_hash=$1 AND active=true AND l.expires_at>$2`), digest[:],time.Now().UTC()).
+		Scan(&account.ID, &account.Name, &account.Active, &account.CreatedAt,&account.TokenExpiresAt,&account.LastUsedAt)
 	if err != nil { return domain.ServiceAccount{}, nil, fmt.Errorf("invalid service token") }
-	rows, err := s.db.QueryContext(ctx, s.query(`SELECT DISTINCT p.permission FROM service_account_roles a JOIN role_permissions p ON p.role_id=a.role_id WHERE a.service_account_id=$1 ORDER BY p.permission`), account.ID)
+	if account.LastUsedAt==nil||time.Since(*account.LastUsedAt)>=time.Hour{
+ if _,err=s.db.ExecContext(ctx,s.query("UPDATE service_token_lifetime SET last_used_at=$1 WHERE account_id=$2"),time.Now().UTC(),account.ID);err!=nil{return domain.ServiceAccount{},nil,err}
+ }
+ rows, err := s.db.QueryContext(ctx, s.query(`SELECT DISTINCT p.permission FROM service_account_roles a JOIN role_permissions p ON p.role_id=a.role_id WHERE a.service_account_id=$1 ORDER BY p.permission`), account.ID)
 	if err != nil { return domain.ServiceAccount{}, nil, err }
 	defer rows.Close()
 	var permissions []string

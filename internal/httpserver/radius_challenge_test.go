@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"crypto/md5"
+ "crypto/hmac"
 	"encoding/binary"
 	"net"
 	"net/http"
@@ -86,7 +87,10 @@ func (f *fakeExternalRADIUS) handle(conn net.PacketConn, req []byte, remote net.
 	resp = append(resp, attrs...)
 	binary.BigEndian.PutUint16(resp[2:4], uint16(len(resp)))
 	copy(resp[4:20], req[4:20])
-	d := md5.Sum(append(append([]byte{}, resp...), []byte(challengeSecret)...))
+	resp=append(resp,80,18);resp=append(resp,make([]byte,16)...)
+ binary.BigEndian.PutUint16(resp[2:4],uint16(len(resp)))
+ mac:=hmac.New(md5.New,[]byte(challengeSecret));mac.Write(resp);copy(resp[len(resp)-16:],mac.Sum(nil))
+ d := md5.Sum(append(append([]byte{}, resp...), []byte(challengeSecret)...))
 	copy(resp[4:20], d[:])
 	conn.WriteTo(resp, remote)
 }

@@ -18,6 +18,7 @@ import (
 )
 
 type Backend interface {
+ LoginBlocked(context.Context,string,string)(time.Duration,error)
 	Authenticate(context.Context, string, string) (domain.User, error)
 	Audit(context.Context, string, string, string, map[string]any) error
 	MFAStatus(context.Context, string) (domain.MFAStatus, error)
@@ -117,7 +118,8 @@ func (s *Server) handle(packet []byte, remote net.Addr) {
 	request, err := parsePacket(packet)
 	if err != nil { slog.Debug("invalid RADIUS packet", "remote", remote.String(), "error", err); return }
 	secret := []byte(client.Secret)
-	if request.messageAuthenticator != nil && !validMessageAuthenticator(packet, secret, request.messageAuthenticatorOffset, request.messageAuthenticator) { return }
+	if request.code==1&&request.messageAuthenticator==nil{return}
+ if request.messageAuthenticator != nil && !validMessageAuthenticator(packet, secret, request.messageAuthenticatorOffset, request.messageAuthenticator) { return }
 	switch request.code {
 	case 1:
 		if !client.AllowPAP { return }
@@ -157,7 +159,8 @@ func (s *Server) accept(ctx context.Context, request radiusPacket, remote net.Ad
 func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secret []byte, client string) {
 	ctx := context.Background()
 	if request.username == "" || len(request.encryptedPassword) == 0 { s.writeResponse(request, remote, 3, nil, secret); return }
-	password, err := decryptUserPassword(request.encryptedPassword, secret, request.authenticator[:])
+	if wait,e:=s.backend.LoginBlocked(ctx,request.username,remote.String());e!=nil||wait>0{s.writeResponse(request,remote,3,nil,secret);return}
+ password, err := decryptUserPassword(request.encryptedPassword, secret, request.authenticator[:])
 	if err != nil { s.writeResponse(request, remote, 3, nil, secret); return }
 
 	if len(request.state) > 0 { // answer to an Access-Challenge
@@ -205,8 +208,9 @@ func (s *Server) clientForIP(ip net.IP) *runtimeClient {
 func (s *Server) writeResponse(request radiusPacket, remote net.Addr, code byte, attributes []byte, secret []byte) {
 	// Answers to Access-Requests carry a Message-Authenticator (RFC 3579), which keeps an answer from being forged by an MD5 collision (BlastRADIUS, CVE-2024-3596).
 	macAt := -1
-	if code == 2 || code == 3 || code == 11 { attributes = append(append([]byte(nil), attributes...), 80, 18); macAt = len(attributes); attributes = append(attributes, make([]byte, 16)...) }
+	if code == 2 || code == 3 || code == 11 { attributes = append(append([]byte{80, 18}, make([]byte, 16)...), attributes...); macAt = 2 }
 	length := 20 + len(attributes)
+	if length > 4096 { return }
 	response := make([]byte, length)
 	response[0], response[1] = code, request.identifier
 	binary.BigEndian.PutUint16(response[2:4], uint16(length))
@@ -250,7 +254,7 @@ func parsePacket(packet []byte) (radiusPacket, error) {
 		case 24: request.state = append([]byte(nil), value...)
 		case 2: request.encryptedPassword = append([]byte(nil), value...)
 		case 80:
-			if len(value) != 16 { return radiusPacket{}, fmt.Errorf("invalid Message-Authenticator") }
+			if request.messageAuthenticator!=nil||len(value) != 16 { return radiusPacket{}, fmt.Errorf("invalid Message-Authenticator") }
 			request.messageAuthenticator = append([]byte(nil), value...)
 			request.messageAuthenticatorOffset = offset + 2
 		}

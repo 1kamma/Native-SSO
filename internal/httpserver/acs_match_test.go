@@ -34,6 +34,7 @@ func TestSAMLACSMismatchExplainsItself(t *testing.T) {
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	f.login()
 	sso := func(acs string) (*http.Response, string) {
 		return f.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest("_r1", spEntity, acs, true)}}.Encode())
@@ -81,10 +82,14 @@ func TestSAMLWildcardRegistration(t *testing.T) {
 	f := newOIDCFixture(t)
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
-	for _, bad := range []string{"https://*.example.com/acs", "https://sp.example.com*/acs", "https://*/acs", "https://sp.example.com/acs#*"} {
+	t.Setenv("NATIVESSO_ALLOW_WILDCARD_ACS","")
+ if err:=f.db.CreateSAMLServiceProvider(ctx,admin.ID,"urn:default","Test","https://sp.example.com/*","email","");err==nil{t.Fatal("default accepted wildcard")}
+ t.Setenv("NATIVESSO_ALLOW_WILDCARD_ACS","true")
+ for _, bad := range []string{"https://*.example.com/acs", "https://sp.example.com*/acs", "https://*/acs", "https://sp.example.com/acs#*"} {
 		if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, "urn:bad:"+bad, "Bad", bad, "email", ""); err == nil { t.Errorf("accepted %s", bad) }
 	}
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Zabbix", "https://sp.example.com/*", "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	f.login()
 	sso := func(acs string) (*http.Response, string) {
 		return f.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest("_w1", spEntity, acs, true)}}.Encode())

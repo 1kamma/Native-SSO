@@ -44,10 +44,11 @@ func (s *Store) CreateSocialSource(ctx context.Context, actorID string, src doma
 	for _, sc := range scopes { if sc == "openid" { hasOpenID = true } }
 	if !hasOpenID { return fmt.Errorf("the openid scope is required") }
 	domains, err := normalizeDomains(src.AllowedDomains)
+ if src.AllowCreate&&domains==""{return fmt.Errorf("automatic provisioning requires an allowed email domain")}
 	if err != nil { return err }
 	id, err := randomUUID()
 	if err != nil { return err }
-	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO social_sources(id,name,issuer,client_id,client_secret,scopes,allow_create,allowed_domains) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`), id, src.Name, src.Issuer, src.ClientID, src.ClientSecret, strings.Join(scopes, " "), src.AllowCreate, domains); err != nil { return err }
+	if src.ClientSecret,err=s.sealSecret("Social client:"+id,src.ClientSecret);err!=nil{return err};if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO social_sources(id,name,issuer,client_id,client_secret,scopes,allow_create,allowed_domains) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`), id, src.Name, src.Issuer, src.ClientID, src.ClientSecret, strings.Join(scopes, " "), src.AllowCreate, domains); err != nil { return err }
 	return s.Audit(ctx, actorID, "social_source.created", remote, map[string]any{"source_id": id, "name": src.Name, "allow_create": src.AllowCreate})
 }
 
@@ -57,7 +58,7 @@ func (s *Store) scanSocialSources(rows *sql.Rows, withSecret bool) ([]domain.Soc
 	for rows.Next() {
 		var src domain.SocialSource
 		if err := rows.Scan(&src.ID, &src.Name, &src.Issuer, &src.ClientID, &src.ClientSecret, &src.Scopes, &src.AllowCreate, &src.AllowedDomains, &src.Active); err != nil { return nil, err }
-		if !withSecret { src.ClientSecret = "" }
+		if !withSecret { src.ClientSecret = "" }else{var err error; if src.ClientSecret,err=s.openSecret("Social client:"+src.ID,src.ClientSecret);err!=nil{return nil,err}}
 		out = append(out, src)
 	}
 	return out, rows.Err()
@@ -185,7 +186,7 @@ func (s *Store) SocialSignIn(ctx context.Context, src domain.SocialSource, c soc
 		return user, nil
 	}
 	if err != sql.ErrNoRows { return domain.User{}, err }
-	if !src.AllowCreate { return domain.User{}, ErrSocialUnlinked }
+	if src.AllowedDomains==""||!src.AllowCreate { return domain.User{}, ErrSocialUnlinked }
 	if !emailDomainAllowed(src.AllowedDomains, c.Email, c.EmailVerified) { return domain.User{}, ErrSocialDenied }
 	// An address the provider did not verify is not stored: applications may use the email as the user's identity.
 	if !c.EmailVerified { c.Email = "" }

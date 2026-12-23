@@ -21,6 +21,7 @@ func (s *Store) CreateSAMLSource(ctx context.Context, actorID string, src domain
 	if err != nil { return fmt.Errorf("the identity provider's signing certificate must be PEM encoded: %w", err) }
 	if time.Now().After(cert.NotAfter) { return fmt.Errorf("the identity provider's certificate has expired") }
 	domains, err := normalizeDomains(src.AllowedDomains)
+ if src.AllowCreate&&domains==""{return fmt.Errorf("automatic provisioning requires an allowed email domain")}
 	if err != nil { return err }
 	for _, p := range []*string{&src.UsernameAttr, &src.EmailAttr, &src.DisplayAttr} { *p = strings.TrimSpace(*p) }
 	if src.UsernameAttr == "" { src.UsernameAttr = "uid" }
@@ -118,7 +119,7 @@ func (s *Store) SAMLSourceSignIn(ctx context.Context, src domain.SAMLSource, res
 		return user, nil
 	}
 	if err != sql.ErrNoRows { return domain.User{}, err }
-	if !src.AllowCreate { return domain.User{}, ErrSocialUnlinked }
+	if src.AllowedDomains==""||!src.AllowCreate { return domain.User{}, ErrSocialUnlinked }
 	if !emailDomainAllowed(src.AllowedDomains, claims.Email, claims.EmailVerified) { return domain.User{}, ErrSocialDenied }
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil { return domain.User{}, err }

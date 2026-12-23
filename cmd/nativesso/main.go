@@ -194,11 +194,15 @@ func deliverEmails(ctx context.Context, database *store.Store, sender *mailer.Se
 }
 
 func openDatabase(ctx context.Context, cfg config.Config) (*store.Store, error) {
-	database, err := store.Open(ctx, cfg.DatabaseDriver, cfg.DatabaseURL)
+	return openLockedDatabase(ctx,cfg,false)
+}
+func openLockedDatabase(ctx context.Context,cfg config.Config,maintenance bool)(*store.Store,error){
+ if len(cfg.EncryptionKey)!=32{return nil, fmt.Errorf("set NATIVESSO_ENCRYPTION_KEY before startup and back it up separately")}
+ database, err := store.Open(ctx, cfg.DatabaseDriver, cfg.DatabaseURL)
 	if err != nil { return nil, fmt.Errorf("connect %s database: %w", cfg.DatabaseDriver, err) }
-	database.SetEncryptionKey(cfg.EncryptionKey)
+	if err=database.LockMaintenance(ctx,cfg.DatabaseURL,maintenance);err!=nil{database.Close();return nil,err};database.SetEncryptionKey(cfg.EncryptionKey)
 	if err = database.Migrate(ctx); err != nil { database.Close(); return nil, fmt.Errorf("migrate %s database: %w", cfg.DatabaseDriver, err) }
-	return database, nil
+	if !maintenance{if err=database.CheckEncryptionKey(ctx);err!=nil{database.Close();return nil,err}}; return database, nil
 }
 
 func runLDAP() error {

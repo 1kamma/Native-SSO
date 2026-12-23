@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+ "unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -28,7 +29,7 @@ func Hash(value string) (string, error) {
 	if len(value) > 1024 {
 		return "", fmt.Errorf("password must be at most 1024 characters")
 	}
-	if len(value) < 12 {
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) < 12 {
 		return "", fmt.Errorf("password must be at least 12 characters")
 	}
 	salt := make([]byte, 16)

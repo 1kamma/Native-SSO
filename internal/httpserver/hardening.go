@@ -1,9 +1,6 @@
 package httpserver
 
 import (
-	"context"
-	"crypto/subtle"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -89,31 +86,6 @@ func (h *handler) rateLimit(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// ---- first-run setup token ----
-
-// initSetupToken arms the /setup page: until the first administrator exists, the
-// request must carry a token that is logged once at start (or given in
-// NATIVESSO_SETUP_TOKEN). Without it the first visitor to a new server would
-// become its administrator.
-func (h *handler) initSetupToken() {
-	initialized, err := h.backend.Initialized(context.Background())
-	if err == nil && initialized { return }
-	token := strings.TrimSpace(h.config.SetupToken)
-	if token == "" {
-		generated, gerr := randomToken()
-		if gerr != nil { return }
-		token = generated
-	}
-	h.setupToken = token
-	slog.Warn("NativeSSO is not set up yet. Open /setup and enter this one-time setup token to create the first administrator", "setup_token", token)
-}
-
-func (h *handler) setupTokenOK(r *http.Request) bool {
-	if h.setupToken == "" { return true }
-	got := strings.TrimSpace(r.FormValue("setup_token"))
-	return len(got) == len(h.setupToken) && subtle.ConstantTimeCompare([]byte(got), []byte(h.setupToken)) == 1
 }
 
 // ---- security headers ----

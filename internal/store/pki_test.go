@@ -52,7 +52,7 @@ func TestPKIWorkflowEndToEnd(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if _, err = database.CreateCA(ctx, admin.ID, CAParams{Name: "Pkcs", Subject: pki.Subject{CN: "x"}, ValidityDays: 10, PathLen: -1, Backend: "pkcs11"}, ""); err == nil { t.Error("accepted an unimplemented key backend") }
 	if _, err = database.CreateCA(ctx, admin.ID, CAParams{Name: "Below", ParentID: issuerID, Subject: pki.Subject{CN: "x"}, ValidityDays: 10, PathLen: 0}, ""); err == nil { t.Error("created a CA below a pathlen:0 issuer") }
-	noKey := openTestStore(t, "nokey.db")
+	noKey := openTestStore(t, "nokey.db"); noKey.SetEncryptionKey(nil)
 	if _, err = noKey.CreateCA(ctx, "", CAParams{Name: "Soft", Subject: pki.Subject{CN: "x"}, ValidityDays: 10, PathLen: -1}, ""); err == nil { t.Error("a software CA was created without an encryption key") }
 
 	// the encrypted key in the database is not usable with another key
@@ -192,7 +192,11 @@ func TestExternalSignerCA(t *testing.T) {
 	database.db.QueryRowContext(ctx, database.tq(`SELECT token_sealed FROM pki_ca_external WHERE ca_id=?`), rootID).Scan(&sealed)
 	if sealed == "" || strings.Contains(sealed, "s3cret-token") { t.Errorf("token storage: %q", sealed) }
 
-	// everything below the root works, with the external service doing the signing
+	// Rotate before issuing with the existing signing service.
+ next:=make([]byte,32); rand.Read(next)
+ if n,err:=database.RotateEncryptionKey(ctx,next);err!=nil || n!=1{t.Fatalf("external rotation: %d %v",n,err)}
+ database.SetEncryptionKey(next)
+ // everything below the root works, with the external service doing the signing
 	before := signs
 	issuerID, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "Issuing", ParentID: rootID, Subject: pki.Subject{CN: "Issuing"}, ValidityDays: 365, PathLen: 0}, "")
 	if err != nil { t.Fatal(err) }

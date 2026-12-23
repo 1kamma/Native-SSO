@@ -27,12 +27,13 @@ func newSAMLPair(t *testing.T, allowCreate bool) *samlPair {
 	lAdmin, _ := p.local.db.UserByUsername(ctx, "admin")
 	cert := p.remote.samlIDPCert()
 	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
-	err := p.local.db.CreateSAMLSource(ctx, lAdmin.ID, domain.SAMLSource{Name: "Remote IdP", IdPEntityID: p.remote.issuer + "/saml/metadata", SSOURL: p.remote.issuer + "/saml/sso", IdPCertPEM: certPEM, AllowCreate: allowCreate}, "")
+	err := p.local.db.CreateSAMLSource(ctx, lAdmin.ID, domain.SAMLSource{Name: "Remote IdP", IdPEntityID: p.remote.issuer + "/saml/metadata", SSOURL: p.remote.issuer + "/saml/sso", IdPCertPEM: certPEM, AllowedDomains:"example.com",AllowCreate: allowCreate}, "")
 	if err != nil { t.Fatal(err) }
 	sources, _ := p.local.db.ListSAMLSources(ctx, false)
 	p.sourceID = sources[0].ID
 	// register this server as a service provider at the remote IdP
 	err = p.remote.db.CreateSAMLServiceProvider(ctx, rAdmin.ID, p.local.issuer+"/saml/sp/"+p.sourceID, "Local", p.local.issuer+"/saml/sp/"+p.sourceID+"/acs", "email", "")
+p.remote.publishTestApp("saml")
 	if err != nil { t.Fatal(err) }
 	p.remote.login()
 	return p
@@ -101,6 +102,7 @@ func TestSAMLSourceSignInAndAttacks(t *testing.T) {
 	oAdmin, _ := other.db.UserByUsername(ctx, "admin")
 	src, _ := p.local.db.SAMLSource(ctx, p.sourceID)
 	other.db.CreateSAMLServiceProvider(ctx, oAdmin.ID, p.local.issuer+"/saml/sp/"+p.sourceID, "Local", p.local.issuer+"/saml/sp/"+p.sourceID+"/acs", "email", "")
+other.publishTestApp("saml")
 	other.login()
 	good5, relay5 := p.response("/login/saml/" + p.sourceID)
 	_ = good5

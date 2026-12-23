@@ -11,6 +11,7 @@ import (
 )
 
 type Config struct {
+ RequireAdminMFA bool
 	ListenAddress string
 	Issuer        string
 	DatabaseDriver string
@@ -38,6 +39,7 @@ type Config struct {
 
 func Load() (Config, error) {
 	cfg := Config{
+ RequireAdminMFA:true,
 		ListenAddress: getenv("NATIVESSO_LISTEN", "127.0.0.1:8080"),
 		Issuer:        strings.TrimRight(getenv("NATIVESSO_ISSUER", "http://127.0.0.1:8080"), "/"),
 		DatabaseDriver: strings.ToLower(getenv("NATIVESSO_DATABASE_DRIVER", "postgres")),
@@ -88,7 +90,6 @@ func Load() (Config, error) {
 		if err != nil || len(decoded) != 32 { return Config{}, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY must be a base64-encoded 32-byte key") }
 		cfg.EncryptionKey = decoded
 	}
-	cfg.SetupToken = strings.TrimSpace(os.Getenv("NATIVESSO_SETUP_TOKEN"))
 	cfg.SMTPHost, cfg.SMTPPort = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_HOST")), getenv("NATIVESSO_SMTP_PORT", "587")
 	cfg.SMTPUsername, cfg.SMTPPassword = os.Getenv("NATIVESSO_SMTP_USERNAME"), os.Getenv("NATIVESSO_SMTP_PASSWORD")
 	cfg.SMTPFrom, cfg.SMTPTLSMode = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_FROM")), strings.ToLower(getenv("NATIVESSO_SMTP_TLS", "starttls"))

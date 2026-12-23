@@ -114,6 +114,7 @@ func TestSAMLWithEveryKeyType(t *testing.T) {
 			admin, _ := f.db.UserByUsername(ctx, "admin")
 			certPEM, keyPEM, spKey := pairFor(t, kind)
 			if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 			sps, _ := f.db.ListSAMLServiceProviders(ctx)
 			// the provider signs its requests with this key type; the IdP checks them against the registered certificate
 			if err := f.db.SetSAMLServiceProviderSecurity(ctx, admin.ID, sps[0].ID, spSLO, certPEM, ""); err != nil { t.Fatal(err) }

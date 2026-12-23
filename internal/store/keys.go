@@ -6,10 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
-	"database/sql"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"nativesso/internal/keys"
@@ -28,15 +25,15 @@ const keyRetirementGrace = 24 * time.Hour
 // SigningPublicKeys returns every published key, newest (the signing key) first.
 func (s *Store) SigningPublicKeys(ctx context.Context) ([]PublicSigningKey, error) {
 	if _, _, err := s.SigningKey(ctx); err != nil { return nil, err } // creates the first key on demand
-	rows, err := s.db.QueryContext(ctx, `SELECT kid,private_key_pem FROM oidc_signing_keys WHERE active=true ORDER BY created_at DESC, kid`)
+	rows, err := s.db.QueryContext(ctx, `SELECT kid,private_key_pem,created_at FROM oidc_signing_keys WHERE active=true ORDER BY created_at DESC, kid`)
 	if err != nil { return nil, err }
 	defer rows.Close()
 	var out []PublicSigningKey
-	for rows.Next() {
+	var successor time.Time; for rows.Next() {
 		var kid, encoded string
-		if err = rows.Scan(&kid, &encoded); err != nil { return nil, err }
-		key, perr := keys.ParsePrivate(encoded)
-		if perr != nil { continue }
+		var created time.Time; if err = rows.Scan(&kid, &encoded,&created); err != nil { return nil, err }
+		if !successor.IsZero() && time.Since(successor)>=keyRetirementGrace{break};successor=created; encoded,err=s.openSecret("OIDC key:"+kid,encoded);if err!=nil{return nil,err};key, perr := keys.ParsePrivate(encoded)
+		if perr != nil { return nil,perr }
 		out = append(out, PublicSigningKey{KID: kid, Key: key.Public()})
 	}
 	return out, rows.Err()
@@ -70,7 +67,7 @@ func (s *Store) RotateSigningKey(ctx context.Context, actorID, kind, remote stri
 	if err != nil { return "", err }
 	kid, err := randomToken(12)
 	if err != nil { return "", err }
-	encoded, err := keys.MarshalPrivate(key)
+	encoded, err := keys.MarshalPrivate(key);if err==nil{encoded,err=s.sealSecret("OIDC key:"+kid,encoded)}
 	if err != nil { return "", err }
 	// created_at is set explicitly so the new key is strictly newer than the old one even within one second
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem,created_at) VALUES($1,$2,$3)`), kid, encoded, time.Now().UTC().Add(time.Millisecond)); err != nil { return "", err }
@@ -81,14 +78,12 @@ func (s *Store) RotateSigningKey(ctx context.Context, actorID, kind, remote stri
 // PruneRetiredSigningKeys deletes keys that were replaced more than the grace
 // period ago. The newest key is never removed.
 func (s *Store) PruneRetiredSigningKeys(ctx context.Context) (int64, error) {
-	var newest time.Time
-	var kid string
-	if err := s.db.QueryRowContext(ctx, `SELECT kid,created_at FROM oidc_signing_keys WHERE active=true ORDER BY created_at DESC LIMIT 1`).Scan(&kid, &newest); err != nil { return 0, nil }
-	// A key is retired once a newer one exists; it may go once that newer key is older than the grace period.
-	if time.Since(newest) < keyRetirementGrace { return 0, nil }
-	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM oidc_signing_keys WHERE kid<>$1`), kid)
-	if err != nil { return 0, err }
-	return result.RowsAffected()
+ // The next key's creation time is the retirement time for its predecessor.
+ // One statement prevents a concurrent rotation from deleting a new key.
+ result,err:=s.db.ExecContext(ctx,s.query(`DELETE FROM oidc_signing_keys WHERE kid IN (
+ SELECT kid FROM (SELECT kid,lag(created_at) OVER (ORDER BY created_at DESC,kid) AS retired_at FROM oidc_signing_keys WHERE active=true) k
+ WHERE retired_at <= $1)`),time.Now().UTC().Add(-keyRetirementGrace))
+ if err!=nil{return 0,err};return result.RowsAffected()
 }
 
 func (s *Store) runKeyRotation(ctx context.Context, maxAgeDays int) (string, error) {
@@ -104,48 +99,3 @@ func (s *Store) runKeyRotation(ctx context.Context, maxAgeDays int) (string, err
 	return fmt.Sprintf("rotated to key %s; pruned %d retired keys", kid, pruned), nil
 }
 
-// RotateEncryptionKey re-encrypts every secret protected by the configured
-// encryption key (TOTP secrets, including pending enrollments) under newKey,
-// atomically. Afterwards the operator must switch NATIVESSO_ENCRYPTION_KEY to
-// newKey everywhere. It returns the number of secrets re-encrypted.
-func (s *Store) RotateEncryptionKey(ctx context.Context, newKey []byte) (int, error) {
-	if len(newKey) != 32 { return 0, fmt.Errorf("the new key must be 32 bytes") }
-	next := &Store{encryptionKey: newKey}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil { return 0, err }
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT user_id,totp_ciphertext,totp_nonce,pending_ciphertext,pending_nonce FROM user_mfa`)
-	if err != nil { return 0, err }
-	type row struct{ user string; tc, tn, pc, pn []byte }
-	var all []row
-	for rows.Next() { var r row; if err = rows.Scan(&r.user, &r.tc, &r.tn, &r.pc, &r.pn); err != nil { rows.Close(); return 0, err }; all = append(all, r) }
-	rows.Close()
-	count := 0
-	reencrypt := func(user string, ct, nonce []byte) ([]byte, []byte, error) {
-		if len(ct) == 0 { return nil, nil, nil }
-		plain, err := s.decryptMFASecret(user, ct, nonce)
-		if err != nil { return nil, nil, fmt.Errorf("user %s: %w (is NATIVESSO_ENCRYPTION_KEY the current key?)", user, err) }
-		count++
-		return next.encryptMFASecret(user, plain)
-	}
-	for _, r := range all {
-		tc, tn, err := reencrypt(r.user, r.tc, r.tn)
-		if err != nil { return 0, err }
-		pc, pn, err := reencrypt(r.user, r.pc, r.pn)
-		if err != nil { return 0, err }
-		if _, err = tx.ExecContext(ctx, s.query(`UPDATE user_mfa SET totp_ciphertext=$1,totp_nonce=$2,pending_ciphertext=$3,pending_nonce=$4 WHERE user_id=$5`), tc, tn, pc, pn, r.user); err != nil { return 0, err }
-	}
-	var smtpPassword string
-	if err = tx.QueryRowContext(ctx, `SELECT password FROM smtp_settings WHERE id=1`).Scan(&smtpPassword); err != nil && !errors.Is(err, sql.ErrNoRows) { return 0, err }
-	if strings.HasPrefix(smtpPassword, sealedPrefix) {
-		plain, openErr := s.openSecret("SMTP password", smtpPassword)
-		if openErr != nil { return 0, openErr }
-		sealed, sealErr := next.sealSecret("SMTP password", plain)
-		if sealErr != nil { return 0, sealErr }
-		if _, err = tx.ExecContext(ctx, s.query(`UPDATE smtp_settings SET password=$1 WHERE id=1`), sealed); err != nil { return 0, err }
-		count++
-	}
-	if err = tx.Commit(); err != nil { return 0, err }
-	_ = s.Audit(ctx, "", "security.encryption_key_rotated", "cli", map[string]any{"secrets": count})
-	return count, nil
-}

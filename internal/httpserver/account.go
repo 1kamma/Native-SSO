@@ -63,7 +63,7 @@ func (h *handler) beginTOTP(w http.ResponseWriter, r *http.Request) {
 	status, err := h.backend.MFAStatus(r.Context(), session.User.ID)
 	if err != nil { h.internalError(w, err); return }
 	if status.Enabled {
-		if err = h.backend.VerifySecondFactor(r.Context(), session.User.ID, strings.TrimSpace(r.FormValue("current_code"))); err != nil { h.renderAccountSecurityError(w, r, session, "A current authenticator or recovery code is required to replace MFA."); return }
+		if err = h.secondFactor(r, session.User.ID, strings.TrimSpace(r.FormValue("current_code"))); err != nil { h.renderAccountSecurityError(w, r, session, "A current authenticator or recovery code is required to replace MFA."); return }
 	}
 	secret, err := h.backend.BeginTOTPEnrollment(r.Context(), session.User.ID, r.RemoteAddr)
 	if err != nil { h.renderAccountSecurityError(w, r, session, err.Error()); return }

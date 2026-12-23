@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"crypto"
 	"crypto/ecdsa"
@@ -73,8 +74,13 @@ func TestAuditStoresRequestHeaders(t *testing.T) {
 	if err := database.Audit(ctx, "", "test.event", "192.0.2.1:1", map[string]any{"k": "v"}); err != nil { t.Fatal(err) }
 	var payload string
 	if err := database.db.QueryRowContext(context.Background(), `SELECT payload FROM audit_events WHERE event_type='test.event'`).Scan(&payload); err != nil { t.Fatal(err) }
-	for _, want := range []string{`"k":"v"`, `"user_agent":"UA/1"`, `"client_cert_fingerprint":"AB:CD"`} {
-		if !strings.Contains(payload, want) { t.Errorf("payload %s lacks %s", payload, want) }
+	var fields struct {
+		K string `json:"k"`
+		Request map[string]string `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(payload), &fields); err != nil { t.Fatal(err) }
+	if fields.K != "v" || fields.Request["user_agent"] != "UA/1" || fields.Request["client_cert_fingerprint"] != "AB:CD" {
+		t.Error("audit event missing expected key or request metadata")
 	}
 }
 

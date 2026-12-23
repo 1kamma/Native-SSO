@@ -126,7 +126,7 @@ func (w *wizard) apply(parent context.Context, values form) (applyResult, error)
 	if cfg.DatabaseDriver == "sqlite" { if err = prepareSQLiteDirectory(cfg.DatabaseURL); err != nil { return applyResult{}, err } }
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second); defer cancel()
 	database, err := store.Open(ctx, cfg.DatabaseDriver, cfg.DatabaseURL); if err != nil { return applyResult{}, fmt.Errorf("database connection failed: %w", err) }
-	database.SetEncryptionKey(cfg.EncryptionKey)
+	if err=database.LockMaintenance(ctx,cfg.DatabaseURL,true);err!=nil{database.Close();return applyResult{},err};database.SetEncryptionKey(cfg.EncryptionKey)
 	if err = database.Migrate(ctx); err != nil { database.Close(); return applyResult{}, fmt.Errorf("database migration failed: %w", err) }
 	database.Close()
 	services := []string{"server"}; if values.WorkerEnabled { services = append(services, "worker") }; if values.LDAPEnabled { services = append(services, "ldap") }; if values.RADIUSEnabled { services = append(services, "radius") }
@@ -146,7 +146,7 @@ func (w *wizard) apply(parent context.Context, values form) (applyResult, error)
 		}
 		if err = configureServices(services, values.StartServices); err != nil { return applyResult{}, err }
 	}
-	return applyResult{services: services, adminURL: strings.TrimRight(values.Issuer, "/") + "/setup"}, nil
+	return applyResult{services: services, adminURL: strings.TrimRight(values.Issuer, "/") + "/login"}, nil
 }
 
 func validate(values form) (config.Config, domain.LDAPSettings, domain.RADIUSSettings, error) {

@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/url"
+ "os"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ func (s *Store) SAMLIdentity(ctx context.Context) (saml.Identity, error) {
 		if err := s.db.QueryRowContext(ctx, `SELECT private_key_pem,certificate_pem FROM saml_idp_keys WHERE id=1`).Scan(&keyPEM, &certPEM); err != nil { return saml.Identity{}, err }
 		cb, _ := pem.Decode([]byte(certPEM))
 		if cb == nil { return saml.Identity{}, fmt.Errorf("stored SAML identity is corrupt") }
-		key, err := keys.ParsePrivate(keyPEM)
+		keyPEM,err:=s.openSecret("SAML key:1",keyPEM);if err!=nil{return saml.Identity{},err};key, err := keys.ParsePrivate(keyPEM)
 		if err != nil { return saml.Identity{}, fmt.Errorf("stored SAML identity is corrupt: %w", err) }
 		return saml.Identity{Key: key, CertDER: cb.Bytes}, nil
 	}
@@ -33,14 +34,14 @@ func (s *Store) SAMLIdentity(ctx context.Context) (saml.Identity, error) {
 	if err != nil { return saml.Identity{}, err }
 	keyPEM, err := keys.MarshalPrivate(id.Key)
 	if err != nil { return saml.Identity{}, err }
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.CertDER})
+	keyPEM,err=s.sealSecret("SAML key:1",keyPEM);if err!=nil{return saml.Identity{},err};certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: id.CertDER})
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_idp_keys(id,private_key_pem,certificate_pem) VALUES(1,$1,$2) ON CONFLICT (id) DO NOTHING`), string(keyPEM), string(certPEM)); err != nil { return saml.Identity{}, err }
 	return read() // another process may have won the race; use whatever is stored
 }
 
 func validACS(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil { return fmt.Errorf("ACS URL must be an absolute URL without credentials") }
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment!="" { return fmt.Errorf("ACS URL must be an absolute URL without credentials") }
 	host := u.Hostname()
 	if u.Scheme != "https" && !(u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1")) { return fmt.Errorf("ACS URL must use HTTPS (HTTP only for loopback)") }
 	return nil
@@ -64,7 +65,8 @@ func (s *Store) CreateSAMLServiceProvider(ctx context.Context, actorID, entityID
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO saml_service_providers(id,entity_id,name,acs_url,name_id_format) VALUES($1,$2,$3,$4,$5)`), id, entityID, name, urls[0], nameIDFormat); err != nil { return err }
 	if err = s.replaceACSURLs(ctx, tx, id, urls); err != nil { return err }
-	if err = tx.Commit(); err != nil { return err }
+	if err=s.restrictNewApp(ctx,tx,domain.AppSAML,id);err!=nil{return err}
+ if err = tx.Commit(); err != nil { return err }
 	return s.Audit(ctx, actorID, "saml_sp.created", remote, map[string]any{"sp_id": id, "entity_id": entityID})
 }
 
@@ -144,7 +146,7 @@ func (s *Store) StageSAMLKey(ctx context.Context, actorID, kind, remote string) 
 	if _, err := s.SAMLIdentity(ctx); err != nil { return err }
 	id, err := saml.NewIdentityOf(kind)
 	if err != nil { return err }
-	keyPEM, certPEM := pemKeyCert(id)
+	keyPEM, certPEM := pemKeyCert(id);keyPEM,err=s.sealSecret("SAML key:1",keyPEM);if err!=nil{return err}
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_idp_staged(id,private_key_pem,certificate_pem) VALUES(1,$1,$2) ON CONFLICT(id) DO UPDATE SET private_key_pem=excluded.private_key_pem,certificate_pem=excluded.certificate_pem,staged_at=CURRENT_TIMESTAMP`), keyPEM, certPEM); err != nil { return err }
 	return s.Audit(ctx, actorID, "saml.key_staged", remote, map[string]any{"generated": true, "type": keys.Describe(id.Key.Public())})
 }
@@ -157,7 +159,7 @@ func (s *Store) ActivateSAMLKey(ctx context.Context, actorID, remote string) err
 	defer tx.Rollback()
 	var nextKey, nextCert, oldCert string
 	if err = tx.QueryRowContext(ctx, `SELECT private_key_pem,certificate_pem FROM saml_idp_staged WHERE id=1`).Scan(&nextKey, &nextCert); err != nil { return fmt.Errorf("no staged key: stage a new key first") }
-	if err = tx.QueryRowContext(ctx, `SELECT certificate_pem FROM saml_idp_keys WHERE id=1`).Scan(&oldCert); err != nil { return err }
+	if _,err=s.openSecret("SAML key:1",nextKey);err!=nil{return err};if err = tx.QueryRowContext(ctx, `SELECT certificate_pem FROM saml_idp_keys WHERE id=1`).Scan(&oldCert); err != nil { return err }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO saml_idp_retired(certificate_pem,retired_at) VALUES($1,$2) ON CONFLICT DO NOTHING`), oldCert, time.Now().UTC()); err != nil { return err }
 	if _, err = tx.ExecContext(ctx, s.query(`UPDATE saml_idp_keys SET private_key_pem=$1,certificate_pem=$2 WHERE id=1`), nextKey, nextCert); err != nil { return err }
 	if _, err = tx.ExecContext(ctx, `DELETE FROM saml_idp_staged WHERE id=1`); err != nil { return err }
@@ -243,7 +245,7 @@ func validACSWildcard(raw string) error {
 	if err != nil { return err }
 	if u.Fragment != "" || strings.Contains(raw, "#") { return fmt.Errorf("ACS URL must not have a fragment") }
 	star := strings.Index(raw, "*")
-	if star < 0 { return nil }
+	if star < 0 { return nil };if os.Getenv("NATIVESSO_ALLOW_WILDCARD_ACS")!="true"{return fmt.Errorf("register exact ACS URLs, wildcard registration is disabled")}
 	origin := u.Scheme + "://" + u.Host + "/"
 	if strings.Contains(u.Host, "*") || !strings.HasPrefix(raw, origin) || star < len(origin) { return fmt.Errorf("a wildcard (*) is allowed only in the path and query, after %s", origin) }
 	return nil

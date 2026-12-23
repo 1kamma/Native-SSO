@@ -95,7 +95,8 @@ func (s *Store) GPGKey(ctx context.Context, fingerprint string) (domain.GPGKey, 
 func (s *Store) ImportGPGKeys(ctx context.Context, actorID, armored, source, remote string) ([]domain.GPGKey, error) {
 	infos, err := pgp.Parse(armored)
 	if err != nil { return nil, err }
-	var changed []domain.GPGKey
+	if source=="uploaded"&&len(infos)>5{return nil,fmt.Errorf("upload at most five keys at once")}
+ var changed []domain.GPGKey
 	for _, info := range infos {
 		if len(info.UIDs) == 0 && !info.Revoked { return nil, fmt.Errorf("key %s has no identity with a valid self-signature", info.Fingerprint) }
 		old, err := s.GPGKey(ctx, info.Fingerprint)

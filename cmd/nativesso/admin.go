@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+ "golang.org/x/term"
 	"context"
 	"encoding/base64"
 	"flag"
@@ -21,6 +22,7 @@ commands:
   disable         --username NAME
   test-email      --to ADDRESS   (queues a message for the worker)
   rotate-signing-key      publish a new OIDC signing key now
+  protect-secrets         offline migration of legacy secrets
   rotate-encryption-key   re-encrypt secrets under NATIVESSO_NEW_ENCRYPTION_KEY
 
 Create and reset-password read the password from NATIVESSO_ADMIN_PASSWORD or,
@@ -37,15 +39,17 @@ func runAdmin(args []string) error {
 	display := flags.String("display-name", "", "display name")
 	to := flags.String("to", "", "recipient for test-email")
 	if err := flags.Parse(args[1:]); err != nil { return err }
-	if command != "test-email" && command != "rotate-signing-key" && command != "rotate-encryption-key" && strings.TrimSpace(*username) == "" { return fmt.Errorf("--username is required\n\n%s", adminUsage) }
+	if command != "test-email" && command != "rotate-signing-key" && command != "protect-secrets" && command != "rotate-encryption-key" && strings.TrimSpace(*username) == "" { return fmt.Errorf("--username is required\n\n%s", adminUsage) }
 	cfg, err := config.Load()
 	if err != nil { return err }
 	ctx := context.Background()
-	database, err := openDatabase(ctx, cfg)
+	database, err := openLockedDatabase(ctx, cfg, command=="rotate-encryption-key" || command=="protect-secrets")
 	if err != nil { return err }
 	defer database.Close()
 	switch command {
-	case "rotate-signing-key":
+	case "protect-secrets":
+ n,err:=database.ProtectSecrets(ctx);if err!=nil{return err};fmt.Printf("Protected %d secrets. Keep the key and the migration backup in separate secure locations.\n",n)
+ case "rotate-signing-key":
 		kid, err := database.RotateSigningKey(ctx, "", "", "cli")
 		if err != nil { return err }
 		fmt.Printf("new signing key %s is now active; the previous key stays published for 24 hours\n", kid)
@@ -57,7 +61,7 @@ func runAdmin(args []string) error {
 		if len(cfg.EncryptionKey) != 32 { return fmt.Errorf("NATIVESSO_ENCRYPTION_KEY (the current key) must be set") }
 		count, err := database.RotateEncryptionKey(ctx, key)
 		if err != nil { return err }
-		fmt.Printf("re-encrypted %d secrets. Now set NATIVESSO_ENCRYPTION_KEY to the new key on every server and restart; the old key no longer works.\n", count)
+		fmt.Printf("re-encrypted %d secrets. Now set NATIVESSO_ENCRYPTION_KEY to the new key on every server and restart; retain the old key separately for earlier backups.\n", count)
 	case "test-email":
 		if *to == "" { return fmt.Errorf("--to is required") }
 		if sender, _, mailErr := effectiveMailer(ctx, cfg, database); mailErr != nil { return mailErr } else if sender == nil { return fmt.Errorf("email is not configured: set it in the administration interface (Email) or set NATIVESSO_SMTP_HOST") }
@@ -89,7 +93,15 @@ func runAdmin(args []string) error {
 
 func adminPassword() (string, error) {
 	if value := os.Getenv("NATIVESSO_ADMIN_PASSWORD"); value != "" { return value, nil }
-	fmt.Fprintln(os.Stderr, "Enter the new password (input is not hidden), then press Enter:")
+	fd:=int(os.Stdin.Fd())
+ if term.IsTerminal(fd){
+  fmt.Fprint(os.Stderr,"New password: ")
+  first,err:=term.ReadPassword(fd);fmt.Fprintln(os.Stderr);if err!=nil{return "",err};defer clear(first)
+  fmt.Fprint(os.Stderr,"Confirm password: ")
+  second,err:=term.ReadPassword(fd);fmt.Fprintln(os.Stderr);if err!=nil{return "",err};defer clear(second)
+  if len(first)==0||string(first)!=string(second){return "",fmt.Errorf("passwords must be nonempty and match")}
+  return string(first),nil
+ }
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil && line == "" { return "", fmt.Errorf("no password provided") }
 	return strings.TrimRight(line, "\r\n"), nil

@@ -83,3 +83,6 @@ func TestStartTLSUpgradeThenBind(t *testing.T) {
 	result, err = children(parts[1].value); if err != nil || decodeInteger(result[0].value) != 0 { t.Fatalf("bind result %#v: %v", result, err) }
 	secure.Close()
 }
+
+func (fakeBackend) LoginBlocked(context.Context,string,string)(time.Duration,error){return 0,nil}
+func (fakeBackend) RecordLoginFailure(context.Context,string,string)error{return nil}

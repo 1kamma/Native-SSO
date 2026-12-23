@@ -43,7 +43,10 @@ func (s *Store) CreateOIDCClient(ctx context.Context, actorID, name string, redi
 	if err != nil { return domain.OIDCClient{}, "", err }
 	statement := `INSERT INTO oidc_clients(id,name,secret_hash,redirect_uris) VALUES($1,$2,$3,$4)`
 	if s.dialect == "postgres" { statement = `INSERT INTO oidc_clients(id,name,secret_hash,redirect_uris) VALUES($1,$2,$3,CAST($4 AS jsonb))` }
-	_, err = s.db.ExecContext(ctx, s.query(statement), id, name, secretHash, string(encoded))
+	tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return domain.OIDCClient{},"",err};defer tx.Rollback()
+ _, err = tx.ExecContext(ctx, s.query(statement), id, name, secretHash, string(encoded))
+ if err==nil{err=s.restrictNewApp(ctx,tx,domain.AppOIDC,id)}
+ if err==nil{err=tx.Commit()}
 	if err != nil { return domain.OIDCClient{}, "", err }
 	client := domain.OIDCClient{ID: id, Name: name, RedirectURIs: redirectURIs, Confidential: confidential, CreatedAt: time.Now().UTC()}
 	_ = s.Audit(ctx, actorID, "oidc.client_created", remote, map[string]any{"client_id": id, "name": name})
@@ -83,7 +86,7 @@ func (s *Store) OIDCClient(ctx context.Context, id string) (domain.OIDCClient, e
 
 // SetOIDCClientSkipConsent enables or disables the consent screen bypass for a client.
 func (s *Store) SetOIDCClientSkipConsent(ctx context.Context, actorID, id string, skip bool, remote string) error {
-	if _, err := s.OIDCClient(ctx, id); err != nil { return fmt.Errorf("application not found") }
+	if c,err:=s.OIDCClient(ctx,id);err!=nil{return fmt.Errorf("application not found")}else if skip&&(!c.Confidential||c.PKCEOptional){return fmt.Errorf("skipping consent requires a confidential client with mandatory PKCE")}
 	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_consent(client_id,skip_consent) VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET skip_consent=excluded.skip_consent`), id, skip); err != nil { return err }
 	_ = s.Audit(ctx, actorID, "oidc.client_consent_changed", remote, map[string]any{"client_id": id, "skip_consent": skip})
 	return nil
@@ -250,7 +253,7 @@ func (s *Store) SigningKey(ctx context.Context) (crypto.Signer, string, error) {
 	if err != nil { return nil, "", err }
 	kid, err = randomToken(12)
 	if err != nil { return nil, "", err }
-	encoded, err := keys.MarshalPrivate(key)
+	encoded, err := keys.MarshalPrivate(key);if err==nil{encoded,err=s.sealSecret("OIDC key:"+kid,encoded)}
 	if err != nil { return nil, "", err }
 	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem) VALUES($1,$2)`), kid, encoded)
 	if err != nil {
@@ -262,9 +265,9 @@ func (s *Store) SigningKey(ctx context.Context) (crypto.Signer, string, error) {
 
 func (s *Store) readSigningKey(ctx context.Context) (crypto.Signer, string, error) {
 	var kid, encoded string
-	err := s.db.QueryRowContext(ctx, `SELECT kid,private_key_pem FROM oidc_signing_keys WHERE active=true ORDER BY created_at DESC LIMIT 1`).Scan(&kid, &encoded)
+	err := s.db.QueryRowContext(ctx, `SELECT kid,private_key_pem FROM oidc_signing_keys WHERE active=true ORDER BY created_at DESC,kid LIMIT 1`).Scan(&kid, &encoded)
 	if err != nil { return nil, "", err }
-	key, err := keys.ParsePrivate(encoded)
+	encoded,err=s.openSecret("OIDC key:"+kid,encoded);if err!=nil{return nil,"",err};key, err := keys.ParsePrivate(encoded)
 	if err != nil { return nil, "", fmt.Errorf("stored signing key %s: %w", kid, err) }
 	return key, kid, nil
 }
@@ -455,7 +458,7 @@ func (s *Store) DeleteOIDCClient(ctx context.Context, actorID, id, remote string
 func (s *Store) SetOIDCClientPKCEOptional(ctx context.Context, actorID, id string, optional bool, remote string) error {
 	client, err := s.OIDCClient(ctx, id)
 	if err != nil { return fmt.Errorf("application not found") }
-	if optional && !client.Confidential { return fmt.Errorf("public applications must use PKCE") }
+	if optional&&client.SkipConsent{return fmt.Errorf("cannot disable PKCE when consent is skipped")};if optional && !client.Confidential { return fmt.Errorf("public applications must use PKCE") }
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_options(client_id,pkce_optional) VALUES($1,$2) ON CONFLICT (client_id) DO UPDATE SET pkce_optional=excluded.pkce_optional`), id, optional); err != nil { return err }
 	_ = s.Audit(ctx, actorID, "oidc.client_pkce_changed", remote, map[string]any{"client_id": id, "pkce_required": !optional})
 	return nil

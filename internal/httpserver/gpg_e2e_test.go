@@ -119,11 +119,11 @@ func TestOpenPGPPublishToLDAPWithTemporaryCredentials(t *testing.T) {
 	g := armoredKey(t, "Ada Lovelace", "ada@example.org")
 	if _, err := f.db.ImportGPGKeys(ctx, admin.ID, g.Public, "imported", ""); err != nil { t.Fatal(err) }
 
-	dir := testldap.Start(t, nil)
+	dir,ca := testldap.StartTLSDirectory(t)
 	dir.Add("cn=temp,dc=example,dc=com", map[string][]string{"userPassword": {"one-time-pw"}}, true)
 	dir.Add("", map[string][]string{"objectClass": {"top"}, "subschemaSubentry": {"cn=subschema"}}, false)
 	dir.Add("cn=subschema", map[string][]string{"objectClass": {"subschema"}, "attributeTypes": {}, "objectClasses": {}}, true)
-	form := url.Values{"url": {dir.URL}, "bind_dn": {"cn=temp,dc=example,dc=com"}, "password": {"one-time-pw"}, "schema_style": {"subschema"}, "mode": {"container"}, "container_dn": {"ou=pgp,dc=example,dc=com"}, "oid_base": {""}}
+	form := url.Values{"ca_pem":{ca},"url": {dir.URL}, "bind_dn": {"cn=temp,dc=example,dc=com"}, "password": {"one-time-pw"}, "schema_style": {"subschema"}, "mode": {"container"}, "container_dn": {"ou=pgp,dc=example,dc=com"}, "oid_base": {""}}
 	do := func(action string, extra url.Values) (*http.Response, string) {
 		v := url.Values{"action": {action}}
 		for k, vals := range form { v[k] = vals }

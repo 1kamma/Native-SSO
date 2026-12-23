@@ -13,12 +13,12 @@ const gpgAdminDN = "cn=admin,dc=example,dc=com"
 
 func gpgDirectory(t *testing.T) (*testldap.Server, GPGLDAP) {
 	t.Helper()
-	server := testldap.Start(t, nil)
+	server,ca := testldap.StartTLSDirectory(t)
 	server.Add(gpgAdminDN, map[string][]string{"userPassword": {"temp-secret"}}, true)
 	server.Add("", map[string][]string{"objectClass": {"top"}, "subschemaSubentry": {"cn=subschema"}}, false)
 	server.Add("cn=subschema", map[string][]string{"objectClass": {"subschema"}, "attributeTypes": {"( 2.5.4.3 NAME 'cn' )"}, "objectClasses": {"( 2.5.6.0 NAME 'top' )"}}, true)
 	server.Add("cn=config", map[string][]string{}, true)
-	return server, GPGLDAP{URL: server.URL, BindDN: gpgAdminDN, Password: "temp-secret"}
+	return server, GPGLDAP{CAPEM:ca, URL: server.URL, BindDN: gpgAdminDN, Password: "temp-secret"}
 }
 
 func gpgKey(t *testing.T, name, email string) domain.GPGKey {

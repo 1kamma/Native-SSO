@@ -61,6 +61,7 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	sps, _ := f.db.ListSAMLServiceProviders(ctx)
 	spID := sps[0].ID
 	spKey, err := saml.NewIdentity()
@@ -104,6 +105,7 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	anon := newOIDCFixture(t)
 	aAdmin, _ := anon.db.UserByUsername(ctx, "admin")
 	_ = anon.db.CreateSAMLServiceProvider(ctx, aAdmin.ID, spEntity, "Example SP", spACS, "email", "")
+anon.publishTestApp("saml")
 	aSPs, _ := anon.db.ListSAMLServiceProviders(ctx)
 	_ = anon.db.SetSAMLServiceProviderSecurity(ctx, aAdmin.ID, aSPs[0].ID, spSLO, certPEM(spKey.CertDER), "")
 	signedQ := signedQuery("SAMLRequest", deflateB64(authnXML("_d")), "r", rsaKey)
@@ -178,6 +180,7 @@ func TestSAMLSigningKeyRotation(t *testing.T) {
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	f.login()
 	original := metadataCerts(t, f)
 	if len(original) != 1 { t.Fatalf("initial metadata: %d certificates", len(original)) }

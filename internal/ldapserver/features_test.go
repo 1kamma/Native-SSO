@@ -176,7 +176,7 @@ func TestSubstringFilterADCompatAndNestedMemberOf(t *testing.T) {
 		Users: []domain.User{{ID: "1", Username: "alice", DisplayName: "Alice Liddell", Email: "alice@example.com", Active: true}, {ID: "2", Username: "bob", DisplayName: "Bob", Active: true}},
 		Groups: []domain.LDAPGroup{{Name: "Staff", Members: []string{"alice"}, Children: []string{}}, {Name: "Everyone", Children: []string{"Staff"}}},
 	}
-	conn, r := dial(t, Config{BaseDN: "dc=example,dc=com", AllowAnonymous: true, Compat: "ad", SearchResultLimit: 100}, directoryBackend{snapshot: snapshot})
+	conn, r := dial(t, Config{BaseDN: "dc=example,dc=com", AllowAnonymous: true, AnonAttributes:[]string{"uid","cn","sAMAccountName","userPrincipalName","displayName","memberOf"}, Compat: "ad", SearchResultLimit: 100}, directoryBackend{snapshot: snapshot})
 	sub := func(attr string, pieces ...[]byte) []byte {
 		var p []byte
 		for _, x := range pieces { p = append(p, x...) }
@@ -239,3 +239,6 @@ func TestBindGroupPolicyAndAnonymousAttributeLimits(t *testing.T) {
 	_, e4, _, _ := readSearch(t, r4)
 	for _, attrs := range e4 { if _, ok := attrs["mail"]; !ok { t.Error("a bound user lost attributes to the anonymous limit") } }
 }
+
+func (directoryBackend) LoginBlocked(context.Context,string,string)(time.Duration,error){return 0,nil}
+func (directoryBackend) RecordLoginFailure(context.Context,string,string)error{return nil}

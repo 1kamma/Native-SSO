@@ -16,8 +16,8 @@ import (
 func TestProvisionedUsersCannotSignInWithPlaceholderPassword(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t, "placeholder-login")
-	src := domain.SocialSource{ID: "src1", Name: "Example", AllowCreate: true, Active: true}
-	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO social_sources(id,name,issuer,client_id,client_secret,scopes,allow_create,active) VALUES($1,$2,'https://idp.example','c','s','openid email profile',true,true)`), src.ID, src.Name); err != nil { t.Skipf("cannot seed social source: %v", err) }
+	src := domain.SocialSource{ID: "src1", Name: "Example", AllowCreate: true, Active: true, AllowedDomains: "example.com"}
+	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO social_sources(id,name,issuer,client_id,client_secret,scopes,allow_create,allowed_domains,active) VALUES($1,$2,'https://idp.example','c','s','openid email profile',true,'example.com',true)`), src.ID, src.Name); err != nil { t.Skipf("cannot seed social source: %v", err) }
 	user, err := database.SocialSignIn(ctx, src, socialoidc.Claims{Subject: "sub-1", Email: "jit@example.com", EmailVerified: true, Name: "Jit"}, "127.0.0.1:1")
 	if err != nil { t.Fatal(err) }
 	for _, guess := range []string{"not-a-real-user-password", "anything at all 123"} {

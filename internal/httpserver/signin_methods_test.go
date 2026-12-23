@@ -63,6 +63,7 @@ func TestApplicationAcceptsOnlyChosenSignInMethods(t *testing.T) {
 	// SAML applications follow the same rule; a passkey-only application asks for a passkey on the step-up page.
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Payroll", spACS, "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	sp, err := f.db.SAMLServiceProviderByEntityID(ctx, spEntity)
 	if err != nil { t.Fatal(err) }
 	if err = f.db.SetAppSignInMethods(ctx, admin.ID, domain.AppSAML, sp.ID, []string{"passkey"}, ""); err != nil { t.Fatal(err) }
@@ -103,7 +104,7 @@ func TestSAMLApplicationsOnApplicationsPage(t *testing.T) {
 	secondACS := "https://sp.example.com/acs2"
 
 	resp, _ := f.post("/admin/saml", url.Values{"name": {"Payroll"}, "entity_id": {spEntity}, "acs_urls": {spACS + "\n" + secondACS}, "name_id_format": {"email"}})
-	if resp.StatusCode != http.StatusSeeOther { t.Fatalf("register: %d", resp.StatusCode) }
+	if resp.StatusCode != http.StatusSeeOther { t.Fatalf("register: %d", resp.StatusCode) };f.publishTestApp("saml")
 	sp, err := f.db.SAMLServiceProviderByEntityID(ctx, spEntity)
 	if err != nil { t.Fatal(err) }
 	if len(sp.ACSURLs) != 2 || sp.ACSURL != spACS || sp.ACSURLs[1] != secondACS { t.Fatalf("ACS URLs: %#v", sp.ACSURLs) }

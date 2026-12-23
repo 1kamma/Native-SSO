@@ -20,6 +20,7 @@ import (
 )
 
 type Backend interface {
+ LoginBlocked(context.Context,string,string)(time.Duration,error)
 	Authenticate(context.Context, string, string) (domain.User, error)
 	DirectorySnapshot(context.Context) (domain.DirectorySnapshot, error)
 	Audit(context.Context, string, string, string, map[string]any) error
@@ -176,7 +177,8 @@ func (s *Server) bind(ctx context.Context, operation element, remote string, sec
 	if dn == "" && password == "" && s.config.AllowAnonymous { return "", "anonymous", 0 }
 	username, ok := s.usernameFromDN(dn)
 	if !ok { return "", "", 49 }
-	user, err := s.backend.Authenticate(ctx, username, password)
+	if wait,e:=s.backend.LoginBlocked(ctx,username,remote);e!=nil||wait>0{return "","",49}
+ user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil { _ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username}); return "", "", 49 }
 	if !s.bindPermitted(ctx, user.ID, remote) { return "", "", 49 }
 	_ = s.backend.Audit(ctx, user.ID, "ldap.bind_succeeded", remote, map[string]any{})
@@ -198,7 +200,8 @@ func (s *Server) saslBind(ctx context.Context, credentials element, remote strin
 	username := authcid
 	if u, ok := s.usernameFromDN(authcid); ok && strings.Contains(authcid, "=") { username = u }
 	if authzid != "" && !strings.EqualFold(strings.TrimPrefix(authzid, "u:"), username) { return "", "", 49 } // no impersonation
-	user, err := s.backend.Authenticate(ctx, username, password)
+	if wait,e:=s.backend.LoginBlocked(ctx,username,remote);e!=nil||wait>0{return "","",49}
+ user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil { _ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username, "mechanism": "PLAIN"}); return "", "", 49 }
 	if !s.bindPermitted(ctx, user.ID, remote) { return "", "", 49 }
 	_ = s.backend.Audit(ctx, user.ID, "ldap.bind_succeeded", remote, map[string]any{"mechanism": "PLAIN"})
@@ -244,7 +247,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	snapshot, err := s.backend.DirectorySnapshot(ctx)
 	if err != nil { return err }
 	entries := s.entries(snapshot)
-	if anonymous && len(s.config.AnonAttributes) > 0 { entries = restrictAttributes(entries, s.config.AnonAttributes) }
+	if anonymous {attrs:=s.config.AnonAttributes;if len(attrs)==0{attrs=[]string{"uid","cn","objectClass"}};entries=restrictAttributes(entries,attrs)}
 	selected := directoryEntry{}
 	for dn, attributes := range entries { if inScope(strings.ToLower(dn), baseDN, scope) { selected[dn] = attributes } }
 	paged, pageSize, offset, pagedErr := parsePagedControl(controls)

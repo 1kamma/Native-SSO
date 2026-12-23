@@ -15,12 +15,11 @@ import (
 	"nativesso/internal/domain"
 )
 
-// sealedPrefix marks a secret encrypted with NATIVESSO_ENCRYPTION_KEY. Without
-// a key, secrets are stored as given, like the other connector secrets.
+// sealedPrefix identifies versioned authenticated ciphertext.
 const sealedPrefix = "sealed:v1:"
 
 func (s *Store) sealSecret(purpose, value string) (string, error) {
-	if value == "" || len(s.encryptionKey) != 32 { return value, nil }
+	if value == "" { return "", nil }; if len(s.encryptionKey) != 32 { return "", fmt.Errorf("NATIVESSO_ENCRYPTION_KEY is required to store %s", purpose) }
 	block, err := aes.NewCipher(s.encryptionKey)
 	if err != nil { return "", err }
 	aead, err := cipher.NewGCM(block)
@@ -31,7 +30,7 @@ func (s *Store) sealSecret(purpose, value string) (string, error) {
 }
 
 func (s *Store) openSecret(purpose, stored string) (string, error) {
-	if !strings.HasPrefix(stored, sealedPrefix) { return stored, nil }
+	if stored==""{return "",nil};if !strings.HasPrefix(stored,sealedPrefix){return "",fmt.Errorf("unprotected %s: run offline migration",purpose)}
 	if len(s.encryptionKey) != 32 { return "", fmt.Errorf("NATIVESSO_ENCRYPTION_KEY is required to read the stored %s", purpose) }
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, sealedPrefix))
 	if err != nil { return "", err }

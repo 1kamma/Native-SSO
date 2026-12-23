@@ -62,7 +62,7 @@ func isTrusted(trusted []netip.Prefix, addr netip.Addr) bool {
 func forwardedClient(trusted []netip.Prefix, r *http.Request) netip.Addr {
 	var chain []string
 	for _, v := range r.Header.Values("X-Forwarded-For") { chain = append(chain, strings.Split(v, ",")...) }
-	for _, v := range r.Header.Values("Forwarded") {
+	if len(chain)==0 {for _, v := range r.Header.Values("Forwarded") {
 		for _, element := range strings.Split(v, ",") {
 			for _, pair := range strings.Split(element, ";") {
 				k, val, ok := strings.Cut(strings.TrimSpace(pair), "=")
@@ -70,7 +70,8 @@ func forwardedClient(trusted []netip.Prefix, r *http.Request) netip.Addr {
 			}
 		}
 	}
-	if len(chain) == 0 { chain = append(chain, r.Header.Get("X-Real-Ip")) }
+	}
+ if len(chain) == 0 { chain = append(chain, r.Header.Get("X-Real-Ip")) }
 	for i := len(chain) - 1; i >= 0; i-- {
 		addr := parseForwardedAddr(chain[i])
 		if !addr.IsValid() { return netip.Addr{} } // a malformed hop: do not guess

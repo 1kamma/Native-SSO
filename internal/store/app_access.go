@@ -17,6 +17,12 @@ import (
 // users and to members (direct or through nested groups) of its assigned
 // groups. An application can also require a stronger sign-in.
 
+// New applications are private until explicitly assigned or opened.
+func(s *Store)restrictNewApp(ctx context.Context,tx *sql.Tx,kind,id string)error{
+ _,err:=tx.ExecContext(ctx,s.query("INSERT INTO app_access_settings(app_kind,app_id,restricted,auth_requirement) VALUES($1,$2,true,'')"),kind,id)
+ return err
+}
+
 func validAppKind(kind string) bool {
 	return kind == domain.AppOIDC || kind == domain.AppSAML || kind == domain.AppProxy
 }

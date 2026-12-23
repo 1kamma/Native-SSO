@@ -106,7 +106,8 @@ func TestSAMLApplicationAccess(t *testing.T) {
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "persistent", ""); err != nil { t.Fatal(err) }
-	sps, _ := f.db.ListSAMLServiceProviders(ctx)
+	f.publishTestApp("saml")
+ sps, _ := f.db.ListSAMLServiceProviders(ctx)
 	f.login()
 	sso := func() (*http.Response, string) { return f.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest("_a1", spEntity, spACS, true)}}.Encode()) }
 	if resp, _ := sso(); resp.StatusCode != http.StatusOK { t.Fatalf("open provider: %d", resp.StatusCode) }

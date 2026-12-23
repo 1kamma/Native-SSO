@@ -41,7 +41,7 @@ func (s *Store) StageSAMLCustomKey(ctx context.Context, actorID, certPEM, keyPEM
 	id, err := ParseCustomKeyPair(certPEM, keyPEM)
 	if err != nil { return err }
 	if _, err = s.SAMLIdentity(ctx); err != nil { return err }
-	k, c := pemKeyCert(id)
+	k, c := pemKeyCert(id);k,err=s.sealSecret("SAML key:1",k);if err!=nil{return err}
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_idp_staged(id,private_key_pem,certificate_pem) VALUES(1,$1,$2) ON CONFLICT(id) DO UPDATE SET private_key_pem=excluded.private_key_pem,certificate_pem=excluded.certificate_pem,staged_at=CURRENT_TIMESTAMP`), k, c); err != nil { return err }
 	return s.Audit(ctx, actorID, "saml.key_staged", remote, map[string]any{"custom": true, "subject": subjectOf(id.CertDER), "type": keys.Describe(id.Key.Public())})
 }
@@ -53,7 +53,7 @@ func (s *Store) ImportSigningKey(ctx context.Context, actorID, keyPEM, remote st
 	if err != nil { return "", err }
 	kid, err := randomToken(12)
 	if err != nil { return "", err }
-	encoded, err := keys.MarshalPrivate(key)
+	encoded, err := keys.MarshalPrivate(key);if err==nil{encoded,err=s.sealSecret("OIDC key:"+kid,encoded)}
 	if err != nil { return "", err }
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_signing_keys(kid,private_key_pem,created_at) VALUES($1,$2,$3)`), kid, encoded, time.Now().UTC().Add(time.Millisecond)); err != nil { return "", err }
 	_ = s.Audit(ctx, actorID, "oidc.signing_key_imported", remote, map[string]any{"kid": kid, "type": keys.Describe(key.Public())})

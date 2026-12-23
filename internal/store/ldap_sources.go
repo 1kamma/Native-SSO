@@ -252,7 +252,7 @@ func (s *Store) LDAPSource(ctx context.Context, id string) (domain.LDAPSource, e
 	if nextSync.Valid { value := nextSync.Time; source.NextSyncAt = &value }
 	if lastSync.Valid { value := lastSync.Time; source.LastSyncAt = &value }
 	if err != nil { return source, err }
-	if err = s.loadLDAPProvisioning(ctx, &source); err != nil { return source, err }
+	if source.BindPassword,err=s.openSecret("LDAP bind:"+source.ID,source.BindPassword);err!=nil{return domain.LDAPSource{},err}; if err = s.loadLDAPProvisioning(ctx, &source); err != nil { return source, err }
 	return source, s.loadLDAPSyncOptions(ctx, &source)
 }
 
@@ -261,7 +261,7 @@ func (s *Store) ExternalLDAPSourceForUser(ctx context.Context, userID string) (d
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.bind_password,s.ca_pem,s.active,s.last_status,s.last_user_count,s.last_group_count,s.created_at,COALESCE(wb.profile,false),COALESCE(wb.password_mode,'') FROM ldap_sources s JOIN external_ldap_users e ON e.source_id=s.id LEFT JOIN ldap_source_writeback wb ON wb.source_id=s.id WHERE e.user_id=$1`), userID).
 		Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.BindPassword, &source.CAPEM, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &source.CreatedAt, &source.WriteProfile, &source.PasswordWrite)
 	if err != nil { return source, err }
-	if err = s.loadLDAPProvisioning(ctx, &source); err != nil { return source, err }
+	if source.BindPassword,err=s.openSecret("LDAP bind:"+source.ID,source.BindPassword);err!=nil{return domain.LDAPSource{},err}; if err = s.loadLDAPProvisioning(ctx, &source); err != nil { return source, err }
 	return source, s.loadLDAPSyncOptions(ctx, &source)
 }
 
@@ -278,7 +278,7 @@ func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source dom
 	id, err := randomUUID(); if err != nil { return domain.LDAPSource{}, err }
 	source.ID, source.Active = id, true
 	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return domain.LDAPSource{}, err }; defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_sources(id,name,url,start_tls,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr,bind_dn,bind_password,ca_pem) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`), source.ID, source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, source.BindPassword, source.CAPEM)
+	stored,err:=s.sealSecret("LDAP bind:"+source.ID,source.BindPassword);if err!=nil{return domain.LDAPSource{},err};_, err = tx.ExecContext(ctx, s.query(`INSERT INTO ldap_sources(id,name,url,start_tls,base_dn,user_base_dn,group_base_dn,user_filter,group_filter,username_attr,email_attr,display_name_attr,group_name_attr,group_member_attr,bind_dn,bind_password,ca_pem) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`), source.ID, source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, stored, source.CAPEM)
 	if err != nil { return domain.LDAPSource{}, err }
 	var next any
 	if source.SyncIntervalMinutes > 0 { value := time.Now().UTC(); next = value; source.NextSyncAt = &value }
@@ -291,8 +291,8 @@ func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source dom
 
 func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source domain.LDAPSource, remote string) error {
 	tx, err := s.db.BeginTx(ctx, nil); if err != nil { return err }; defer tx.Rollback()
-	statement := `UPDATE ldap_sources SET name=$1,url=$2,start_tls=$3,base_dn=$4,user_base_dn=$5,group_base_dn=$6,user_filter=$7,group_filter=$8,username_attr=$9,email_attr=$10,display_name_attr=$11,group_name_attr=$12,group_member_attr=$13,bind_dn=$14,bind_password=$15,ca_pem=$16,active=$17,last_status=$18 WHERE id=$19`
-	result, err := tx.ExecContext(ctx, s.query(statement), source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, source.BindPassword, source.CAPEM, source.Active, "configuration changed; verification required", source.ID)
+	stored,err:=s.sealSecret("LDAP bind:"+source.ID,source.BindPassword);if err!=nil{return err};statement := `UPDATE ldap_sources SET name=$1,url=$2,start_tls=$3,base_dn=$4,user_base_dn=$5,group_base_dn=$6,user_filter=$7,group_filter=$8,username_attr=$9,email_attr=$10,display_name_attr=$11,group_name_attr=$12,group_member_attr=$13,bind_dn=$14,bind_password=$15,ca_pem=$16,active=$17,last_status=$18 WHERE id=$19`
+	result, err := tx.ExecContext(ctx, s.query(statement), source.Name, source.URL, source.StartTLS, source.BaseDN, source.UserBaseDN, source.GroupBaseDN, source.UserFilter, source.GroupFilter, source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr, source.GroupNameAttr, source.GroupMemberAttr, source.BindDN, stored, source.CAPEM, source.Active, "configuration changed; verification required", source.ID)
 	if err != nil { return err }
 	changed, err := result.RowsAffected(); if err != nil { return err }; if changed != 1 { return fmt.Errorf("LDAP source not found") }
 	var next any

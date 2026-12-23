@@ -85,8 +85,8 @@ func (h *handler) deletePasskey(w http.ResponseWriter,r *http.Request) {
 
 func (h *handler) verifyAccountSecurity(r *http.Request,session domain.Session,verification string) error {
 	status,err:=h.backend.MFAStatus(r.Context(),session.User.ID);if err!=nil{return err}
-	if status.Enabled { if err=h.backend.VerifySecondFactor(r.Context(),session.User.ID,strings.TrimSpace(verification));err==nil{return nil} }
-	authenticated,err:=h.backend.Authenticate(r.Context(),session.User.Username,verification);if err!=nil{return err};if authenticated.ID!=session.User.ID{return fmt.Errorf("identity mismatch")};return nil
+	if status.Enabled { if err=h.secondFactor(r,session.User.ID,strings.TrimSpace(verification));err==nil{return nil} }
+	if !h.credentialAllowed(r,session.User.Username){return fmt.Errorf("verification unavailable")};authenticated,err:=h.backend.Authenticate(r.Context(),session.User.Username,verification);if err!=nil{h.credentialFailure(r,session.User.Username);return err};if authenticated.ID!=session.User.ID{return fmt.Errorf("identity mismatch")};return nil
 }
 
 func writeJSONValue(w http.ResponseWriter,status int,value any){encoded,err:=json.Marshal(value);if err!=nil{http.Error(w,"internal server error",http.StatusInternalServerError);return};w.Header().Set("Content-Type","application/json");w.WriteHeader(status);_,_=w.Write(encoded)}

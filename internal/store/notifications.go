@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+ "log/slog"
 	"net"
 	"net/mail"
 	"net/url"
@@ -59,7 +60,7 @@ func (s *Store) CreateNotificationRule(ctx context.Context, actorID, name, patte
 	}
 	id, err := randomUUID()
 	if err != nil { return err }
-	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO notification_rules(id,name,event_pattern,channel,target,secret) VALUES($1,$2,$3,$4,$5,$6)`), id, name, pattern, channel, target, secret); err != nil { return err }
+	if secret,err=s.sealSecret("Webhook rule:"+id,secret);err!=nil{return err};if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO notification_rules(id,name,event_pattern,channel,target,secret) VALUES($1,$2,$3,$4,$5,$6)`), id, name, pattern, channel, target, secret); err != nil { return err }
 	return s.Audit(ctx, actorID, "notification_rule.created", remote, map[string]any{"rule_id": id, "pattern": pattern, "channel": channel})
 }
 
@@ -80,11 +81,11 @@ func (s *Store) DeleteNotificationRule(ctx context.Context, actorID, id, remote 
 // dispatchNotifications queues a message for each matching rule. It never
 // calls Audit, so notifications cannot trigger further notifications.
 func (s *Store) dispatchNotifications(ctx context.Context, actorID, event string, occurred time.Time, payload map[string]any) {
-	rows, err := s.db.QueryContext(ctx, `SELECT event_pattern,channel,target,secret FROM notification_rules WHERE active=true`)
-	if err != nil { return }
-	type rule struct{ pattern, channel, target, secret string }
+	rows, err := s.db.QueryContext(ctx, `SELECT id,event_pattern,channel,target,secret FROM notification_rules WHERE active=true`)
+	if err != nil { slog.Error("notification rules unavailable"); return }
+	type rule struct{ id,pattern, channel, target, secret string }
 	var rules []rule
-	for rows.Next() { var r rule; if rows.Scan(&r.pattern, &r.channel, &r.target, &r.secret) == nil && patternMatches(r.pattern, event) { rules = append(rules, r) } }
+	for rows.Next() { var r rule; if rows.Scan(&r.id,&r.pattern, &r.channel, &r.target, &r.secret) == nil && patternMatches(r.pattern, event) { rules = append(rules, r) } }
 	rows.Close()
 	if len(rules) == 0 { return }
 	body, _ := json.Marshal(map[string]any{"event": event, "actor_id": actorID, "occurred_at": occurred.UTC().Format(time.RFC3339), "payload": payload})
@@ -94,10 +95,10 @@ func (s *Store) dispatchNotifications(ctx context.Context, actorID, event string
 		switch r.channel {
 		case "email":
 			text := fmt.Sprintf("NativeSSO recorded the event %q at %s.\n\n%s\n", event, occurred.UTC().Format(time.RFC1123), body)
-			_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO email_outbox(id,to_address,subject,body) VALUES($1,$2,$3,$4)`), id, r.target, "NativeSSO event: "+event, text)
+			_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO email_outbox(id,to_address,subject,body) VALUES($1,$2,$3,$4)`), id, r.target, "NativeSSO event: "+event, text)
 		case "webhook":
-			_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO webhook_outbox(id,url,body,secret) VALUES($1,$2,$3,$4)`), id, r.target, string(body), r.secret)
-		}
+			secret,e:=s.openSecret("Webhook rule:"+r.id,r.secret);if e==nil{secret,e=s.sealSecret("Webhook delivery:"+id,secret)};if e!=nil{slog.Error("webhook secret unavailable","rule",r.id);continue};_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO webhook_outbox(id,url,body,secret) VALUES($1,$2,$3,$4)`), id, r.target, string(body), secret)
+		};if err!=nil{slog.Error("notification enqueue failed","rule",r.id)}
 	}
 }
 
@@ -121,7 +122,7 @@ func (s *Store) ClaimDueWebhook(ctx context.Context, owner string, lease time.Du
 		if n, _ := result.RowsAffected(); n != 1 { continue }
 		var w OutboxWebhook
 		if err = s.db.QueryRowContext(ctx, s.query(`SELECT id,url,body,secret,attempts FROM webhook_outbox WHERE id=$1`), id).Scan(&w.ID, &w.URL, &w.Body, &w.Secret, &w.Attempts); err != nil { return OutboxWebhook{}, err }
-		return w, nil
+		if w.Secret,err=s.openSecret("Webhook delivery:"+w.ID,w.Secret);err!=nil{return OutboxWebhook{},err};return w, nil
 	}
 	return OutboxWebhook{}, sql.ErrNoRows
 }
@@ -133,13 +134,13 @@ func (s *Store) FinishWebhook(ctx context.Context, owner, id string, sendErr err
 	attempts++
 	now := time.Now().UTC()
 	if sendErr == nil {
-		_, err := s.db.ExecContext(ctx, s.query(`UPDATE webhook_outbox SET status='sent',attempts=$1,sent_at=$2,lease_owner='',lease_until=NULL,last_error='' WHERE id=$3 AND lease_owner=$4`), attempts, now, id, owner)
-		return err
+		result, err := s.db.ExecContext(ctx,s.query(`UPDATE webhook_outbox SET status='sent',secret='',attempts=$1,sent_at=$2,lease_owner='',lease_until=NULL,last_error='' WHERE id=$3 AND lease_owner=$4`), attempts, now, id, owner)
+ return checkDelivery(result,err)
 	}
 	message := sendErr.Error()
 	if len(message) > 500 { message = message[:500] }
 	status := "pending"
 	if attempts >= maxEmailAttempts { status = "failed" }
-	_, err := s.db.ExecContext(ctx, s.query(`UPDATE webhook_outbox SET status=$1,attempts=$2,next_attempt_at=$3,lease_owner='',lease_until=NULL,last_error=$4 WHERE id=$5 AND lease_owner=$6`), status, attempts, now.Add(emailBackoff(attempts)), message, id, owner)
-	return err
+	result, err := s.db.ExecContext(ctx,s.query(`UPDATE webhook_outbox SET status=$1,secret=CASE WHEN $1='failed' THEN '' ELSE secret END,attempts=$2,next_attempt_at=$3,lease_owner='',lease_until=NULL,last_error=$4 WHERE id=$5 AND lease_owner=$6`), status, attempts, now.Add(emailBackoff(attempts)), message, id, owner)
+ return checkDelivery(result,err)
 }

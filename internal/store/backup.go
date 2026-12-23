@@ -27,16 +27,40 @@ func SQLitePath(databaseURL string) (string, error) {
 // overwrite an existing file, creates the copy with mode 0600, and verifies it.
 func (s *Store) BackupSQLite(ctx context.Context, dest string) error {
 	if s.dialect != "sqlite" { return fmt.Errorf("online file backup is only available for SQLite") }
-	if _, err := os.Stat(dest); err == nil { return fmt.Errorf("%s already exists", dest) }
-	dest, err := filepath.Abs(dest)
-	if err != nil { return err }
-	if _, err = s.db.ExecContext(ctx, `VACUUM INTO `+quoteSQLiteString(dest)); err != nil { return fmt.Errorf("backup: %w", err) }
-	if err = os.Chmod(dest, 0o600); err != nil { return err }
-	if _, err = VerifyBackup(ctx, dest); err != nil { _ = os.Remove(dest); return fmt.Errorf("the backup failed verification and was removed: %w", err) }
-	return nil
+	return PrivateBackup(dest,func(tmp string)error{
+ if _,err:=s.db.ExecContext(ctx,"VACUUM INTO ?",tmp);err!=nil{return fmt.Errorf("backup: %w",err)}
+ _,err:=VerifyBackup(ctx,tmp);return err
+ })
 }
 
-func quoteSQLiteString(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+// PrivateBackup stages and verifies in the private destination directory.
+// Link publishes without replacing an existing file, even with concurrent writers.
+func PrivateBackup(dest string,writeAndCheck func(string)error)error{
+ path,err:=filepath.Abs(dest);if err!=nil{return err}
+ file,err:=os.CreateTemp(filepath.Dir(path),".backup-*");if err!=nil{return err}
+ name:=file.Name();defer os.Remove(name)
+ if err=file.Close();err!=nil{return err}
+ if err=writeAndCheck(name);err!=nil{return err}
+ if err=SyncFile(name);err!=nil{return err}
+ if err=os.Link(name,path);err!=nil{return err}
+ return SyncFile(filepath.Dir(path))
+}
+
+func SyncFile(path string)error{
+ f,err:=os.Open(path);if err!=nil{return err};defer f.Close()
+ return f.Sync()
+}
+
+// PrepareSQLiteRestore retains all committed WAL content before replacing a
+// stopped database. The caller must keep the exclusive lock through rename.
+func(s *Store) PrepareSQLiteRestore(ctx context.Context,target string)error{
+ if err:=s.LockMaintenance(ctx,target,true);err!=nil{return err}
+ if err:=s.BackupSQLite(ctx,target+".before-restore");err!=nil{return err}
+ var busy,log,done int
+ if err:=s.db.QueryRowContext(ctx,"PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy,&log,&done);err!=nil{return err}
+ if busy!=0 || log!=done{return fmt.Errorf("database busy during checkpoint")}
+ return s.db.Close()
+}
 
 // BackupInfo summarizes a verified backup file.
 type BackupInfo struct {
@@ -48,7 +72,9 @@ type BackupInfo struct {
 // confirms it is a NativeSSO database.
 func VerifyBackup(ctx context.Context, path string) (BackupInfo, error) {
 	if _, err := os.Stat(path); err != nil { return BackupInfo{}, err }
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	absolute,err:=filepath.Abs(path);if err!=nil{return BackupInfo{},err}
+ uri:=url.URL{Scheme:"file",Path:absolute,RawQuery:"mode=ro&immutable=1"}
+ db, err := sql.Open("sqlite", uri.String())
 	if err != nil { return BackupInfo{}, err }
 	defer db.Close()
 	var result string
@@ -57,7 +83,7 @@ func VerifyBackup(ctx context.Context, path string) (BackupInfo, error) {
 	var info BackupInfo
 	if err = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM nativesso_schema`).Scan(&info.SchemaVersion); err != nil { return BackupInfo{}, fmt.Errorf("not a NativeSSO database: %w", err) }
 	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&info.Users); err != nil { return BackupInfo{}, fmt.Errorf("not a NativeSSO database: %w", err) }
-	return info, nil
+	if info.SchemaVersion<=0{return BackupInfo{},fmt.Errorf("missing schema version")};return info, nil
 }
 
 // CurrentSchemaVersion is the highest schema version this binary knows.

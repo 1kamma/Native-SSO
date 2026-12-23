@@ -135,5 +135,18 @@ func validateResponse(packet []byte, identifier byte, requestAuthenticator [16]b
 	expected := append([]byte(nil), packet...); copy(expected[4:20], requestAuthenticator[:]); expected = append(expected, secret...)
 	digest := md5.Sum(expected)
 	if subtle.ConstantTimeCompare(packet[4:20], digest[:]) != 1 { return fmt.Errorf("invalid RADIUS response authenticator") }
+ var value []byte
+ for offset:=20;offset<len(packet);{
+  if offset+2>len(packet){return fmt.Errorf("truncated attribute")}
+  size:=int(packet[offset+1]);if size<2||offset+size>len(packet){return fmt.Errorf("invalid attribute length")}
+  if packet[offset]==80{
+   if value!=nil||size!=18{return fmt.Errorf("invalid Message-Authenticator")}
+   value=packet[offset+2:offset+size]
+   clear(expected[offset+2:offset+size])
+  }
+  offset+=size
+ }
+ mac:=hmac.New(md5.New,secret);mac.Write(expected[:len(packet)])
+ if !hmac.Equal(value,mac.Sum(nil)){return fmt.Errorf("missing or invalid Message-Authenticator")}
 	return nil
 }

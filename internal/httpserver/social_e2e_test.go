@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"nativesso/internal/domain"
+ "nativesso/internal/socialoidc"
 )
 
 // socialPair is a local server (the relying party) and a remote NativeSSO
@@ -21,13 +22,17 @@ type socialPair struct {
 
 func newSocialPair(t *testing.T, allowCreate bool, domains string) *socialPair {
 	t.Helper()
-	p := &socialPair{t: t, local: newOIDCFixture(t), remote: newOIDCFixture(t)}
+	var wrap func(Backend)Backend
+ if allowCreate&&domains==""{wrap=func(b Backend)Backend{return verifiedProviderFixture{b}}}
+ p := &socialPair{t:t,local:configuredFixture(t,false,wrap),remote:newOIDCFixture(t)}
 	ctx := context.Background()
 	rAdmin, _ := p.remote.db.UserByUsername(ctx, "admin")
 	client, secret, err := p.remote.db.CreateOIDCClient(ctx, rAdmin.ID, "Local", []string{p.local.issuer + "/login/social/callback"}, true, "")
+p.remote.publishTestApp("oidc")
 	if err != nil { t.Fatal(err) }
 	lAdmin, _ := p.local.db.UserByUsername(ctx, "admin")
-	err = p.local.db.CreateSocialSource(ctx, lAdmin.ID, domain.SocialSource{Name: "Remote ID", Issuer: p.remote.issuer, ClientID: client.ID, ClientSecret: secret, AllowCreate: allowCreate, AllowedDomains: domains}, "")
+	if allowCreate&&domains==""{domains="example.com"}
+ err = p.local.db.CreateSocialSource(ctx, lAdmin.ID, domain.SocialSource{Name: "Remote ID", Issuer: p.remote.issuer, ClientID: client.ID, ClientSecret: secret, AllowCreate: allowCreate, AllowedDomains: domains}, "")
 	if err != nil { t.Fatal(err) }
 	sources, _ := p.local.db.ListSocialSources(ctx, false)
 	p.source = sources[0]
@@ -181,4 +186,13 @@ func TestSocialSourceValidation(t *testing.T) {
 	if err := f.db.CreateSocialSource(ctx, admin.ID, domain.SocialSource{Name: "ok", Issuer: "https://accounts.google.com/", ClientID: "c", AllowedDomains: "@Example.com, corp.example.org"}, ""); err != nil { t.Fatal(err) }
 	list, _ := f.db.ListSocialSources(ctx, false)
 	if list[0].Issuer != "https://accounts.google.com" || list[0].AllowedDomains != "example.com,corp.example.org" || list[0].ClientSecret != "" { t.Errorf("normalization: %#v", list[0]) }
+}
+
+// NativeSSO issues email_verified=false. This positive provisioning fixture
+// models a verified external provider after ID token validation. The negative
+// case above exercises an unchanged NativeSSO token end to end.
+type verifiedProviderFixture struct{Backend}
+func (v verifiedProviderFixture)SocialSignIn(ctx context.Context,s domain.SocialSource,c socialoidc.Claims,remote string)(domain.User,error){
+ c.EmailVerified=true
+ return v.Backend.SocialSignIn(ctx,s,c,remote)
 }

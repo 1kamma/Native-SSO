@@ -48,7 +48,7 @@ func (h *handler) scimHandler(permission string, fn func(w http.ResponseWriter, 
 		if !h.config.SCIMEnabled { http.NotFound(w, r); return }
 		value := r.Header.Get("Authorization")
 		if !strings.HasPrefix(value, "Bearer ") { w.Header().Set("WWW-Authenticate", "Bearer"); scimError(w, http.StatusUnauthorized, "", "bearer token required"); return }
-		account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+		account, permissions, err := h.serviceCredential(r, strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
 		if err != nil { w.Header().Set("WWW-Authenticate", "Bearer"); scimError(w, http.StatusUnauthorized, "", "invalid token"); return }
 		allowed := permission == ""
 		for _, p := range permissions { if p == permission { allowed = true } }

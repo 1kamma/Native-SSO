@@ -55,6 +55,7 @@ func TestSAMLSingleSignOnEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	if err := f.db.CreateGroup(ctx, admin.ID, "staff", "", ""); err != nil { t.Fatal(err) }
 	groups, _ := f.db.ListGroups(ctx)
 	if err := f.db.AddGroupMember(ctx, admin.ID, groups[0].ID, admin.ID, ""); err != nil { t.Fatal(err) }
@@ -116,6 +117,7 @@ func TestSAMLRejectsUnregisteredRequests(t *testing.T) {
 	ctx := context.Background()
 	admin, _ := f.db.UserByUsername(ctx, "admin")
 	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "persistent", ""); err != nil { t.Fatal(err) }
+f.publishTestApp("saml")
 	f.login()
 	get := func(req string) int { resp, _ := f.page("/saml/sso?" + url.Values{"SAMLRequest": {req}}.Encode()); return resp.StatusCode }
 	if code := get(authnRequest("_1", "https://evil.example/metadata", spACS, true)); code != http.StatusBadRequest { t.Errorf("unknown issuer: %d", code) }

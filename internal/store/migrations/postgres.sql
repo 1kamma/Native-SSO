@@ -538,7 +538,7 @@ CREATE TABLE IF NOT EXISTS session_settings (
     idle_timeout_minutes INTEGER NOT NULL DEFAULT 0 CHECK (idle_timeout_minutes = 0 OR idle_timeout_minutes BETWEEN 1 AND 10080),
     updated_at timestamptz NOT NULL DEFAULT NOW()
 );
-INSERT INTO session_settings(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+INSERT INTO session_settings(id,idle_timeout_minutes) VALUES (1,30) ON CONFLICT (id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS session_idle (
     session_hash bytea PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
     idle_reset_at timestamptz NOT NULL DEFAULT NOW()
@@ -608,3 +608,14 @@ CREATE TABLE IF NOT EXISTS user_directory_attributes (
     PRIMARY KEY (user_id, name, position)
 );
 INSERT INTO nativesso_schema(version) VALUES (53) ON CONFLICT (version) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS encryption_state (
+    id INTEGER PRIMARY KEY CHECK (id=1), key_check TEXT NOT NULL
+);
+INSERT INTO nativesso_schema(version) VALUES (54) ON CONFLICT (version) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS service_token_lifetime (
+ account_id TEXT PRIMARY KEY REFERENCES service_accounts(id) ON DELETE CASCADE,
+ issued_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, last_used_at timestamptz
+);
+INSERT INTO nativesso_schema(version) VALUES (55) ON CONFLICT (version) DO NOTHING;

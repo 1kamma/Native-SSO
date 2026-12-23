@@ -43,15 +43,22 @@ func TestSignVerifyApplyAndRollback(t *testing.T) {
 
 	// apply keeps the previous binary and swaps atomically
 	target := writeBinary(t, dir, "nativesso", "binary v1")
-	if err = Apply(newBin, m, "1.0.0", target, false); err != nil { t.Fatal(err) }
+	if Apply(target,m,"1.0.0",target,false)==nil{t.Fatal("accepted different bytes after verification")}
+ if err = Apply(newBin, m, "1.0.0", target, false); err != nil { t.Fatal(err) }
 	if got, _ := os.ReadFile(target); string(got) != "binary v2" { t.Errorf("target holds %q", got) }
 	if got, _ := os.ReadFile(target + ".previous"); string(got) != "binary v1" { t.Errorf("previous holds %q", got) }
 	if st, _ := os.Stat(target); st.Mode().Perm()&0o100 == 0 { t.Error("installed binary is not executable") }
 	if _, err = os.Stat(filepath.Join(dir, ".nativesso-update.tmp")); err == nil { t.Error("temp file left behind") }
 
-	if err = Rollback(target); err != nil { t.Fatal(err) }
+	pubFile:=writeBinary(t,dir,"public",pub)
+ if Rollback(target,pubFile)==nil{t.Fatal("unsigned rollback")}
+ prev:=target+".previous"
+ pm,ps,err:=Sign(prev,"1.0.0",runtime.GOOS,runtime.GOARCH,priv);if err!=nil{t.Fatal(err)}
+ writeBinary(t,dir,"nativesso.previous.manifest.json",string(pm))
+ writeBinary(t,dir,"nativesso.previous.manifest.sig",string(ps))
+ if err = Rollback(target,pubFile); err != nil { t.Fatal(err) }
 	if got, _ := os.ReadFile(target); string(got) != "binary v1" { t.Errorf("rollback restored %q", got) }
-	if err = Rollback(filepath.Join(dir, "never-installed")); err == nil { t.Error("rollback without a previous binary succeeded") }
+	if err = Rollback(filepath.Join(dir, "never-installed"),pubFile); err == nil { t.Error("rollback without a previous binary succeeded") }
 
 	// downgrade protection
 	oldBin := writeBinary(t, dir, "old", "binary v0.5")

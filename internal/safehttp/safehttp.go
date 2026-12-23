@@ -32,13 +32,30 @@ func blocked(ip netip.Addr, allowPrivate bool) bool {
 	return ip.IsPrivate() || cgnat.Contains(ip)
 }
 
+// egressAllowed applies blocked() and then, when NATIVESSO_HTTP_EGRESS_CIDRS holds a comma-separated list of
+// prefixes, requires the destination to lie inside one of them. An unparsable list refuses everything. A listed
+// prefix may cover private ranges (it is an explicit operator choice), but never link-local, unspecified or
+// multicast addresses.
+func egressAllowed(ip netip.Addr, allowPrivate bool, policy string) bool {
+	if strings.TrimSpace(policy) == "" { return !blocked(ip, allowPrivate) }
+	if blocked(ip, true) { return false }
+	ip = ip.Unmap().WithZone("")
+	allowed := false
+	for _, item := range strings.Split(policy, ",") {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(item))
+		if err != nil { return false }
+		if prefix.Contains(ip) { allowed = true }
+	}
+	return allowed
+}
+
 func dialer(allowPrivate bool) *net.Dialer {
 	return &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil { return err }
 		addr, perr := netip.ParseAddr(host)
 		if perr != nil { return fmt.Errorf("refusing to connect to %q", host) }
-		if blocked(addr, allowPrivate || AllowPrivateEgress()) { return fmt.Errorf("refusing to connect to %s", addr) }
+		if !egressAllowed(addr, allowPrivate || AllowPrivateEgress(), os.Getenv("NATIVESSO_HTTP_EGRESS_CIDRS")) { return fmt.Errorf("refusing to connect to %s", addr) }
 		return nil
 	}}
 }
