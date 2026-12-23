@@ -295,8 +295,8 @@ func (s *Store) SetSAMLAttributeMapping(ctx context.Context, actorID, spID, attr
 	attribute, value = strings.TrimSpace(attribute), strings.TrimSpace(value)
 	if !validSAMLAttributeName(attribute) { return fmt.Errorf("attribute name must be 1-256 characters without spaces or quotes") }
 	if !claimSources[source] { return fmt.Errorf("unknown attribute source") }
-	if source == "static" && value == "" { return fmt.Errorf("a static attribute needs a value") }
-	if source != "static" { value = "" }
+	value, err := mappingValue(source, value)
+	if err != nil { return err }
 	if _, err := s.SAMLServiceProvider(ctx, spID); err != nil { return fmt.Errorf("service provider not found") }
 	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO saml_attribute_mappings(sp_id,attribute,source,value) VALUES($1,$2,$3,$4) ON CONFLICT(sp_id,attribute) DO UPDATE SET source=excluded.source,value=excluded.value`), spID, attribute, source, value); err != nil { return err }
 	return s.Audit(ctx, actorID, "saml_sp.attribute_set", remote, map[string]any{"sp_id": spID, "attribute": attribute, "source": source})

@@ -220,7 +220,9 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 		GroupKind: strings.TrimSpace(r.FormValue("group_kind")), GroupExtraClasses: strings.TrimSpace(r.FormValue("group_extra_classes")), GroupExtraAttrs: strings.TrimSpace(r.FormValue("group_extra_attrs")),
 		HomeTemplate: strings.TrimSpace(r.FormValue("home_template")), LoginShell: strings.TrimSpace(r.FormValue("login_shell")), DefaultGID: defaultGID, FirstID: firstID,
 	}
-	source := domain.LDAPSource{
+	imports, err := ldapsource.ParseAttributeList(r.FormValue("import_attributes"))
+	if err != nil { return domain.LDAPSource{}, err }
+	source := domain.LDAPSource{ImportAttributes: imports,
 		Name: strings.TrimSpace(r.FormValue("name")), URL: strings.TrimSpace(r.FormValue("url")), StartTLS: r.FormValue("start_tls") == "true", Active: r.FormValue("active") == "true",
 		BaseDN: base, UserBaseDN: valueOr(r.FormValue("user_base_dn"), base), GroupBaseDN: valueOr(r.FormValue("group_base_dn"), base),
 		UserFilter: valueOr(r.FormValue("user_filter"), "(objectClass=inetOrgPerson)"), GroupFilter: valueOr(r.FormValue("group_filter"), "(objectClass=groupOfNames)"),

@@ -300,7 +300,7 @@ func hasScope(scopes, wanted string) bool {
 	return false
 }
 
-var claimSources = map[string]bool{"user_id": true, "username": true, "email": true, "display_name": true, "is_admin": true, "groups": true, "static": true}
+var claimSources = map[string]bool{"user_id": true, "username": true, "email": true, "display_name": true, "is_admin": true, "groups": true, "static": true, sourceDirectoryFirst: true, sourceDirectoryAll: true, sourceDirectoryDN: true}
 
 // reservedClaims cannot be overridden because relying parties validate them.
 var reservedClaims = map[string]bool{"iss": true, "sub": true, "aud": true, "exp": true, "iat": true, "nbf": true, "nonce": true, "auth_time": true, "azp": true, "at_hash": true, "c_hash": true, "jti": true}
@@ -324,9 +324,10 @@ func (s *Store) SetClaimMapping(ctx context.Context, actorID, clientID, claim, s
 	if claim == "" || len(claim) > 128 || strings.ContainsAny(claim, " \t\r\n") { return fmt.Errorf("claim name must be 1-128 characters without whitespace") }
 	if reservedClaims[claim] { return fmt.Errorf("claim %q is reserved", claim) }
 	if !claimSources[source] { return fmt.Errorf("unknown claim source %q", source) }
-	if source != "static" { value = "" } else if len(value) > 1024 { return fmt.Errorf("static value is too long") }
+	value, err := mappingValue(source, value)
+	if err != nil { return err }
 	if _, err := s.OIDCClient(ctx, clientID); err != nil { return fmt.Errorf("application not found") }
-	_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_claim_mappings(client_id,claim,source,value) VALUES($1,$2,$3,$4)
+	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_claim_mappings(client_id,claim,source,value) VALUES($1,$2,$3,$4)
 		ON CONFLICT (client_id,claim) DO UPDATE SET source=excluded.source, value=excluded.value`), clientID, claim, source, value)
 	if err == nil { _ = s.Audit(ctx, actorID, "oidc.claim_mapping_set", remote, map[string]any{"client_id": clientID, "claim": claim, "source": source}) }
 	return err
@@ -354,10 +355,14 @@ func (s *Store) ResolveClaims(ctx context.Context, user domain.User, clientID, s
 	if err = rows.Err(); err != nil { return nil, err }
 	claims := map[string]any{}
 	var groups []string
-	needGroups := hasScope(scope, "groups")
-	for _, m := range mappings { if m.Source == "groups" { needGroups = true } }
+	needGroups, needDirectory := hasScope(scope, "groups"), false
+	for _, m := range mappings { needGroups, needDirectory = needGroups || m.Source == "groups", needDirectory || usesDirectory(m.Source) }
 	if needGroups {
 		if groups, err = s.userGroupNames(ctx, user.ID); err != nil { return nil, err }
+	}
+	var directory []domain.DirectoryAttribute
+	if needDirectory {
+		if directory, err = s.UserDirectoryAttributes(ctx, user.ID); err != nil { return nil, err }
 	}
 	if hasScope(scope, "groups") { claims["groups"] = groups }
 	for _, m := range mappings {
@@ -369,6 +374,10 @@ func (s *Store) ResolveClaims(ctx context.Context, user domain.User, clientID, s
 		case "is_admin": claims[m.Claim] = user.IsAdmin
 		case "groups": claims[m.Claim] = groups
 		case "static": claims[m.Claim] = m.Value
+		// A directory value the user does not have leaves the claim out.
+		case sourceDirectoryFirst: if v := domain.DirectoryValues(directory, m.Value); len(v) > 0 { claims[m.Claim] = v[0] }
+		case sourceDirectoryAll: if v := domain.DirectoryValues(directory, m.Value); len(v) > 0 { claims[m.Claim] = v }
+		case sourceDirectoryDN: if v := domain.DirectoryValues(directory, "dn"); len(v) > 0 { claims[m.Claim] = v[0] }
 		}
 	}
 	return claims, nil

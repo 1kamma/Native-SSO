@@ -195,7 +195,14 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	groups, err := h.backend.UserGroupNames(r.Context(), session.User.ID)
 	if err != nil { h.internalError(w, err); return }
 	user := session.User
-	attrs, order := samlAttributes(user, groups, sp.Attributes)
+	var directory []domain.DirectoryAttribute
+	for _, m := range sp.Attributes {
+		if strings.HasPrefix(m.Source, "ldap_") {
+			if directory, err = h.backend.UserDirectoryAttributes(r.Context(), user.ID); err != nil { h.internalError(w, err); return }
+			break
+		}
+	}
+	attrs, order := samlAttributes(user, groups, directory, sp.Attributes)
 	nameID, format := user.ID, saml.NameIDPersistent
 	if sp.NameIDFormat == "email" {
 		if user.Email == "" { http.Error(w, "this account has no email address, which this service provider requires", http.StatusForbidden); return }
@@ -315,7 +322,7 @@ func (h *handler) oidcKeyImport(w http.ResponseWriter, r *http.Request) {
 // samlAttributes builds the attributes of an assertion. Without mappings the
 // default set is sent: uid, displayName, email and groups. With mappings only
 // the mapped attributes are sent; empty values are left out.
-func samlAttributes(user domain.User, groups []string, mappings []domain.SAMLAttributeMapping) (map[string][]string, []string) {
+func samlAttributes(user domain.User, groups []string, directory []domain.DirectoryAttribute, mappings []domain.SAMLAttributeMapping) (map[string][]string, []string) {
 	attrs := map[string][]string{}
 	var order []string
 	add := func(name string, values ...string) {
@@ -341,6 +348,9 @@ func samlAttributes(user domain.User, groups []string, mappings []domain.SAMLAtt
 		case "is_admin": add(m.Attribute, strconv.FormatBool(user.IsAdmin))
 		case "groups": add(m.Attribute, groups...)
 		case "static": add(m.Attribute, m.Value)
+		case "ldap_attribute": if v := domain.DirectoryValues(directory, m.Value); len(v) > 0 { add(m.Attribute, v[0]) }
+		case "ldap_attribute_all": add(m.Attribute, domain.DirectoryValues(directory, m.Value)...)
+		case "ldap_dn": add(m.Attribute, domain.DirectoryValues(directory, "dn")...)
 		}
 	}
 	return attrs, order
