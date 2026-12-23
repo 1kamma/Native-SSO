@@ -118,7 +118,13 @@ func (s *Store) invalidatePlaceholderPasswords(ctx context.Context) error {
 	rows.Close()
 	for _, a := range all {
 		if password.Verify(a.hash, placeholderPassword) {
-			if _, err = s.db.ExecContext(ctx, s.query(`UPDATE users SET password_hash=$1 WHERE id=$2`), unusablePasswordHash, a.id); err != nil { return err }
+			// Anyone could have signed in to this account, so whatever they hold (sessions, tokens) ends with the password.
+			tx, terr := s.db.BeginTx(ctx, nil)
+			if terr != nil { return terr }
+			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET password_hash=$1 WHERE id=$2`), unusablePasswordHash, a.id); err == nil { err = s.revokeUserCredentials(ctx, tx, a.id) }
+			if err == nil { err = tx.Commit() } else { tx.Rollback() }
+			if err != nil { return err }
+			_ = s.Audit(ctx, a.id, "security.placeholder_password_closed", "startup", map[string]any{})
 		}
 	}
 	return nil

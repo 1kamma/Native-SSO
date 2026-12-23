@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"nativesso/internal/domain"
 	"nativesso/internal/password"
@@ -32,6 +33,9 @@ func TestStartupClosesAccountsHoldingThePlaceholderHash(t *testing.T) {
 	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES('legacy-1','legacy','','Legacy',$1,true)`), legacy); err != nil { t.Fatal(err) }
 	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO external_scim_users(source_id,user_id,external_id) VALUES('s','legacy-1','x')`)); err != nil { t.Skipf("cannot seed link: %v", err) }
 	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err != nil { t.Fatalf("precondition: legacy account should accept the placeholder before migration: %v", err) }
+	token, _, err := database.CreateSession(ctx, "legacy-1", time.Hour, "127.0.0.1:1")
+	if err != nil { t.Fatal(err) }
 	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if _, err = database.Session(ctx, token); err == nil { t.Fatal("a session of the closed account survived") }
 	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err == nil { t.Fatal("account still accepts the placeholder password after startup") }
 }
