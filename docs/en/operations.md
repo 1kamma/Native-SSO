@@ -1,5 +1,10 @@
 # Operations guide
 
+## Upgrade to schema 54
+
+Read the [offline migration and release checklist](../HARDENING.md). Stop all roles, verify a backup, preserve the original encryption key separately and run `nativesso admin protect-secrets` once with that key. Restore PostgreSQL to a new empty database. Enroll an administrator factor, review access assignments and schedule service token replacement before the 90-day expiry.
+
+
 ## 1. Roles and services
 
 One binary, several commands (see `deploy/*.service` for hardened systemd units):
@@ -18,7 +23,7 @@ Run at least `server` and `worker`. `ldap` and `radius` are optional.
 1. Download the release binary for your architecture and verify it (see section 8).
 2. Run `nativesso setup` on the server; it initializes the database, generates secrets and an
    environment file, installs the binary and writes hardened systemd units. Open the printed
-   loopback URL, apply, then open `/setup` of the real service to create the first administrator.
+   loopback URL, apply, then run `nativesso admin create --username admin` locally with the service environment.
 3. For PostgreSQL create the role and database first; SQLite needs nothing.
 4. Put a TLS-terminating reverse proxy in front of `server` (or use your own certificates). Keep the original `Host` header and do not let the proxy rewrite redirects (nginx `proxy_redirect off`, Apache no `ProxyPassReverse`); see [reverse-proxy.md](reverse-proxy.md) section 6.
 
@@ -30,7 +35,7 @@ Run at least `server` and `worker`. `ldap` and `radius` are optional.
 | `NATIVESSO_ISSUER` | Public URL (must be HTTPS except loopback) | `http://127.0.0.1:8080` |
 | `NATIVESSO_DATABASE_DRIVER` | `postgres` or `sqlite` | `postgres` |
 | `NATIVESSO_DATABASE_URL` | Connection string | required (`file:nativesso.db` for SQLite) |
-| `NATIVESSO_ENCRYPTION_KEY` | base64 32-byte key: MFA secrets, software CA keys, signing-service tokens. **Same on all nodes, backed up separately** | unset |
+| `NATIVESSO_ENCRYPTION_KEY` | Required 32-byte key in base64 for all protected fields. **Same on all nodes, backed up separately** | unset |
 | `NATIVESSO_OIDC_ENABLED` | Enable the (experimental) OIDC provider | `false` |
 | `NATIVESSO_SAML_ENABLED` | Enable the SAML IdP and sources | `false` |
 | `NATIVESSO_SCIM_ENABLED` | Enable the SCIM provider | `false` |
@@ -61,7 +66,7 @@ nativesso version
   PostgreSQL uses `pg_dump`, which must be installed). Files are created `0600`, never overwritten,
   and verified.
 * `nativesso backup-verify FILE` checks integrity and schema version.
-* Restore: stop `server`/`worker`, `nativesso restore --from FILE --force`, start them. The old file is
+* Restore: stop all roles, `nativesso restore --from FILE --force`, start them. The old file is
   kept as `<db>.before-restore`. A backup from a newer schema is refused.
 * **A backup contains secrets** (signing keys, connector credentials, encrypted MFA data). Protect it like
   the database and keep `NATIVESSO_ENCRYPTION_KEY` in a *different* place. **Test restores regularly.**
@@ -77,16 +82,14 @@ nativesso version
 ## 7. High availability
 See `docs/HA.md`. In short: PostgreSQL, ≥2 `server` and ≥2 `worker`, load balancer on `/health/ready`,
 identical encryption key and issuer everywhere. NativeSSO does not provide database failover.
-Configuration caches (hosts, branding) refresh within ~5 seconds. Rolling upgrades are safe because
-schema changes are additive.
+Configuration caches (hosts, branding) refresh within ~5 seconds. Stop all roles for this upgrade.
 
 ## 8. Releases, updates, rollback
 * Verify downloaded binaries with the release checksums.
 * Offline sites: `nativesso update sign|verify|apply` with an Ed25519 key; `apply` keeps the previous
   binary as `<target>.previous`, refuses downgrades without `--allow-downgrade`, and does not restart
-  services (restart them yourself). `update rollback` restores it.
-* Schema migrations run automatically at start and are additive, so an older binary keeps working
-  against a newer schema.
+  services (restart them yourself). `update rollback --pubkey release.pub` requires the previous signed manifest and signature.
+* For rollback across schema 53 restore the matching pre-upgrade snapshot, key, and binary together.
 
 ## 9. Monitoring and logs
 * `GET /health/live` (process alive), `GET /health/ready` (database reachable → 200, else 503).

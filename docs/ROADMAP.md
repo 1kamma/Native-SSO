@@ -1,5 +1,8 @@
 # Roadmap
 
+> Historical milestone plan. For schema 54 behavior, rollout requirements and release gates see [the hardening guide](HARDENING.md). The production hold in [SECURITY.md](../SECURITY.md) remains in effect.
+
+
 ## Milestone 0 — foundation (included)
 
 - One static AMD64 or ARM64 binary

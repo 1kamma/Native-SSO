@@ -1,5 +1,8 @@
 # Tasks derived from ROADMAP.md
 
+> Historical milestone plan. For schema 54 behavior, rollout requirements and release gates see [the hardening guide](HARDENING.md). The production hold in [SECURITY.md](../SECURITY.md) remains in effect.
+
+
 Status is taken from the roadmap text only; verify against code before starting each task.
 
 ## Done
