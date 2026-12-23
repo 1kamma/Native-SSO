@@ -254,6 +254,8 @@ func (h *handler) userinfo(w http.ResponseWriter, r *http.Request) {
 	if err != nil { oauthError(w, http.StatusUnauthorized, "invalid_token", "token is invalid or expired"); return }
 	claims := map[string]any{}
 	if clientID, err := h.backend.AccessTokenClient(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))); err == nil {
+		// Removing a user's access to the application also stops its tokens from reading the profile.
+		if !h.tokenAccessAllowed(r, user.ID, clientID) { oauthError(w, http.StatusUnauthorized, "invalid_token", "the user no longer has access to this application"); return }
 		if extra, err := h.backend.ResolveClaims(r.Context(), user, clientID, scope); err == nil { for k, v := range extra { claims[k] = v } } else { h.internalError(w, err); return }
 	}
 	if protocol.ContainsScope(scope, "profile") { claims["preferred_username"] = user.Username; claims["name"] = user.DisplayName }

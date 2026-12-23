@@ -1,6 +1,8 @@
 package httpserver
 
 import (
+	"context"
+	"time"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -50,10 +52,34 @@ func trimSuffix(file, suffix string) (string, bool) { return strings.TrimSuffix(
 
 // ---- public revocation and trust endpoints ----
 
+const crlCacheLifetime = 5 * time.Minute
+
+type crlCacheEntry struct {
+	der []byte
+	at  time.Time
+}
+
+// cachedCRL serves a signed CRL for a few minutes. The endpoint is public and every signing decrypts the CA key
+// and takes the next CRL number; a revocation through the console clears the cache.
+func (h *handler) cachedCRL(ctx context.Context, caID string) ([]byte, error) {
+	h.crlMu.Lock()
+	if e, ok := h.crlCache[caID]; ok && time.Since(e.at) < crlCacheLifetime { h.crlMu.Unlock(); return e.der, nil }
+	h.crlMu.Unlock()
+	der, err := h.backend.GenerateCRL(ctx, caID)
+	if err != nil { return nil, err }
+	h.crlMu.Lock()
+	if h.crlCache == nil || len(h.crlCache) > 256 { h.crlCache = map[string]crlCacheEntry{} }
+	h.crlCache[caID] = crlCacheEntry{der, time.Now()}
+	h.crlMu.Unlock()
+	return der, nil
+}
+
+func (h *handler) clearCRLCache() { h.crlMu.Lock(); h.crlCache = nil; h.crlMu.Unlock() }
+
 func (h *handler) pkiCRL(w http.ResponseWriter, r *http.Request) {
 	id, ok := trimSuffix(r.PathValue("file"), ".crl")
 	if !ok { http.NotFound(w, r); return }
-	der, err := h.backend.GenerateCRL(r.Context(), id)
+	der, err := h.cachedCRL(r.Context(), id)
 	if err != nil { http.NotFound(w, r); return }
 	w.Header().Set("Content-Type", "application/pkix-crl")
 	w.Header().Set("Cache-Control", "public, max-age=300")
@@ -264,6 +290,7 @@ func (h *handler) pkiDownload(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) pkiRevoke(w http.ResponseWriter, r *http.Request) {
 	h.pkiAction(w, r, "pki.admin", "pki_certs.html", "/admin/pki/certificates", "Certificate revoked", func(s domain.Session) error {
+		defer h.clearCRLCache()
 		return h.backend.RevokeCertificate(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("reason"), r.RemoteAddr)
 	})
 }

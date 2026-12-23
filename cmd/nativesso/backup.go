@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/url"
+	"syscall"
 	"context"
 	"flag"
 	"fmt"
@@ -25,7 +27,25 @@ keys, connector credentials, encrypted MFA secrets): store them like the
 database itself, and keep NATIVESSO_ENCRYPTION_KEY separately; without it the
 MFA secrets in a restored backup cannot be read.`
 
+// pgCommand runs a PostgreSQL client tool against dsn without putting the password on the command line, where
+// every local user can read it in the process list: the password travels in PGPASSWORD instead.
+func pgCommand(ctx context.Context, tool, dsn string, args ...string) *exec.Cmd {
+	env := os.Environ()
+	if u, err := url.Parse(dsn); err == nil && u.User != nil {
+		if password, ok := u.User.Password(); ok {
+			env = append(env, "PGPASSWORD="+password)
+			u.User = url.User(u.User.Username())
+			dsn = u.String()
+		}
+	}
+	cmd := exec.CommandContext(ctx, tool, append([]string{"--dbname", dsn}, args...)...)
+	cmd.Env = env
+	return cmd
+}
+
 func runBackup(args []string) error {
+	// Backups hold every secret: nothing this command creates may be readable by others, even briefly.
+	syscall.Umask(0o077)
 	flags := flag.NewFlagSet("backup", flag.ContinueOnError)
 	to := flags.String("to", "", "destination file")
 	if err := flags.Parse(args); err != nil { return err }
@@ -35,7 +55,7 @@ func runBackup(args []string) error {
 	ctx := context.Background()
 	if cfg.DatabaseDriver == "postgres" {
 		if _, statErr := os.Stat(*to); statErr == nil { return fmt.Errorf("%s already exists", *to) }
-		cmd := exec.CommandContext(ctx, "pg_dump", "--format=custom", "--no-owner", "--file", *to, "--dbname", cfg.DatabaseURL)
+		cmd := pgCommand(ctx, "pg_dump", cfg.DatabaseURL, "--format=custom", "--no-owner", "--file", *to)
 		cmd.Stderr = os.Stderr
 		if err = cmd.Run(); err != nil { _ = os.Remove(*to); return fmt.Errorf("pg_dump failed: %w", err) }
 		_ = os.Chmod(*to, 0o600)
@@ -71,7 +91,7 @@ func runRestore(args []string) error {
 	if err != nil { return err }
 	ctx := context.Background()
 	if cfg.DatabaseDriver == "postgres" {
-		cmd := exec.CommandContext(ctx, "pg_restore", "--clean", "--if-exists", "--no-owner", "--dbname", cfg.DatabaseURL, *from)
+		cmd := pgCommand(ctx, "pg_restore", cfg.DatabaseURL, "--clean", "--if-exists", "--no-owner", *from)
 		cmd.Stderr = os.Stderr
 		if !*force { return fmt.Errorf("restoring over a PostgreSQL database replaces its contents; repeat with --force") }
 		if err = cmd.Run(); err != nil { return fmt.Errorf("pg_restore failed: %w", err) }

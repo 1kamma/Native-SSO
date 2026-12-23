@@ -95,45 +95,92 @@ func Verify(binaryPath string, manifestBytes, signature []byte, publicKey string
 	return m, nil
 }
 
-// Apply installs a verified binary at target. The current binary is kept as
-// target+".previous" for Rollback, and the swap is an atomic rename. Downgrades
+// Apply installs a verified binary at target. The binary is copied once into a
+// private temporary file in the target's directory while its digest is
+// computed, and only that copy (not the path that was verified earlier) is
+// checked against the signed manifest and installed, so the file cannot be
+// swapped between verification and installation. The current binary is kept as
+// target+".previous" (with its digest in target+".previous.sha256") for Rollback.
+// Downgrades, and any install over a build whose version cannot be compared,
 // need allowDowngrade. The caller must restart the services afterwards.
 func Apply(binaryPath string, m Manifest, currentVersion, target string, allowDowngrade bool) error {
-	if currentVersion != "" && versionPattern.MatchString(currentVersion) && compare(m.Version, currentVersion) < 0 && !allowDowngrade {
-		return fmt.Errorf("%s is older than the running %s; use --allow-downgrade to install it anyway", m.Version, currentVersion)
+	if !allowDowngrade {
+		if currentVersion != "" && !versionPattern.MatchString(currentVersion) {
+			return fmt.Errorf("the running build %q has no comparable version, so a downgrade cannot be ruled out; use --allow-downgrade to install anyway", currentVersion)
+		}
+		if currentVersion != "" && compare(m.Version, currentVersion) < 0 {
+			return fmt.Errorf("%s is older than the running %s; use --allow-downgrade to install it anyway", m.Version, currentVersion)
+		}
 	}
 	src, err := os.Open(binaryPath)
 	if err != nil { return err }
 	defer src.Close()
-	tmp := filepath.Join(filepath.Dir(target), ".nativesso-update.tmp")
-	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	dst, err := os.CreateTemp(filepath.Dir(target), ".nativesso-update-*")
 	if err != nil { return err }
-	if _, err = io.Copy(dst, src); err != nil { dst.Close(); os.Remove(tmp); return err }
-	if err = dst.Sync(); err != nil { dst.Close(); os.Remove(tmp); return err }
-	if err = dst.Close(); err != nil { os.Remove(tmp); return err }
+	tmp := dst.Name()
+	h := sha256.New()
+	size, err := io.Copy(io.MultiWriter(dst, h), src)
+	if err == nil && (size != m.Size || hex.EncodeToString(h.Sum(nil)) != m.SHA256) { err = fmt.Errorf("the binary does not match the signed manifest (changed after verification)") }
+	if err == nil { err = dst.Chmod(0o755) }
+	if err == nil { err = dst.Sync() }
+	if cerr := dst.Close(); err == nil { err = cerr }
+	if err != nil { os.Remove(tmp); return err }
 	if _, statErr := os.Stat(target); statErr == nil {
-		if err = copyFile(target, target+".previous"); err != nil { os.Remove(tmp); return fmt.Errorf("could not keep the previous binary: %w", err) }
+		if err = keepPrevious(target); err != nil { os.Remove(tmp); return fmt.Errorf("could not keep the previous binary: %w", err) }
 	}
 	if err = os.Rename(tmp, target); err != nil { os.Remove(tmp); return err }
 	return nil
 }
 
-// Rollback restores the binary saved by the last Apply.
+// keepPrevious saves the current binary beside target and records its digest.
+func keepPrevious(target string) error {
+	digest, err := copyFile(target, target+".previous")
+	if err != nil { return err }
+	return writeFileAtomic(target+".previous.sha256", []byte(digest+"\n"), 0o644)
+}
+
+// Rollback restores the binary saved by the last Apply, after checking it still
+// has the digest recorded then.
 func Rollback(target string) error {
 	prev := target + ".previous"
 	if _, err := os.Stat(prev); err != nil { return fmt.Errorf("there is no previous binary at %s", prev) }
+	want, err := os.ReadFile(prev + ".sha256")
+	if err != nil { return fmt.Errorf("the previous binary has no recorded digest, so it cannot be trusted: %w", err) }
 	tmp := target + ".rollback.tmp"
-	if err := copyFile(prev, tmp); err != nil { return err }
+	_ = os.Remove(tmp)
+	digest, err := copyFile(prev, tmp)
+	if err != nil { return err }
+	if digest != strings.TrimSpace(string(want)) { os.Remove(tmp); return fmt.Errorf("the previous binary was modified since it was saved") }
 	if err := os.Chmod(tmp, 0o755); err != nil { os.Remove(tmp); return err }
 	return os.Rename(tmp, target)
 }
 
-func copyFile(from, to string) error {
+// writeFileAtomic writes through a new file and renames it, never following a link at path.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".nativesso-tmp-*")
+	if err != nil { return err }
+	name := f.Name()
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil { err = cerr }
+	if err == nil { err = os.Chmod(name, mode) }
+	if err == nil { err = os.Rename(name, path) }
+	if err != nil { os.Remove(name) }
+	return err
+}
+
+// copyFile copies from to a new file at to (replacing any file or link there) and returns the SHA-256 of the data.
+func copyFile(from, to string) (string, error) {
 	src, err := os.Open(from)
-	if err != nil { return err }
+	if err != nil { return "", err }
 	defer src.Close()
-	dst, err := os.OpenFile(to, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil { return err }
-	if _, err = io.Copy(dst, src); err != nil { dst.Close(); return err }
-	return dst.Close()
+	dst, err := os.CreateTemp(filepath.Dir(to), ".nativesso-copy-*")
+	if err != nil { return "", err }
+	name := dst.Name()
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(dst, h), src)
+	if cerr := dst.Close(); err == nil { err = cerr }
+	if err == nil { err = os.Chmod(name, 0o755) }
+	if err == nil { err = os.Rename(name, to) }
+	if err != nil { os.Remove(name); return "", err }
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

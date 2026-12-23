@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/password"
 	"nativesso/internal/socialoidc"
 )
 
@@ -21,4 +22,16 @@ func TestProvisionedUsersCannotSignInWithPlaceholderPassword(t *testing.T) {
 	for _, guess := range []string{"not-a-real-user-password", "anything at all 123"} {
 		if _, err = database.Authenticate(ctx, user.Username, guess); err == nil { t.Fatalf("social-provisioned user %q signed in with %q", user.Username, guess) }
 	}
+}
+
+func TestStartupClosesAccountsHoldingThePlaceholderHash(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "placeholder-legacy")
+	legacy, err := password.Hash(placeholderPassword)
+	if err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES('legacy-1','legacy','','Legacy',$1,true)`), legacy); err != nil { t.Fatal(err) }
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO external_scim_users(source_id,user_id,external_id) VALUES('s','legacy-1','x')`)); err != nil { t.Skipf("cannot seed link: %v", err) }
+	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err != nil { t.Fatalf("precondition: legacy account should accept the placeholder before migration: %v", err) }
+	if err = database.Migrate(ctx); err != nil { t.Fatal(err) }
+	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err == nil { t.Fatal("account still accepts the placeholder password after startup") }
 }

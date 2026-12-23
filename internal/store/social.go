@@ -149,6 +149,18 @@ func socialUsername(c socialoidc.Claims) string {
 	return base
 }
 
+// emailInUse reports whether another account already has this address. Accounts created on first sign-in
+// must not share an email with an existing one, or applications that identify people by email would
+// confuse them.
+func emailInUse(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, s *Store, email string) (bool, error) {
+	if strings.TrimSpace(email) == "" { return false, nil }
+	var n int
+	err := q.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(email)=lower($1)`), email).Scan(&n)
+	return n > 0, err
+}
+
 func emailDomainAllowed(domains, email string, verified bool) bool {
 	if domains == "" { return true }
 	_, host, ok := strings.Cut(strings.ToLower(email), "@")
@@ -175,10 +187,14 @@ func (s *Store) SocialSignIn(ctx context.Context, src domain.SocialSource, c soc
 	if err != sql.ErrNoRows { return domain.User{}, err }
 	if !src.AllowCreate { return domain.User{}, ErrSocialUnlinked }
 	if !emailDomainAllowed(src.AllowedDomains, c.Email, c.EmailVerified) { return domain.User{}, ErrSocialDenied }
+	// An address the provider did not verify is not stored: applications may use the email as the user's identity.
+	if !c.EmailVerified { c.Email = "" }
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil { return domain.User{}, err }
 	defer tx.Rollback()
+	// If another account already has the address, the new account is created without it: an email is never shared.
+	if taken, terr := emailInUse(ctx, tx, s, c.Email); terr != nil { return domain.User{}, terr } else if taken { c.Email = "" }
 	id, err := randomUUID()
 	if err != nil { return domain.User{}, err }
 	base := socialUsername(c)

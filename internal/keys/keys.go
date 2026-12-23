@@ -62,7 +62,11 @@ func For(pub crypto.PublicKey) (Algorithm, error) {
 }
 
 // CheckPublic reports whether a public key (for example a certificate's) is of a supported kind.
-func CheckPublic(pub crypto.PublicKey) error { _, err := For(pub); return err }
+func CheckPublic(pub crypto.PublicKey) error {
+	if k, ok := pub.(*rsa.PublicKey); ok && k.N.BitLen() < MinRSABits { return fmt.Errorf("the RSA key must be at least %d bits", MinRSABits) }
+	_, err := For(pub)
+	return err
+}
 
 // Describe names a key for display, for example "RSA 2048", "ECDSA P-384" or "Ed25519".
 func Describe(pub crypto.PublicKey) string {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -55,12 +56,22 @@ func Open(ctx context.Context, dialect, databaseURL string) (*Store, error) {
 		db.SetMaxIdleConns(5)
 	}
 	if err = db.PingContext(ctx); err != nil { db.Close(); return nil, err }
+	if dialect == "sqlite" { restrictSQLiteFiles(databaseURL) }
 	// The timing-equalising hash is made from a random value, never from a string an attacker could know.
 	secret, err := randomToken(32)
 	if err != nil { db.Close(); return nil, err }
 	dummyHash, err := password.Hash(secret)
 	if err != nil { db.Close(); return nil, err }
 	return &Store{db: db, dialect: dialect, dummyHash: dummyHash}, nil
+}
+
+// restrictSQLiteFiles makes the database file readable by its owner only: it holds password hashes and,
+// until every secret is encrypted, signing keys. SQLite gives the -wal and -shm files the same mode.
+func restrictSQLiteFiles(url string) {
+	path := strings.TrimPrefix(url, "file:")
+	if i := strings.IndexAny(path, "?#"); i >= 0 { path = path[:i] }
+	if path == "" || path == ":memory:" || strings.HasPrefix(path, "//") { return }
+	for _, suffix := range []string{"", "-wal", "-shm"} { _ = os.Chmod(path+suffix, 0o600) }
 }
 
 func (s *Store) Close() { _ = s.db.Close() }
@@ -90,14 +101,16 @@ const unusablePasswordHash = "!"
 // the source, so any account still holding that hash is closed.
 const placeholderPassword = "not-a-real-user-password"
 
-// invalidatePlaceholderPasswords runs once per database. Earlier versions gave every federated, SCIM and
-// directory-synchronized account a hash of a public string, which let anyone sign in to such an account locally.
+// invalidatePlaceholderPasswords closes accounts that still hold the hash of the public placeholder. Earlier
+// versions gave every federated, SCIM and directory-synchronized account that hash, which let anyone sign in to
+// such an account locally. Only accounts that came from an external system are examined, and each is closed once,
+// so after the first start this touches (almost) nothing.
 func (s *Store) invalidatePlaceholderPasswords(ctx context.Context) error {
-	const marker = 1001
-	var done int
-	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM nativesso_schema WHERE version=$1`), marker).Scan(&done); err != nil { return err }
-	if done > 0 { return nil }
-	rows, err := s.db.QueryContext(ctx, `SELECT id,password_hash FROM users WHERE password_hash<>'!'`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,password_hash FROM users WHERE password_hash<>'!' AND (
+		id IN (SELECT user_id FROM social_identities WHERE provisioned=`+s.boolLiteral(true)+`)
+		OR id IN (SELECT user_id FROM saml_identities WHERE provisioned=`+s.boolLiteral(true)+`)
+		OR id IN (SELECT user_id FROM external_ldap_users) OR id IN (SELECT user_id FROM external_radius_users)
+		OR id IN (SELECT user_id FROM external_scim_users) OR id IN (SELECT resource_id FROM scim_provisioned WHERE kind='user'))`)
 	if err != nil { return err }
 	type account struct{ id, hash string }
 	var all []account
@@ -108,8 +121,7 @@ func (s *Store) invalidatePlaceholderPasswords(ctx context.Context) error {
 			if _, err = s.db.ExecContext(ctx, s.query(`UPDATE users SET password_hash=$1 WHERE id=$2`), unusablePasswordHash, a.id); err != nil { return err }
 		}
 	}
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO nativesso_schema(version) VALUES($1) ON CONFLICT (version) DO NOTHING`), marker)
-	return err
+	return nil
 }
 
 // backfillLDAPUserStates runs once, when a database first gets the ldap_user_states table. Every LDAP user that

@@ -146,7 +146,8 @@ func VerifyAssertion(assertion Assertion, credential Credential, expectedChallen
 	clientHash := sha256.Sum256(assertion.ClientData)
 	signed := append(append([]byte(nil), assertion.AuthenticatorData...), clientHash[:]...)
 	if err = verifySignature(credential.PublicKey, credential.Algorithm, signed, assertion.Signature); err != nil { return 0, err }
-	if credential.SignCount != 0 && parsed.SignCount != 0 && parsed.SignCount <= credential.SignCount { return 0, fmt.Errorf("passkey signature counter did not advance") }
+	// A counter that drops to zero after having advanced is as suspect as one that fails to advance (cloned authenticator).
+	if credential.SignCount != 0 && parsed.SignCount <= credential.SignCount { return 0, fmt.Errorf("passkey signature counter did not advance") }
 	return parsed.SignCount, nil
 }
 

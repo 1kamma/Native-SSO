@@ -326,6 +326,8 @@ type handler struct {
 	templates *template.Template
 	mux       *http.ServeMux
 	limiter   *rateLimiter
+	crlMu     sync.Mutex
+	crlCache  map[string]crlCacheEntry
 	setupToken string
 }
 

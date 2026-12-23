@@ -123,6 +123,8 @@ func (s *Store) SAMLSourceSignIn(ctx context.Context, src domain.SAMLSource, res
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil { return domain.User{}, err }
 	defer tx.Rollback()
+	// If another account already has the address, the new account is created without it: an email is never shared.
+	if taken, terr := emailInUse(ctx, tx, s, claims.Email); terr != nil { return domain.User{}, terr } else if taken { claims.Email = "" }
 	id, err := randomUUID()
 	if err != nil { return domain.User{}, err }
 	base := socialUsername(claims)
