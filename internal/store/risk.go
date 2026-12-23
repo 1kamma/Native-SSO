@@ -86,3 +86,12 @@ func (s *Store) RecordLoginSuccess(ctx context.Context, userID, username, email,
 	}
 	return nil
 }
+
+// serviceLoginBlocked reports whether password checks made outside the web
+// sign-in (LDAP, RADIUS, re-verification) must be refused: the username has
+// collected maxFailuresPerUser failures from anywhere in the risk window.
+func (s *Store) serviceLoginBlocked(ctx context.Context, username string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND success=false AND occurred_at>$2`), strings.ToLower(strings.TrimSpace(username)), time.Now().UTC().Add(-riskWindow)).Scan(&n)
+	return n >= maxFailuresPerUser, err
+}

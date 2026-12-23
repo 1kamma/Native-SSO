@@ -36,6 +36,10 @@ func (h *handler) proxyAppForHost(r *http.Request, host string) (domain.ProxyApp
 	found := err == nil
 	if err != nil && err != sql.ErrNoRows { return domain.ProxyApp{}, false }
 	h.proxyMu.Lock()
+	if len(h.proxyHosts) >= 1000 {
+		for k, e := range h.proxyHosts { if time.Now().After(e.expires) { delete(h.proxyHosts, k) } }
+		if len(h.proxyHosts) >= 1000 { h.proxyHosts = map[string]proxyHostEntry{} }
+	}
 	h.proxyHosts[host] = proxyHostEntry{app, found, time.Now().Add(proxyHostTTL)}
 	h.proxyMu.Unlock()
 	return app, found
@@ -45,6 +49,8 @@ func (h *handler) clearProxyCache() { h.proxyMu.Lock(); h.proxyHosts = map[strin
 
 // forwardedHost is the host the browser asked for, as reported by the proxy.
 func forwardedHost(r *http.Request) string {
+	// Only a trusted proxy may say which host the browser asked for.
+	if trusted, _ := r.Context().Value(trustedPeerKey{}).(bool); !trusted { return r.Host }
 	if v := r.Header.Get("X-Forwarded-Host"); v != "" { return strings.TrimSpace(strings.Split(v, ",")[0]) }
 	// ingress-nginx and some others describe the original request in X-Original-URL instead
 	if v := r.Header.Get("X-Original-Url"); v != "" { if u, err := url.Parse(v); err == nil && u.Host != "" { return u.Host } }
@@ -240,6 +246,10 @@ func (h *handler) serveProxy(w http.ResponseWriter, r *http.Request, app domain.
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { http.Error(w, "the application is unavailable", http.StatusBadGateway) },
 	}
+	// The server-wide read/write deadlines suit pages, not proxied uploads, downloads and streams.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 	proxy.ServeHTTP(w, r)
 }
 

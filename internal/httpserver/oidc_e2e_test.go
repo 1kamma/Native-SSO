@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"net/netip"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -55,7 +56,7 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(f.server.Close)
 	f.issuer = f.server.URL
-	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, SAMLEnabled: true, SCIMEnabled: true, DatabaseDriver: "sqlite", SMTPHost: "smtp.example.com"}, database)
+	handler = New(config.Config{Issuer: f.issuer, OIDCEnabled: true, SAMLEnabled: true, SCIMEnabled: true, DatabaseDriver: "sqlite", SMTPHost: "smtp.example.com", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}, database)
 	jar, _ := cookiejar.New(nil)
 	f.http = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return f

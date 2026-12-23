@@ -71,7 +71,25 @@ func (s *Store) ActivateTOTP(ctx context.Context, userID, code, remote string) (
 	return recovery, nil
 }
 
+// VerifySecondFactor checks a TOTP or recovery code. Failures are counted per
+// user: after maxSecondFactorFailures in the risk window every attempt is
+// refused (even a correct code), which stops guessing the six-digit code.
 func (s *Store) VerifySecondFactor(ctx context.Context, userID, value string) error {
+	if blocked, err := s.secondFactorBlocked(ctx, userID); err != nil || blocked { return fmt.Errorf("too many failed verification attempts; try again later") }
+	err := s.verifySecondFactor(ctx, userID, value)
+	if err != nil { _, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,user_id,ip,success,occurred_at) VALUES($1,$2,'mfa',false,$3)`), "mfa:"+userID, userID, time.Now().UTC()) }
+	return err
+}
+
+const maxSecondFactorFailures = 10
+
+func (s *Store) secondFactorBlocked(ctx context.Context, userID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND success=false AND occurred_at>$2`), "mfa:"+userID, time.Now().UTC().Add(-riskWindow)).Scan(&n)
+	return n >= maxSecondFactorFailures, err
+}
+
+func (s *Store) verifySecondFactor(ctx context.Context, userID, value string) error {
 	var ciphertext, nonce []byte; var lastCounter int64
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT totp_ciphertext,totp_nonce,last_counter FROM user_mfa WHERE user_id=$1 AND enabled=true`), userID).Scan(&ciphertext, &nonce, &lastCounter)
 	if err != nil { return fmt.Errorf("invalid verification code") }

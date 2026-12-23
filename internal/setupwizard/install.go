@@ -87,6 +87,9 @@ func installUnits(values form, services []string) error {
 }
 
 func systemdUnit(role string, values form) string {
+	// Only the LDAP role may need a privileged port (636/389); the others listen on high ports behind a proxy.
+	capabilities := "CapabilityBoundingSet=\n"
+	if role == "ldap" { capabilities = "AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\n" }
 	description := map[string]string{"server":"NativeSSO web server", "worker":"NativeSSO scheduled worker", "ldap":"NativeSSO LDAP server", "radius":"NativeSSO RADIUS server"}[role]
 	return fmt.Sprintf(`[Unit]
 Description=%s
@@ -111,12 +114,23 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+StateDirectoryMode=0700
+%s
 [Install]
 WantedBy=multi-user.target
-`, description, values.ServiceUser, strconv.Quote(values.EnvironmentPath), values.BinaryPath, role)
+`, description, values.ServiceUser, strconv.Quote(values.EnvironmentPath), values.BinaryPath, role, capabilities)
 }
 
 func configureServices(services []string, start bool) error {

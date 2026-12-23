@@ -29,6 +29,8 @@ type Config struct {
 	RADIUSSecret string
 	RADIUSAllowedNetwork string
 	EncryptionKey []byte
+	// SetupToken, when set, is the token /setup demands before the first administrator exists; otherwise one is generated and logged.
+	SetupToken string
 	// TrustedProxies are the peers whose forwarding headers (client IP, client certificate) are believed.
 	TrustedProxies []netip.Prefix
 	SMTPHost, SMTPPort, SMTPUsername, SMTPPassword, SMTPFrom, SMTPTLSMode string
@@ -86,6 +88,7 @@ func Load() (Config, error) {
 		if err != nil || len(decoded) != 32 { return Config{}, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY must be a base64-encoded 32-byte key") }
 		cfg.EncryptionKey = decoded
 	}
+	cfg.SetupToken = strings.TrimSpace(os.Getenv("NATIVESSO_SETUP_TOKEN"))
 	cfg.SMTPHost, cfg.SMTPPort = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_HOST")), getenv("NATIVESSO_SMTP_PORT", "587")
 	cfg.SMTPUsername, cfg.SMTPPassword = os.Getenv("NATIVESSO_SMTP_USERNAME"), os.Getenv("NATIVESSO_SMTP_PASSWORD")
 	cfg.SMTPFrom, cfg.SMTPTLSMode = strings.TrimSpace(os.Getenv("NATIVESSO_SMTP_FROM")), strings.ToLower(getenv("NATIVESSO_SMTP_TLS", "starttls"))

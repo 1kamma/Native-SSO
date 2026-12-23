@@ -45,6 +45,10 @@ func (h *handler) brandFor(ctx context.Context, host string) domain.Brand {
 	b, err := h.backend.BrandForHost(ctx, host)
 	if err != nil { b = domain.Brand{Name: "NativeSSO", Accent: "#776cff"} }
 	brands.mu.Lock()
+	if len(brands.entries) >= 1000 {
+		for k, e := range brands.entries { if time.Now().After(e.expires) { delete(brands.entries, k) } }
+		if len(brands.entries) >= 1000 { brands.entries = map[string]brandEntry{} }
+	}
 	brands.entries[host] = brandEntry{b, time.Now().Add(5 * time.Second)}
 	brands.mu.Unlock()
 	return b

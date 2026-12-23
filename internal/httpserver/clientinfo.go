@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/netip"
@@ -22,6 +23,7 @@ func clientInfo(trusted []netip.Prefix, next http.Handler) http.Handler {
 		meta := map[string]string{}
 		if ua := clean(r.UserAgent(), 256); ua != "" { meta["user_agent"] = ua }
 		if isTrusted(trusted, peer) {
+			r = r.WithContext(context.WithValue(r.Context(), trustedPeerKey{}, true))
 			if ip := forwardedClient(trusted, r); ip.IsValid() && ip != peer {
 				meta["peer"] = peer.String()
 				r.RemoteAddr = net.JoinHostPort(ip.String(), port)
@@ -39,6 +41,9 @@ func clientInfo(trusted []netip.Prefix, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(store.WithRequestMeta(r.Context(), meta)))
 	})
 }
+
+// trustedPeerKey marks requests whose TCP peer is a configured trusted proxy.
+type trustedPeerKey struct{}
 
 func splitPeer(remote string) (netip.Addr, string) {
 	host, port, err := net.SplitHostPort(remote)

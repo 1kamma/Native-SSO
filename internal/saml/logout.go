@@ -78,7 +78,14 @@ func ParseCertificate(certPEM string) (*x509.Certificate, error) {
 func VerifyRedirectSignature(rawQuery string, cert *x509.Certificate) error {
 	values := map[string]string{}
 	for _, pair := range strings.Split(rawQuery, "&") {
-		if k, v, ok := strings.Cut(pair, "="); ok { values[k] = v }
+		if k, v, ok := strings.Cut(pair, "="); ok {
+			// A repeated parameter would let the signed copy and the copy the handler reads differ.
+			switch k {
+			case "SAMLRequest", "SAMLResponse", "RelayState", "SigAlg", "Signature":
+				if _, dup := values[k]; dup { return fmt.Errorf("the parameter %s is repeated", k) }
+			}
+			values[k] = v
+		}
 	}
 	sigAlg, _ := url.QueryUnescape(values["SigAlg"])
 	alg, known := keys.ByXML(sigAlg)
