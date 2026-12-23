@@ -192,7 +192,7 @@ func (s *Store) SocialSignIn(ctx context.Context, src domain.SocialSource, c soc
 	}
 	display := c.Name
 	if display == "" { display = username }
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), id, username, c.Email, display, s.dummyHash); err != nil { return domain.User{}, err }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), id, username, c.Email, display, unusablePasswordHash); err != nil { return domain.User{}, err }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO social_identities(source_id,subject,user_id,email,provisioned) VALUES($1,$2,$3,$4,true)`), src.ID, c.Subject, id, c.Email); err != nil { return domain.User{}, err }
 	if err = tx.Commit(); err != nil { return domain.User{}, err }
 	_ = s.Audit(ctx, id, "social.user_created", remote, map[string]any{"source": src.Name})

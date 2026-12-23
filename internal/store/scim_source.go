@@ -106,7 +106,7 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 			if !u.Active { continue }
 			if clash > 0 { skipped++; continue }
 			if userID, err = randomUUID(); err != nil { return "", err }
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, u.UserName, u.Email, u.DisplayName, s.dummyHash); err != nil { return "", err }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, u.UserName, u.Email, u.DisplayName, unusablePasswordHash); err != nil { return "", err }
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_scim_users(source_id,external_id,user_id) VALUES($1,$2,$3)`), sourceID, u.ID, userID); err != nil { return "", err }
 		} else {
 			username := u.UserName

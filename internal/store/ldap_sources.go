@@ -82,7 +82,7 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 			if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1)`), username).Scan(&count); err != nil { return err }
 			if count != 0 { return fmt.Errorf("cannot import LDAP user %q because a local username already exists", username) }
 			userID, err = randomUUID(); if err != nil { return err }
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, username, user.Email, user.DisplayName, s.dummyHash); err != nil { return err }
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, username, user.Email, user.DisplayName, unusablePasswordHash); err != nil { return err }
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES($1,$2,$3)`), sourceID, dn, userID); err != nil { return err }
 		} else {
 			// The account's enabled state is not touched here: an administrator who disabled a user keeps them disabled.

@@ -136,7 +136,7 @@ func (s *Store) SAMLSourceSignIn(ctx context.Context, src domain.SAMLSource, res
 	}
 	display := claims.Name
 	if display == "" { display = username }
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), id, username, claims.Email, display, s.dummyHash); err != nil { return domain.User{}, err }
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), id, username, claims.Email, display, unusablePasswordHash); err != nil { return domain.User{}, err }
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO saml_identities(source_id,name_id,user_id,email,provisioned) VALUES($1,$2,$3,$4,true)`), src.ID, nameID, id, claims.Email); err != nil { return domain.User{}, err }
 	if err = tx.Commit(); err != nil { return domain.User{}, err }
 	_ = s.Audit(ctx, id, "saml_source.user_created", remote, map[string]any{"source": src.Name})
