@@ -31,6 +31,7 @@ type Store struct {
 	db                 *sql.DB
 	dialect            string
 	dummyHash          string
+	timingFloor        time.Duration
 	encryptionKey      []byte
 	publicBaseURL      string
 	releaseMaintenance func()
@@ -276,6 +277,22 @@ func (s *Store) CreateInitialAdmin(ctx context.Context, username, email, display
 	return tx.Commit()
 }
 
+// SetTimingFloor sets the least time a password check takes (see config.Config.TimingFloor).
+func (s *Store) SetTimingFloor(d time.Duration) { s.timingFloor = d }
+
+// padTo waits until the floor has passed since start, so a check that was quick (an unknown user, a local account) does
+// not answer measurably sooner than one that needed the directory. It gives up with the context.
+func (s *Store) padTo(ctx context.Context, start time.Time) {
+	if wait := s.timingFloor - time.Since(start); wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+}
+
 func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) (domain.User, error) {
 	// Non-web callers (LDAP, RADIUS, account re-verification) share one failure
 	// budget per username, so guessing there cannot bypass the web lockout.
@@ -299,6 +316,13 @@ func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) 
 // follow-up question: when an external RADIUS source answers with an
 // Access-Challenge it returns the challenge instead of a user.
 func (s *Store) AuthenticateInteractive(ctx context.Context, username, rawPassword string) (domain.User, *domain.RADIUSChallenge, error) {
+	start := time.Now()
+	user, challenge, err := s.authenticateInteractive(ctx, username, rawPassword)
+	s.padTo(ctx, start)
+	return user, challenge, err
+}
+
+func (s *Store) authenticateInteractive(ctx context.Context, username, rawPassword string) (domain.User, *domain.RADIUSChallenge, error) {
 	var user domain.User
 	var hash string
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,username,email,display_name,is_admin,active,created_at,password_hash FROM users WHERE lower(username)=lower($1)`), username).

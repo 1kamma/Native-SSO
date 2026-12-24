@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"testing"
+	"time"
 
 	"nativesso/internal/domain"
 )
@@ -132,5 +133,25 @@ func TestValidateDatabaseTLS(t *testing.T) {
 	}
 	if err := ValidateDatabaseTLS("postgres://u:p@db.example.com/db", "true"); err != nil {
 		t.Errorf("the explicit override was ignored: %v", err)
+	}
+}
+
+func TestTimingFloorSetting(t *testing.T) {
+	t.Setenv("NATIVESSO_ISSUER", "https://sso.example.com")
+	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://localhost/test")
+	t.Setenv("NATIVESSO_TIMING_FLOOR_MS", "")
+	cfg, err := Load()
+	if err != nil || cfg.TimingFloor != 500*time.Millisecond {
+		t.Fatalf("default: %v %v", cfg.TimingFloor, err)
+	}
+	t.Setenv("NATIVESSO_TIMING_FLOOR_MS", "0")
+	if cfg, err = Load(); err != nil || cfg.TimingFloor != 0 {
+		t.Errorf("off: %v %v", cfg.TimingFloor, err)
+	}
+	for _, bad := range []string{"-1", "5001", "fast"} {
+		t.Setenv("NATIVESSO_TIMING_FLOOR_MS", bad)
+		if _, err = Load(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

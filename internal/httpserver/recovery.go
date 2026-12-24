@@ -35,7 +35,17 @@ func (h *handler) forgotPost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid CSRF token", http.StatusBadRequest)
 		return
 	}
-	if err := h.backend.RequestPasswordReset(r.Context(), r.FormValue("identifier"), h.config.Issuer, r.RemoteAddr); err != nil {
+	// An account that exists costs a lookup, a token and a queued email; one that does not costs less. The answer waits
+	// until a fixed time has passed so the difference cannot be measured.
+	started := time.Now()
+	err := h.backend.RequestPasswordReset(r.Context(), r.FormValue("identifier"), h.config.Issuer, r.RemoteAddr)
+	if wait := h.config.TimingFloor - time.Since(started); wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-r.Context().Done():
+		}
+	}
+	if err != nil {
 		h.internalError(w, err)
 		return
 	}

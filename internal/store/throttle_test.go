@@ -288,3 +288,33 @@ func TestPrivateEgressWarningMatchesTheFilter(t *testing.T) {
 		}
 	}
 }
+
+// A-17: a password check takes at least the timing floor, however quickly the answer is known.
+func TestPasswordChecksTakeAtLeastTheTimingFloor(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "timing-floor")
+	database.SetTimingFloor(300 * time.Millisecond)
+	for name, run := range map[string]func(){
+		"an unknown user":  func() { database.AuthenticateInteractive(ctx, "nobody-at-all", "whatever password") },
+		"a wrong password": func() { database.AuthenticateInteractive(ctx, "admin", "wrong password entirely") },
+		"the right one":    func() { database.AuthenticateInteractive(ctx, "admin", "correct horse battery staple") },
+		"a service bind":   func() { database.Authenticate(ctx, "admin", "correct horse battery staple") },
+		"a disabled floor": func() {},
+	} {
+		start := time.Now()
+		run()
+		took := time.Since(start)
+		if name == "a disabled floor" {
+			continue
+		}
+		if took < 290*time.Millisecond {
+			t.Errorf("%s was answered in %v, below the floor", name, took)
+		}
+	}
+	database.SetTimingFloor(0)
+	start := time.Now()
+	database.AuthenticateInteractive(ctx, "nobody-at-all", "whatever password")
+	if time.Since(start) > 280*time.Millisecond {
+		t.Error("with the floor off a check was still delayed")
+	}
+}

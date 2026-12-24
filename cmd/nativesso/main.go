@@ -285,6 +285,7 @@ func openLockedDatabase(ctx context.Context, cfg config.Config, maintenance bool
 		return nil, err
 	}
 	database.SetEncryptionKey(cfg.EncryptionKey)
+	database.SetTimingFloor(cfg.TimingFloor)
 	if err = database.Migrate(ctx); err != nil {
 		database.Close()
 		return nil, fmt.Errorf("migrate %s database: %w", cfg.DatabaseDriver, err)

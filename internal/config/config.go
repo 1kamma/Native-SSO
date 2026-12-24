@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
@@ -23,8 +24,11 @@ type Config struct {
 	// LDAPEnabled and RADIUSEnabled allow the built-in directory and RADIUS
 	// servers (`nativesso ldap`, `nativesso radius`) to start. Both are off by
 	// default: they are network listeners most installations do not need.
-	LDAPEnabled          bool
-	RADIUSEnabled        bool
+	LDAPEnabled   bool
+	RADIUSEnabled bool
+	// TimingFloor is the least time a password check and a password-reset request take. Whether an account exists, is
+	// local or is backed by a directory otherwise shows in how long the answer takes. 0 turns it off.
+	TimingFloor          time.Duration
 	LDAPListenAddress    string
 	LDAPBaseDN           string
 	LDAPAllowAnonymous   bool
@@ -81,6 +85,11 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("NATIVESSO_SCIM_ENABLED must be true or false")
 	}
+	floorMS, err := strconv.Atoi(getenv("NATIVESSO_TIMING_FLOOR_MS", "500"))
+	if err != nil || floorMS < 0 || floorMS > 5000 {
+		return Config{}, fmt.Errorf("NATIVESSO_TIMING_FLOOR_MS must be between 0 and 5000")
+	}
+	cfg.TimingFloor = time.Duration(floorMS) * time.Millisecond
 	cfg.LDAPEnabled, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ENABLED", "false"))
 	if err != nil {
 		return Config{}, fmt.Errorf("NATIVESSO_LDAP_ENABLED must be true or false")
