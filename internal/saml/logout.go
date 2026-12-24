@@ -24,6 +24,17 @@ const (
 // LogoutRequest is the part of a SAML LogoutRequest the IdP acts on.
 type LogoutRequest struct {
 	ID, Issuer, NameID, SessionIndex string
+	Destination                      string
+	IssueInstant, NotOnOrAfter       time.Time
+}
+
+// parseInstant reads an xs:dateTime; it returns the zero time for an absent or malformed value.
+func parseInstant(value string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // inflateOrRaw decodes the SAMLRequest parameter of either binding.
@@ -71,7 +82,8 @@ func DecodeLogoutRequest(encoded string) (LogoutRequest, []byte, error) {
 	if root == nil || root.Tag != "LogoutRequest" || root.NamespaceURI() != nsProtocol {
 		return LogoutRequest{}, nil, fmt.Errorf("message must be a LogoutRequest")
 	}
-	req := LogoutRequest{ID: root.SelectAttrValue("ID", "")}
+	req := LogoutRequest{ID: root.SelectAttrValue("ID", ""), Destination: root.SelectAttrValue("Destination", ""),
+		IssueInstant: parseInstant(root.SelectAttrValue("IssueInstant", "")), NotOnOrAfter: parseInstant(root.SelectAttrValue("NotOnOrAfter", ""))}
 	if e := root.FindElement("./Issuer"); e != nil {
 		req.Issuer = strings.TrimSpace(e.Text())
 	}
@@ -96,20 +108,45 @@ func ParseCertificate(certPEM string) (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
+// RedirectParams parses the query of an HTTP-Redirect binding message strictly and
+// returns its decoded parameters. It refuses a query in which any parameter name is
+// percent-encoded (SAML%52equest decodes to SAMLRequest but is not the literal name
+// the signature covers) or in which any name is repeated. The handler must read the
+// message and RelayState from the result, never from r.FormValue: the signed copy and
+// the copy acted on are then the same by construction.
+func RedirectParams(rawQuery string) (map[string]string, error) {
+	values := map[string]string{}
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		name, value, _ := strings.Cut(pair, "=")
+		if strings.ContainsAny(name, "%+") {
+			return nil, fmt.Errorf("an encoded parameter name is not allowed")
+		}
+		if _, dup := values[name]; dup {
+			return nil, fmt.Errorf("the parameter %s is repeated", name)
+		}
+		decoded, err := url.QueryUnescape(value)
+		if err != nil {
+			return nil, fmt.Errorf("malformed parameter %s", name)
+		}
+		values[name] = decoded
+	}
+	return values, nil
+}
+
 // VerifyRedirectSignature checks an HTTP-Redirect binding signature. The signed
 // string is rebuilt from the query exactly as received (not re-encoded), as the
 // specification requires. RSA-SHA256, ECDSA (SHA-256/384/512) and Ed25519 are accepted.
+// The query must pass RedirectParams: no encoded or repeated parameter names.
 func VerifyRedirectSignature(rawQuery string, cert *x509.Certificate) error {
+	if _, err := RedirectParams(rawQuery); err != nil {
+		return err
+	}
 	values := map[string]string{}
 	for _, pair := range strings.Split(rawQuery, "&") {
 		if k, v, ok := strings.Cut(pair, "="); ok {
-			// A repeated parameter would let the signed copy and the copy the handler reads differ.
-			switch k {
-			case "SAMLRequest", "SAMLResponse", "RelayState", "SigAlg", "Signature":
-				if _, dup := values[k]; dup {
-					return fmt.Errorf("the parameter %s is repeated", k)
-				}
-			}
 			values[k] = v
 		}
 	}

@@ -22,6 +22,7 @@ import (
 	"nativesso/internal/domain"
 	"nativesso/internal/ldapsource"
 	"nativesso/internal/pgp"
+	"nativesso/internal/ratelimit"
 	"nativesso/internal/saml"
 	"nativesso/internal/socialoidc"
 	"nativesso/internal/store"
@@ -38,6 +39,7 @@ type Backend interface {
 	CreateSession(context.Context, string, time.Duration, string) (string, string, error)
 	CreateAssuredSession(context.Context, string, time.Duration, string, string) (string, string, error)
 	Session(context.Context, string) (domain.Session, error)
+	RotateSession(ctx context.Context, token string) (string, string, error)
 	MarkSessionMFA(context.Context, string, string, string) error
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)
@@ -113,7 +115,7 @@ type Backend interface {
 	ProxyAppByID(context.Context, string) (domain.ProxyApp, error)
 	ProxyUserAllowed(context.Context, domain.ProxyApp, string) (bool, error)
 	CreateProxyLogin(context.Context, string, string) (string, error)
-	AuthorizeProxyLogin(context.Context, string, string, string) (string, error)
+	AuthorizeProxyLogin(context.Context, string, string, string, string) (string, error)
 	ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error)
 	ProxySessionUser(context.Context, string, string) (domain.User, error)
 	DeleteProxySession(context.Context, string) error
@@ -189,6 +191,7 @@ type Backend interface {
 	UpdateOwnDisplayName(context.Context, string, string, string) error
 	ChangeOwnPassword(context.Context, string, string, string, string, string) error
 	SetMFAAlways(context.Context, string, bool, string) error
+	NotifyAccountChange(ctx context.Context, userID, what, remote string)
 	ListUserSessions(context.Context, string, string) ([]domain.UserSession, error)
 	RevokeUserSession(context.Context, string, string, string, string) error
 	RevokeOtherSessions(context.Context, string, string, string) (int, error)
@@ -329,7 +332,8 @@ type handler struct {
 	backend           Backend
 	templates         *template.Template
 	mux               *http.ServeMux
-	limiter           *rateLimiter
+	limiter           *ratelimit.Limiter
+	samlIDs           idCache
 	crlMu             sync.Mutex
 	crlCache          map[string]crlCacheEntry
 }
@@ -468,7 +472,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
 		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
-		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: newRateLimiter(),
+		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: ratelimit.New(),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)
@@ -648,7 +652,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
-	return clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))
+	setCSRFKey(cfg.EncryptionKey)
+	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h))))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
@@ -686,6 +691,13 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 		}
 		if cookie, err := r.Cookie("nativesso_session"); err == nil {
 			if session, err := h.backend.Session(r.Context(), cookie.Value); err == nil {
+				// Reporting activity resets the idle clock, so it must come from this application's own pages:
+				// a page on a sibling site could otherwise keep a session alive forever. A custom header cannot be
+				// sent cross-origin without a CORS preflight, which this server never grants.
+				if r.URL.Path == "/session/activity" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(session.CSRFToken)) != 1 {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
 				ss := h.cachedSessionSettings(r.Context())
 				active, _ := h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
 				if active {
@@ -697,7 +709,7 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 						http.Redirect(w, r, stepUpURL(r.URL.RequestURI(), domain.AuthMFA), http.StatusSeeOther)
 						return
 					}
-					r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+					r = r.WithContext(store.WithActor(context.WithValue(r.Context(), sessionKey{}, session), store.Actor{UserID: session.User.ID}))
 					if ss.IdleTimeoutMinutes > 0 {
 						h.setCookie(w, "nativesso_idle_hint", strconv.Itoa(ss.IdleTimeoutMinutes), time.Duration(ss.IdleTimeoutMinutes)*time.Minute, false)
 					}
@@ -827,11 +839,21 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domai
 		h.internalError(w, err)
 		return
 	}
-	h.setCookie(w, "nativesso_session", token, lt, true)
+	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// startSession sets the new session cookie and ends the session the browser presented, if any. Signing in again
+// (including a re-authentication an application asked for) replaces the session instead of leaving the old one
+// valid, and a session id fixed by someone else is never carried into the new sign-in.
+func (h *handler) startSession(w http.ResponseWriter, r *http.Request, token string, lifetime time.Duration) {
+	if cookie, err := r.Cookie("nativesso_session"); err == nil && cookie.Value != token {
+		_ = h.backend.DeleteSession(r.Context(), cookie.Value)
+	}
+	h.setCookie(w, "nativesso_session", token, lifetime, true)
 }
 
 func (h *handler) loginMFAGet(w http.ResponseWriter, r *http.Request) {
@@ -875,7 +897,7 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
-	h.setCookie(w, "nativesso_session", token, lt, true)
+	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}
@@ -1137,7 +1159,7 @@ func validDoubleSubmit(r *http.Request, name string) bool {
 		return false
 	}
 	cookie, err := r.Cookie(name)
-	if err != nil {
+	if err != nil || !validSignedToken(cookie.Value) {
 		return false
 	}
 	a, b := []byte(cookie.Value), []byte(r.FormValue("csrf"))
@@ -1159,12 +1181,12 @@ func validSessionCSRF(r *http.Request, session domain.Session) bool {
 // failed with "invalid CSRF token". The cookie's lifetime is extended on reuse.
 func (h *handler) formCSRF(w http.ResponseWriter, r *http.Request, name string, lifetime time.Duration) (string, error) {
 	token := ""
-	if cookie, err := r.Cookie(name); err == nil && wellFormedToken(cookie.Value) {
+	if cookie, err := r.Cookie(name); err == nil && validSignedToken(cookie.Value) {
 		token = cookie.Value
 	}
 	if token == "" {
 		var err error
-		if token, err = randomToken(); err != nil {
+		if token, err = newSignedToken(); err != nil {
 			return "", err
 		}
 	}
@@ -1172,11 +1194,6 @@ func (h *handler) formCSRF(w http.ResponseWriter, r *http.Request, name string, 
 	return token, nil
 }
 
-// wellFormedToken reports whether value has the shape randomToken produces.
-func wellFormedToken(value string) bool {
-	b, err := base64.RawURLEncoding.DecodeString(value)
-	return err == nil && len(b) == 32
-}
 func randomToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {

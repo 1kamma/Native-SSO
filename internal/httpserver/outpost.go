@@ -69,7 +69,10 @@ func forwardedHost(r *http.Request) string {
 		return r.Host
 	}
 	if v := r.Header.Get("X-Forwarded-Host"); v != "" {
-		return strings.TrimSpace(strings.Split(v, ",")[0])
+		// A proxy that appends to a header the client already sent leaves the client's value first; the last element
+		// is the one the trusted proxy itself added.
+		parts := strings.Split(v, ",")
+		return strings.TrimSpace(parts[len(parts)-1])
 	}
 	// ingress-nginx and some others describe the original request in X-Original-URL instead
 	if v := r.Header.Get("X-Original-Url"); v != "" {
@@ -254,7 +257,11 @@ func (h *handler) outpostAuthorize(w http.ResponseWriter, r *http.Request) {
 	if !h.enforceAppAccess(w, r, session, domain.AppProxy, app.ID, r.URL.RequestURI(), true, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) {
 		return
 	}
-	code, err := h.backend.AuthorizeProxyLogin(r.Context(), r.URL.Query().Get("state"), app.ID, session.User.ID)
+	idpToken := ""
+	if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil {
+		idpToken = cookie.Value
+	}
+	code, err := h.backend.AuthorizeProxyLogin(r.Context(), r.URL.Query().Get("state"), app.ID, session.User.ID, idpToken)
 	if err != nil {
 		http.Error(w, "this sign-in link has expired; start again from the application", http.StatusBadRequest)
 		return

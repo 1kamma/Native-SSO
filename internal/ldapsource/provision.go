@@ -166,6 +166,37 @@ func (b *entryBuilder) request(dn string) *ldap.AddRequest {
 	return request
 }
 
+// forbiddenRequestAttributes can never be set from a create request, whatever the
+// source configuration says: they decide identity, privilege and credentials in
+// the directory, and the account that may create users is not the one trusted
+// with them. (uidNumber and gidNumber are allocated by NativeSSO itself.)
+var forbiddenRequestAttributes = map[string]bool{
+	"uidnumber": true, "gidnumber": true, "objectsid": true, "sidhistory": true, "primarygroupid": true,
+	"useraccountcontrol": true, "admincount": true, "serviceprincipalname": true, "msds-allowedtodelegateto": true,
+	"msds-allowedtoactonbehalfofotheridentity": true, "ntsecuritydescriptor": true, "pwdlastset": true,
+	"member": true, "memberof": true, "uniquemember": true, "memberuid": true,
+	"userpassword": true, "unicodepwd": true, "sambantpassword": true, "sambalmpassword": true,
+	"objectclass": true, "dn": true, "distinguishedname": true,
+}
+
+// checkRequestExtra rejects a per-request attribute list that touches a forbidden attribute.
+func checkRequestExtra(text string) error {
+	extras, err := parseExtra(text)
+	if err != nil {
+		return err
+	}
+	for _, extra := range extras {
+		name := strings.ToLower(strings.TrimSpace(extra.name))
+		if i := strings.Index(name, ";"); i >= 0 {
+			name = name[:i]
+		}
+		if forbiddenRequestAttributes[name] {
+			return fmt.Errorf("attribute %q cannot be set when creating an entry", extra.name)
+		}
+	}
+	return nil
+}
+
 // applyExtra merges administrator-supplied attributes. The first line for an
 // attribute replaces a default; further lines for it add values.
 func (b *entryBuilder) applyExtra(text string, vars map[string]string) error {
@@ -361,6 +392,9 @@ func CreateUser(source domain.LDAPSource, in domain.LDAPNewUser) (string, error)
 	if err = b.applyExtra(p.UserExtraAttrs, vars); err != nil {
 		return "", err
 	}
+	if err = checkRequestExtra(in.ExtraAttrs); err != nil {
+		return "", err
+	}
 	if err = b.applyExtra(in.ExtraAttrs, vars); err != nil {
 		return "", err
 	}
@@ -470,6 +504,9 @@ func CreateGroup(source domain.LDAPSource, in domain.LDAPNewGroup) (string, int,
 	}
 	vars := map[string]string{"name": name, "gidnumber": strconv.Itoa(gid)}
 	if err = b.applyExtra(p.GroupExtraAttrs, vars); err != nil {
+		return "", 0, err
+	}
+	if err = checkRequestExtra(in.ExtraAttrs); err != nil {
 		return "", 0, err
 	}
 	if err = b.applyExtra(in.ExtraAttrs, vars); err != nil {

@@ -137,6 +137,14 @@ func (s *Store) RecordSCIMSourceStatus(ctx context.Context, id, status string, u
 // over, and counted in the returned summary. Users missing from the snapshot
 // are disabled with their sessions and tokens revoked.
 func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain.SCIMSnapshot) (string, error) {
+	// Safeguards shared with the LDAP synchronization: the upstream never re-enables an account an administrator
+	// disabled, never disables an administrator or most of the users at once, never changes membership of groups that
+	// confer administrator rights unless an administrator started the run, and never deletes a group that carries
+	// role grants.
+	adminInitiated, err := s.syncAdminInitiated(ctx)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -151,10 +159,15 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 		return "", err
 	}
 	skipped := 0
+	var events []map[string]any
 	seenUsers, seenGroups := map[string]bool{}, map[string]bool{}
 	userByExternal := map[string]string{}
 	for _, u := range snap.Users {
 		seenUsers[u.ID] = true
+		if !validSCIMUserName(u.UserName) {
+			skipped++ // not a canonical name: never turned into an account
+			continue
+		}
 		userID := userLinks[u.ID]
 		var clash int
 		if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1) AND id<>$2`), u.UserName, userID).Scan(&clash); err != nil {
@@ -171,7 +184,13 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 			if userID, err = randomUUID(); err != nil {
 				return "", err
 			}
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, u.UserName, u.Email, u.DisplayName, unusablePasswordHash); err != nil {
+			email := u.Email
+			if taken, takenErr := emailTakenByOther(ctx, tx, s, email, userID); takenErr != nil {
+				return "", takenErr
+			} else if taken {
+				email = "" // an address another account uses would let this one impersonate it in applications
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, u.UserName, email, u.DisplayName, unusablePasswordHash); err != nil {
 				return "", err
 			}
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_scim_users(source_id,external_id,user_id) VALUES($1,$2,$3)`), sourceID, u.ID, userID); err != nil {
@@ -188,21 +207,58 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 					return "", err
 				}
 			}
-			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET email=$1,display_name=$2,active=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), u.Email, u.DisplayName, u.Active, userID); err != nil {
+			var currentEmail string
+			if err = tx.QueryRowContext(ctx, s.query(`SELECT email FROM users WHERE id=$1`), userID).Scan(&currentEmail); err != nil {
 				return "", err
 			}
+			email := u.Email
+			if email != currentEmail {
+				if taken, takenErr := emailTakenByOther(ctx, tx, s, email, userID); takenErr != nil {
+					return "", takenErr
+				} else if taken {
+					email = currentEmail
+				}
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET email=$1,display_name=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$3`), email, u.DisplayName, userID); err != nil {
+				return "", err
+			}
+			// The upstream can switch an account off, never back on: re-enabling is an administrator's decision
+			// (the account may have been disabled here because it was compromised).
 			if !u.Active {
-				if err = s.revokeUserCredentials(ctx, tx, userID); err != nil {
-					return "", err
+				if admin, adminErr := effectiveAdminTx(ctx, tx, s, userID); adminErr != nil {
+					return "", adminErr
+				} else if !admin {
+					if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), userID); err != nil {
+						return "", err
+					}
+					if err = s.revokeUserCredentials(ctx, tx, userID); err != nil {
+						return "", err
+					}
 				}
 			}
 		}
 		userByExternal[u.ID] = userID
 	}
-	disabled := 0
+	disabled, heldBack := 0, false
+	var gone []string
 	for external, userID := range userLinks {
-		if seenUsers[external] {
-			continue
+		if !seenUsers[external] {
+			gone = append(gone, userID)
+		}
+	}
+	// More than half of the linked users vanishing at once almost always means a wrong filter or token, not a
+	// departure of most of the organisation: hold the disabling back and say so.
+	if len(userLinks) > 2 && len(gone)*2 > len(userLinks) {
+		heldBack = true
+	}
+	for _, userID := range gone {
+		if heldBack {
+			break
+		}
+		if admin, adminErr := effectiveAdminTx(ctx, tx, s, userID); adminErr != nil {
+			return "", adminErr
+		} else if admin {
+			continue // an administrator is never disabled by a synchronization
 		}
 		if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND active=true`), userID); err != nil {
 			return "", err
@@ -246,6 +302,18 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 		if seenGroups[external] {
 			continue
 		}
+		var roleGrants, adminGroup int
+		if err = tx.QueryRowContext(ctx, s.query(`SELECT (SELECT COUNT(*) FROM group_roles WHERE group_id=$1),(SELECT COUNT(*) FROM admin_groups WHERE group_id=$1)`), groupID).Scan(&roleGrants, &adminGroup); err != nil {
+			return "", err
+		}
+		if roleGrants+adminGroup > 0 {
+			// Deleting it would silently remove the permissions it carries. Keep it as a local group and let an
+			// administrator decide.
+			if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM external_scim_groups WHERE source_id=$1 AND group_id=$2`), sourceID, groupID); err != nil {
+				return "", err
+			}
+			continue
+		}
 		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM role_permission_scopes WHERE resource_kind='group' AND resource_id=$1`), groupID); err != nil {
 			return "", err
 		}
@@ -257,6 +325,16 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 		groupID := groupByExternal[g.ID]
 		if groupID == "" {
 			continue
+		}
+		if !adminInitiated {
+			var grants int
+			if err = tx.QueryRowContext(ctx, s.query(`WITH RECURSIVE up(id) AS (SELECT $1 UNION SELECT p.parent_group_id FROM group_parents p JOIN up ON p.child_group_id=up.id) SELECT COUNT(*) FROM up JOIN admin_groups a ON a.group_id=up.id`), groupID).Scan(&grants); err != nil {
+				return "", err
+			}
+			if grants > 0 {
+				events = append(events, map[string]any{"source_id": sourceID, "group_id": groupID})
+				continue // membership of an administrator group changes only when an administrator runs the synchronization
+			}
 		}
 		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil {
 			return "", err
@@ -281,7 +359,14 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 	if disabled > 0 {
 		summary += fmt.Sprintf("; disabled %d removed users", disabled)
 	}
-	_ = s.Audit(ctx, "", "scim_source.sync_succeeded", "", map[string]any{"source_id": sourceID, "users": len(snap.Users), "groups": len(snap.Groups), "skipped": skipped, "disabled": disabled})
+	if heldBack {
+		summary += fmt.Sprintf("; %d of %d linked users were missing, so none were disabled (check the source's filter and token)", len(gone), len(userLinks))
+		_ = s.Audit(ctx, actorUserID(ctx), "scim_source.sync_held_back", "", map[string]any{"source_id": sourceID, "missing": len(gone), "linked": len(userLinks)})
+	}
+	for _, held := range events {
+		_ = s.Audit(ctx, actorUserID(ctx), "scim_source.admin_group_held", "", held)
+	}
+	_ = s.Audit(ctx, actorUserID(ctx), "scim_source.sync_succeeded", "", map[string]any{"source_id": sourceID, "users": len(snap.Users), "groups": len(snap.Groups), "skipped": skipped, "disabled": disabled})
 	return summary, nil
 }
 
@@ -344,4 +429,11 @@ func (s *Store) TestSCIMSource(ctx context.Context, id string) (users, groups in
 	}
 	_ = s.RecordSCIMSourceStatus(ctx, id, fmt.Sprintf("test succeeded: %d users, %d groups", len(snap.Users), len(snap.Groups)), len(snap.Users), len(snap.Groups))
 	return len(snap.Users), len(snap.Groups), nil
+}
+
+// effectiveAdminTx is IsEffectiveAdmin inside a transaction.
+func effectiveAdminTx(ctx context.Context, tx *sql.Tx, s *Store, userID string) (bool, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, s.query(effectiveGroupsCTE+`SELECT (SELECT COUNT(*) FROM users WHERE id=$1 AND is_admin=true)+(SELECT COUNT(*) FROM effective_groups eg JOIN admin_groups ag ON ag.group_id=eg.id)`), userID).Scan(&n)
+	return n > 0, err
 }

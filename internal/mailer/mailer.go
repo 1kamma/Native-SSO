@@ -12,6 +12,8 @@ import (
 	"net/smtp"
 	"strings"
 	"time"
+
+	"nativesso/internal/safehttp"
 )
 
 // Config describes the SMTP relay. TLSMode is "starttls" (default), "tls"
@@ -110,7 +112,7 @@ func (s *Sender) Send(ctx context.Context, msg Message) error {
 	}
 	to, _ := mail.ParseAddress(msg.To)
 	addr := net.JoinHostPort(s.cfg.Host, s.cfg.Port)
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	dialer := safehttp.ConnectorDialer(15 * time.Second)
 	tlsConfig := s.cfg.TLSConfig
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{}

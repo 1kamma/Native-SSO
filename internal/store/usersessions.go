@@ -57,11 +57,27 @@ func (s *Store) RevokeUserSession(ctx context.Context, userID, id, currentToken,
 // RevokeOtherSessions ends every session of the user except the current one.
 func (s *Store) RevokeOtherSessions(ctx context.Context, userID, currentToken, remote string) (int, error) {
 	current := sha256.Sum256([]byte(currentToken))
-	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2`), userID, current[:])
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2`), userID, current[:])
 	if err != nil {
 		return 0, err
 	}
 	n, _ := result.RowsAffected()
+	// "Sign out everywhere else" is what a user reaches for after losing a device, so it must also end what that
+	// device could still use without a browser session: OIDC tokens and personal API tokens. (Application sessions
+	// from the other browsers end with their sign-ins, see ProxySessionUser.)
+	for _, table := range []string{"oidc_access_tokens", "oidc_refresh_tokens", "user_api_tokens"} {
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE user_id=$1`), userID); err != nil {
+			return 0, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
 	return int(n), s.Audit(ctx, userID, "session.revoked_others", remote, map[string]any{"count": n})
 }
 

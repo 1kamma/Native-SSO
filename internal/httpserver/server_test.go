@@ -279,7 +279,7 @@ func (fakeBackend) ProxyUserAllowed(context.Context, domain.ProxyApp, string) (b
 func (fakeBackend) CreateProxyLogin(context.Context, string, string) (string, error) {
 	return "", context.Canceled
 }
-func (fakeBackend) AuthorizeProxyLogin(context.Context, string, string, string) (string, error) {
+func (fakeBackend) AuthorizeProxyLogin(context.Context, string, string, string, string) (string, error) {
 	return "", context.Canceled
 }
 func (fakeBackend) ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error) {
@@ -465,7 +465,9 @@ func (fakeBackend) RevokeOtherSessions(context.Context, string, string, string) 
 func (fakeBackend) ListUserActivity(context.Context, string, int) ([]domain.AuditEvent, error) {
 	return nil, nil
 }
-func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error { return nil }
+func (fakeBackend) RotateSession(context.Context, string) (string, string, error) { return "", "", nil }
+func (fakeBackend) NotifyAccountChange(context.Context, string, string, string)   {}
+func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error      { return nil }
 func (fakeBackend) App(context.Context, string, string) (domain.AppRef, error) {
 	return domain.AppRef{}, nil
 }
@@ -732,10 +734,11 @@ func (mfaLoginBackend) CreateMFAChallenge(context.Context, string, string, strin
 }
 
 func TestPasswordLoginRedirectsToMFAChallenge(t *testing.T) {
-	form := url.Values{"csrf": {"csrf-token"}, "username": {"alice"}, "password": {"password"}, "next": {"/admin"}}
+	csrf, _ := newSignedToken()
+	form := url.Values{"csrf": {csrf}, "username": {"alice"}, "password": {"password"}, "next": {"/admin"}}
 	request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.AddCookie(&http.Cookie{Name: "nativesso_login_csrf", Value: "csrf-token"})
+	request.AddCookie(&http.Cookie{Name: "__Host-nativesso_login_csrf", Value: csrf})
 	response := httptest.NewRecorder()
 	New(config.Config{Issuer: "https://sso.example.com"}, mfaLoginBackend{}).ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/login/mfa" {
@@ -743,7 +746,7 @@ func TestPasswordLoginRedirectsToMFAChallenge(t *testing.T) {
 	}
 	found := false
 	for _, cookie := range response.Result().Cookies() {
-		if cookie.Name == "nativesso_mfa_challenge" && cookie.Value == "opaque-challenge" && cookie.HttpOnly {
+		if cookie.Name == "__Host-nativesso_mfa_challenge" && cookie.Value == "opaque-challenge" && cookie.HttpOnly {
 			found = true
 		}
 	}
@@ -762,10 +765,11 @@ func (passkeyBeginBackend) CreatePasskeyChallenge(context.Context, string, strin
 }
 
 func TestPasskeyLoginBeginReturnsBoundOptions(t *testing.T) {
-	form := url.Values{"csrf": {"csrf-token"}, "username": {"alice"}, "next": {"/admin"}}
+	csrf, _ := newSignedToken()
+	form := url.Values{"csrf": {csrf}, "username": {"alice"}, "next": {"/admin"}}
 	request := httptest.NewRequest(http.MethodPost, "/login/passkey/begin", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.AddCookie(&http.Cookie{Name: "nativesso_login_csrf", Value: "csrf-token"})
+	request.AddCookie(&http.Cookie{Name: "__Host-nativesso_login_csrf", Value: csrf})
 	response := httptest.NewRecorder()
 	New(config.Config{Issuer: "https://sso.example.com"}, passkeyBeginBackend{}).ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"challenge":"challenge-value"`) || !strings.Contains(response.Body.String(), `"rpId":"sso.example.com"`) {
@@ -795,14 +799,14 @@ func (stepUpPolicyBackend) EvaluateAuthenticationPolicy(_ context.Context, _ str
 
 func TestAdminPolicyRedirectsStaleSessionToStepUp(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/admin", nil)
-	request.AddCookie(&http.Cookie{Name: "nativesso_session", Value: "session"})
+	request.AddCookie(&http.Cookie{Name: "__Host-nativesso_session", Value: "session"})
 	response := httptest.NewRecorder()
 	New(config.Config{Issuer: "https://sso.example.com"}, stepUpPolicyBackend{}).ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther || !strings.HasPrefix(response.Header().Get("Location"), "/step-up?next=") {
 		t.Fatalf("unexpected policy response %d %q", response.Code, response.Header().Get("Location"))
 	}
 	request = httptest.NewRequest(http.MethodGet, "/admin", nil)
-	request.AddCookie(&http.Cookie{Name: "nativesso_session", Value: "session"})
+	request.AddCookie(&http.Cookie{Name: "__Host-nativesso_session", Value: "session"})
 	response = httptest.NewRecorder()
 	New(config.Config{Issuer: "https://sso.example.com"}, stepUpPolicyBackend{fresh: true}).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -830,7 +834,7 @@ func TestLDAPSettingsPageAndUpdate(t *testing.T) {
 	backend := &ldapWebBackend{settings: domain.LDAPSettings{ListenAddress: "127.0.0.1:1389", BaseDN: "dc=example,dc=com", SearchLimit: 1000}}
 	handler := New(config.Config{Issuer: "https://sso.example.com", LDAPSearchLimit: 1000}, backend)
 	request := httptest.NewRequest(http.MethodGet, "/admin/ldap", nil)
-	request.AddCookie(&http.Cookie{Name: "nativesso_session", Value: "session"})
+	request.AddCookie(&http.Cookie{Name: "__Host-nativesso_session", Value: "session"})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "dc=example,dc=com") {
@@ -840,7 +844,7 @@ func TestLDAPSettingsPageAndUpdate(t *testing.T) {
 	form := url.Values{"csrf": {"csrf-token"}, "listen_address": {"127.0.0.1:1636"}, "base_dn": {"dc=updated,dc=test"}, "search_limit": {"250"}, "allow_anonymous": {"true"}}
 	request = httptest.NewRequest(http.MethodPost, "/admin/ldap", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.AddCookie(&http.Cookie{Name: "nativesso_session", Value: "session"})
+	request.AddCookie(&http.Cookie{Name: "__Host-nativesso_session", Value: "session"})
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther || backend.settings.SearchLimit != 250 || !backend.settings.AllowAnonymous {
@@ -872,7 +876,7 @@ func TestLoginPageReusesExistingCSRFToken(t *testing.T) {
 			t.Error("sign-in page must not be cached")
 		}
 		for _, c := range response.Result().Cookies() {
-			if c.Name == "nativesso_login_csrf" {
+			if c.Name == "__Host-nativesso_login_csrf" {
 				return c
 			}
 		}
@@ -883,7 +887,7 @@ func TestLoginPageReusesExistingCSRFToken(t *testing.T) {
 	if second := get(first); second.Value != first.Value {
 		t.Fatalf("token rotated on reload: %q -> %q", first.Value, second.Value)
 	}
-	if forged := get(&http.Cookie{Name: "nativesso_login_csrf", Value: "short"}); forged.Value == "short" {
+	if forged := get(&http.Cookie{Name: "__Host-nativesso_login_csrf", Value: "short"}); forged.Value == "short" {
 		t.Fatal("malformed cookie value was reused")
 	}
 }

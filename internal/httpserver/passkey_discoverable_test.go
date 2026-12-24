@@ -192,8 +192,17 @@ func TestPasskeySignInWithoutUsername(t *testing.T) {
 	if resp, body = begin(url.Values{"username": {"bea"}}); resp.StatusCode != http.StatusOK || !strings.Contains(body, "allowCredentials") {
 		t.Errorf("named sign-in begin: %d %s", resp.StatusCode, body)
 	}
-	if resp, _ = begin(url.Values{"username": {"nobody"}}); resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("unknown username: %d", resp.StatusCode)
+	// A-11: an unknown name gets the same kind of answer as a real one, with a stable decoy credential, so the
+	// endpoint does not reveal which accounts exist or have passkeys.
+	resp, decoy1 := begin(url.Values{"username": {"nobody"}})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(decoy1, "allowCredentials") {
+		t.Errorf("unknown username: %d %s", resp.StatusCode, decoy1)
+	}
+	if _, decoy2 := begin(url.Values{"username": {"nobody"}}); credentialIDs(decoy1) != credentialIDs(decoy2) || credentialIDs(decoy1) == "" {
+		t.Errorf("the decoy credential is not stable: %q vs %q", credentialIDs(decoy1), credentialIDs(decoy2))
+	}
+	if _, other := begin(url.Values{"username": {"nobody-else"}}); credentialIDs(other) == credentialIDs(decoy1) {
+		t.Error("two unknown names share a decoy credential")
 	}
 	namedChallenge := challengeOfNamed(t, func() string { _, b := begin(url.Values{"username": {"bea"}}); return b }())
 	if resp, _ = finish(key.assertion(t, f.issuer, namedChallenge, 6, "")); resp.StatusCode != http.StatusOK {
@@ -264,4 +273,22 @@ func TestStepUpAsksForThePasskeyWhenItIsTheWayToConfirm(t *testing.T) {
 	if !strings.Contains(body, "Invalid authenticator") || strings.Contains(body, " data-auto") {
 		t.Errorf("error page must not auto-prompt (auto=%v)", strings.Contains(body, " data-auto"))
 	}
+}
+
+func credentialIDs(options string) string {
+	var parsed struct {
+		PublicKey struct {
+			AllowCredentials []struct {
+				ID string `json:"id"`
+			} `json:"allowCredentials"`
+		} `json:"publicKey"`
+	}
+	if json.Unmarshal([]byte(options), &parsed) != nil {
+		return ""
+	}
+	var ids []string
+	for _, c := range parsed.PublicKey.AllowCredentials {
+		ids = append(ids, c.ID)
+	}
+	return strings.Join(ids, ",")
 }

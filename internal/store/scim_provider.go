@@ -89,7 +89,8 @@ func (s *Store) SCIMListUsers(ctx context.Context, field, value string, start, c
 }
 
 func validSCIMUserName(name string) bool {
-	return name != "" && len(name) <= 200 && !strings.ContainsAny(name, " \t\r\n")
+	normalized, err := NormalizeUsername(name)
+	return err == nil && normalized == name && len(name) <= 200 && !strings.ContainsAny(name, " \t\r\n")
 }
 
 // SCIMCreateUser provisions a user that cannot sign in with a local password.
@@ -156,6 +157,18 @@ func (s *Store) SCIMUpdateUser(ctx context.Context, service, id string, ch domai
 	} else if isAdmin {
 		return domain.SCIMUser{}, ErrSCIMProtected
 	}
+	// SCIM manages only the users it provisioned. A local or directory-linked user renamed or re-emailed through SCIM
+	// would be a way to take over that account (a directory user's sign-in binds as the entry named by the username).
+	var provisioned int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM scim_provisioned WHERE kind='user' AND resource_id=$1`), id).Scan(&provisioned); err != nil {
+		return domain.SCIMUser{}, err
+	}
+	if provisioned == 0 {
+		return domain.SCIMUser{}, ErrSCIMProtected
+	}
+	if err := s.requireAffectsUser(ctx, id); err != nil {
+		return domain.SCIMUser{}, ErrSCIMProtected
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.SCIMUser{}, err
@@ -186,6 +199,11 @@ func (s *Store) SCIMUpdateUser(ctx context.Context, service, id string, ch domai
 		}
 	}
 	if ch.Email != nil {
+		if taken, takenErr := emailTakenByOther(ctx, tx, s, *ch.Email, id); takenErr != nil {
+			return domain.SCIMUser{}, takenErr
+		} else if taken {
+			return domain.SCIMUser{}, fmt.Errorf("%w: email %q is already used by another account", ErrSCIMConflict, *ch.Email)
+		}
 		if err = set("email", strings.TrimSpace(*ch.Email)); err != nil {
 			return domain.SCIMUser{}, err
 		}

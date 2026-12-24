@@ -55,6 +55,23 @@ func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error
 }
 
 func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, snapshot domain.ExternalLDAPSnapshot, remote string) error {
+	// Membership of groups that confer administrator rights changes only when an administrator started the
+	// synchronization. A scheduled run, or one started by a delegated user, holds those groups back: whoever controls
+	// the directory entries could otherwise promote themselves just by being listed in the group.
+	adminInitiated, aerr := s.syncAdminInitiated(ctx)
+	if aerr != nil {
+		return aerr
+	}
+	// Entries whose username is not canonical (invisible characters, absurd length) are left out rather than turned
+	// into look-alike accounts.
+	usable := snapshot.Users[:0:0]
+	for _, user := range snapshot.Users {
+		if name, nameErr := NormalizeUsername(user.Username); nameErr == nil {
+			user.Username = name
+			usable = append(usable, user)
+		}
+	}
+	snapshot.Users = usable
 	seenUsers, seenGroups := map[string]bool{}, map[string]bool{}
 	for _, user := range snapshot.Users {
 		key := strings.ToLower(strings.TrimSpace(user.DN))
@@ -153,7 +170,16 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 			if err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, username, user.Email, user.DisplayName, unusablePasswordHash); err != nil {
+			email := user.Email
+			if taken, takenErr := emailTakenByOther(ctx, tx, s, email, userID); takenErr != nil {
+				return takenErr
+			} else if taken {
+				// An address another account already uses would let this entry impersonate that account in applications
+				// that identify people by email. Import the user without it.
+				email = ""
+				events = append(events, ldapSyncEvent{"ldap_source.email_refused", map[string]any{"source_id": sourceID, "username": username, "email": user.Email}})
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,true)`), userID, username, email, user.DisplayName, unusablePasswordHash); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_ldap_users(source_id,external_dn,user_id) VALUES($1,$2,$3)`), sourceID, dn, userID); err != nil {
@@ -161,7 +187,32 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 			}
 		} else {
 			// The account's enabled state is not touched here: an administrator who disabled a user keeps them disabled.
-			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET username=$1,email=$2,display_name=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), username, user.Email, user.DisplayName, userID); err != nil {
+			var currentName, currentEmail string
+			if err = tx.QueryRowContext(ctx, s.query(`SELECT username,email FROM users WHERE id=$1`), userID).Scan(&currentName, &currentEmail); err != nil {
+				return err
+			}
+			newName, newEmail := username, user.Email
+			if !strings.EqualFold(newName, currentName) || newName != currentName {
+				var clash int
+				if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1) AND id<>$2`), newName, userID).Scan(&clash); err != nil {
+					return err
+				}
+				if clash > 0 {
+					// Renaming onto a name another account holds (differing only in case, say) would make every case-insensitive
+					// lookup ambiguous, and could hand this entry the other account's rights downstream. Keep the old name.
+					events = append(events, ldapSyncEvent{"ldap_source.rename_refused", map[string]any{"source_id": sourceID, "user_id": userID, "from": currentName, "to": newName}})
+					newName = currentName
+				}
+			}
+			if newEmail != currentEmail {
+				if taken, takenErr := emailTakenByOther(ctx, tx, s, newEmail, userID); takenErr != nil {
+					return takenErr
+				} else if taken {
+					events = append(events, ldapSyncEvent{"ldap_source.email_refused", map[string]any{"source_id": sourceID, "user_id": userID, "email": newEmail}})
+					newEmail = currentEmail
+				}
+			}
+			if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET username=$1,email=$2,display_name=$3,updated_at=CURRENT_TIMESTAMP WHERE id=$4`), newName, newEmail, user.DisplayName, userID); err != nil {
 				return err
 			}
 			if st, tracked := states[userID]; tracked {
@@ -304,8 +355,16 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 			if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO external_ldap_groups(source_id,external_dn,group_id) VALUES($1,$2,$3)`), sourceID, dn, groupID); err != nil {
 				return err
 			}
-		} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE groups SET name=$1 WHERE id=$2`), name, groupID); err != nil {
-			return err
+		} else {
+			var clash int
+			if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE lower(name)=lower($1) AND id<>$2`), name, groupID).Scan(&clash); err != nil {
+				return err
+			}
+			if clash > 0 {
+				events = append(events, ldapSyncEvent{"ldap_source.rename_refused", map[string]any{"source_id": sourceID, "group_id": groupID, "to": name}})
+			} else if _, err = tx.ExecContext(ctx, s.query(`UPDATE groups SET name=$1 WHERE id=$2`), name, groupID); err != nil {
+				return err
+			}
 		}
 		groupIDByDN[dn] = groupID
 	}
@@ -316,7 +375,23 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 	for _, groupID := range groupIDByDN {
 		managedGroups[groupID] = true
 	}
+	heldGroups := map[string]bool{}
+	if !adminInitiated {
+		for groupID := range managedGroups {
+			var n int
+			if err = tx.QueryRowContext(ctx, s.query(`WITH RECURSIVE up(id) AS (SELECT $1 UNION SELECT p.parent_group_id FROM group_parents p JOIN up ON p.child_group_id=up.id) SELECT COUNT(*) FROM up JOIN admin_groups a ON a.group_id=up.id`), groupID).Scan(&n); err != nil {
+				return err
+			}
+			if n > 0 {
+				heldGroups[groupID] = true
+				events = append(events, ldapSyncEvent{"ldap_source.admin_group_held", map[string]any{"source_id": sourceID, "group_id": groupID}})
+			}
+		}
+	}
 	for groupID := range managedGroups {
+		if heldGroups[groupID] {
+			continue
+		}
 		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil {
 			return err
 		}
@@ -326,6 +401,9 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 	}
 	for _, group := range snapshot.Groups {
 		groupID := groupIDByDN[strings.ToLower(strings.TrimSpace(group.DN))]
+		if heldGroups[groupID] {
+			continue
+		}
 		for _, member := range group.Members {
 			memberKey := strings.ToLower(strings.TrimSpace(member))
 			if childID := groupIDByDN[memberKey]; childID != "" {
@@ -520,6 +598,23 @@ func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source dom
 }
 
 func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source domain.LDAPSource, remote string) error {
+	// A source decides who may sign in as the accounts linked to it. Retargeting it (another server, base DN, filter,
+	// name attribute, bind identity, TLS or CA) while an administrator is linked would let the editor sign in as that
+	// administrator through a directory they control, so only an administrator may do it.
+	if existing, err := s.LDAPSource(ctx, source.ID); err == nil {
+		retargeted := !strings.EqualFold(strings.TrimSpace(existing.URL), strings.TrimSpace(source.URL)) || existing.StartTLS != source.StartTLS || existing.CAPEM != source.CAPEM ||
+			existing.BaseDN != source.BaseDN || existing.UserBaseDN != source.UserBaseDN || existing.UserFilter != source.UserFilter ||
+			existing.UsernameAttr != source.UsernameAttr || existing.BindDN != source.BindDN
+		if retargeted {
+			if linked, lerr := s.sourceLinksAdministrator(ctx, "external_ldap_users", source.ID); lerr != nil {
+				return lerr
+			} else if linked {
+				if err = s.requireAdminActor(ctx); err != nil {
+					return fmt.Errorf("an administrator is signed in through this source: only an administrator may change where it points")
+				}
+			}
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

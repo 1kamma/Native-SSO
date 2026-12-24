@@ -12,6 +12,7 @@ import (
 
 	ldap "github.com/go-ldap/ldap/v3"
 	"nativesso/internal/domain"
+	"nativesso/internal/safehttp"
 )
 
 type Inspection struct {
@@ -89,6 +90,13 @@ func Inspect(source domain.LDAPSource) (Inspection, error) {
 	return result, nil
 }
 
+// Limits on what one synchronization accepts from a directory.
+const (
+	MaxSyncEntries          = 200000
+	maxNameBytes            = 256
+	maxImportedBytesPerUser = 64 << 10
+)
+
 func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 	if err := Validate(source); err != nil {
 		return domain.ExternalLDAPSnapshot{}, err
@@ -98,6 +106,14 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 		return domain.ExternalLDAPSnapshot{}, err
 	}
 	defer connection.Close()
+	// Credentials are never imported, whatever an older configuration lists.
+	var importable []string
+	for _, name := range source.ImportAttributes {
+		if !IsSecretAttribute(name) {
+			importable = append(importable, name)
+		}
+	}
+	source.ImportAttributes = importable
 	users, err := search(connection, source.UserBaseDN, source.UserFilter, append([]string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr}, source.ImportAttributes...))
 	if err != nil {
 		return domain.ExternalLDAPSnapshot{}, fmt.Errorf("user search failed: %w", err)
@@ -106,19 +122,34 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 	if err != nil {
 		return domain.ExternalLDAPSnapshot{}, fmt.Errorf("group search failed: %w", err)
 	}
+	// A hostile or misconfigured directory must not be able to exhaust memory.
+	if len(users.Entries) > MaxSyncEntries || len(groups.Entries) > MaxSyncEntries {
+		return domain.ExternalLDAPSnapshot{}, fmt.Errorf("the directory returned more than %d entries: narrow the search filter or base DN", MaxSyncEntries)
+	}
 	result := domain.ExternalLDAPSnapshot{}
 	for _, entry := range users.Entries {
 		username := strings.TrimSpace(entry.GetAttributeValue(source.UsernameAttr))
-		if username == "" {
+		if username == "" || len(entry.DN) > maxNameBytes || len(username) > maxNameBytes {
 			continue
 		}
 		display := strings.TrimSpace(entry.GetAttributeValue(source.DisplayNameAttr))
 		if display == "" {
 			display = username
 		}
+		if len(display) > maxNameBytes {
+			display = display[:maxNameBytes]
+		}
 		user := domain.ExternalLDAPUser{DN: entry.DN, Username: username, Email: strings.TrimSpace(entry.GetAttributeValue(source.EmailAttr)), DisplayName: display}
+		imported := 0
 		for _, name := range source.ImportAttributes {
 			if values := importedValues(entry, name); len(values) > 0 {
+				size := 0
+				for _, v := range values {
+					size += len(v)
+				}
+				if imported += size; imported > maxImportedBytesPerUser {
+					break // an entry cannot make us store more than this, however many attributes it carries
+				}
 				if user.Attributes == nil {
 					user.Attributes = map[string][]string{}
 				}
@@ -129,7 +160,7 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 	}
 	for _, entry := range groups.Entries {
 		name := strings.TrimSpace(entry.GetAttributeValue(source.GroupNameAttr))
-		if name == "" {
+		if name == "" || len(entry.DN) > maxNameBytes || len(name) > maxNameBytes {
 			continue
 		}
 		result.Groups = append(result.Groups, domain.ExternalLDAPGroup{DN: entry.DN, Name: name, Members: groupMembers(entry, source.GroupMemberAttr)})
@@ -163,13 +194,19 @@ func Authenticate(source domain.LDAPSource, username, password string) error {
 // userDN finds the one entry for username under the source's user base and filter.
 func userDN(connection *ldap.Conn, source domain.LDAPSource, username string) (string, error) {
 	filter := fmt.Sprintf("(&%s(%s=%s))", source.UserFilter, source.UsernameAttr, ldap.EscapeFilter(username))
-	request := ldap.NewSearchRequest(source.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false, filter, []string{source.UsernameAttr}, nil)
+	request := ldap.NewSearchRequest(source.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false, filter, []string{source.UsernameAttr, "adminCount", "memberOf"}, nil)
 	result, err := connection.Search(request)
 	if err != nil {
 		return "", fmt.Errorf("LDAP user lookup failed: %w", err)
 	}
 	if len(result.Entries) != 1 {
 		return "", fmt.Errorf("LDAP user lookup did not return exactly one entry")
+	}
+	// Write-back uses the source's service account, which can reset any password it has rights over, bypassing the
+	// directory's own password history and minimum age. It must not become a way to take over a directory
+	// administrator, so privileged accounts are changed in the directory only.
+	if privilegedEntry(result.Entries[0]) {
+		return "", fmt.Errorf("this account is privileged in the directory (adminCount or a protected group): change it in the directory")
 	}
 	return result.Entries[0].DN, nil
 }
@@ -287,7 +324,7 @@ func connect(source domain.LDAPSource) (*ldap.Conn, error) {
 		return nil, fmt.Errorf("custom CA bundle does not contain a valid PEM certificate")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname(), RootCAs: roots}
-	connection, err := ldap.DialURL(source.URL, ldap.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}), ldap.DialWithTLSConfig(tlsConfig))
+	connection, err := ldap.DialURL(source.URL, ldap.DialWithDialer(safehttp.ConnectorDialer(10*time.Second)), ldap.DialWithTLSConfig(tlsConfig))
 	if err != nil {
 		return nil, fmt.Errorf("connect or verify LDAP TLS certificate: %w", err)
 	}
@@ -391,4 +428,27 @@ func diagnoseEntry(connection *ldap.Conn, source domain.LDAPSource, dn string) s
 		return "the entry still exists but no longer matches the user filter " + source.UserFilter
 	}
 	return "the entry exists and matches, but the search did not return it: check the bind account's read access and the directory's search limits"
+}
+
+// protectedGroupNames are directory groups whose members are treated as privileged (compared with the
+// group's common name, case-insensitively).
+var protectedGroupNames = map[string]bool{
+	"domain admins": true, "enterprise admins": true, "schema admins": true, "administrators": true,
+	"account operators": true, "backup operators": true, "server operators": true, "print operators": true,
+	"key admins": true, "enterprise key admins": true, "dnsadmins": true, "group policy creator owners": true,
+}
+
+// privilegedEntry reports whether a directory entry is a protected account: Active Directory marks those with
+// adminCount=1, and membership of the well-known administrative groups is checked by name as well.
+func privilegedEntry(entry *ldap.Entry) bool {
+	if strings.TrimSpace(entry.GetAttributeValue("adminCount")) == "1" {
+		return true
+	}
+	for _, dn := range entry.GetAttributeValues("memberOf") {
+		first, _, _ := strings.Cut(dn, ",")
+		if name, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(first)), "cn="); ok && protectedGroupNames[name] {
+			return true
+		}
+	}
+	return false
 }

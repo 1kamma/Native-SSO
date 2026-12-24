@@ -79,7 +79,7 @@ func (h *handler) scimHandler(permission string, fn func(w http.ResponseWriter, 
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		fn(w, r, account.ID)
+		fn(w, r.WithContext(store.WithActor(r.Context(), store.Actor{ServiceAccount: true, ServiceAccountPermissions: permissions})), account.ID)
 	}
 }
 

@@ -49,6 +49,9 @@ func (s *Store) ListScheduledTasks(ctx context.Context) ([]ScheduledTask, error)
 	return tasks, rows.Err()
 }
 
+// MinAuditRetentionDays is the shortest audit retention a user who is not an administrator may configure.
+const MinAuditRetentionDays = 90
+
 // UpdateScheduledTask changes a task's schedule and retention parameter.
 func (s *Store) UpdateScheduledTask(ctx context.Context, actorID, name string, enabled bool, intervalMinutes, param int, remote string) error {
 	if intervalMinutes < 1 || intervalMinutes > 525600 {
@@ -56,6 +59,13 @@ func (s *Store) UpdateScheduledTask(ctx context.Context, actorID, name string, e
 	}
 	if param < 1 || param > 36500 {
 		return fmt.Errorf("retention must be between 1 and 36500 days")
+	}
+	// A delegated user with tasks.manage could erase the audit trail of what they did by setting the retention to a
+	// day and running the task. Keeping fewer than MinAuditRetentionDays is an administrator's decision.
+	if name == "audit-retention" && enabled && param < MinAuditRetentionDays {
+		if err := s.requireAdminActor(ctx); err != nil {
+			return fmt.Errorf("audit retention below %d days can only be set by an administrator", MinAuditRetentionDays)
+		}
 	}
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE scheduled_tasks SET enabled=$1,interval_minutes=$2,param=$3 WHERE name=$4`), enabled, intervalMinutes, param, name)
 	if err != nil {

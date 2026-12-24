@@ -19,7 +19,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // Manifest describes one release binary.
@@ -163,7 +162,7 @@ func Apply(binaryPath string, m Manifest, currentVersion, target string, allowDo
 		return err
 	}
 	defer dir.Close()
-	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = lockExclusive(dir); err != nil {
 		return fmt.Errorf("update lock: %w", err)
 	}
 	tmp, err := stage(binaryPath, dir.Name(), &m)

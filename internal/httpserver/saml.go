@@ -36,6 +36,24 @@ func (h *handler) verifySAMLRequest(r *http.Request, sp domain.SAMLServiceProvid
 	return saml.VerifyEnvelopedSignature(requestXML, cert)
 }
 
+// samlMessage returns the SAML message and RelayState of a request. A redirect-binding (GET) message comes only
+// from the strictly parsed query, the very text the signature was checked over; a POST message only from the
+// body. r.FormValue would merge the two and, with an encoded or repeated parameter name, hand back a different
+// copy from the one that was verified.
+func samlMessage(r *http.Request, name string) (message, relay string, err error) {
+	if r.Method == http.MethodPost {
+		if err = r.ParseForm(); err != nil {
+			return "", "", err
+		}
+		return r.PostFormValue(name), r.PostFormValue("RelayState"), nil
+	}
+	params, err := saml.RedirectParams(r.URL.RawQuery)
+	if err != nil {
+		return "", "", err
+	}
+	return params[name], params["RelayState"], nil
+}
+
 // samlSLO handles a service provider's LogoutRequest: it ends the user's
 // NativeSSO session and answers with a signed LogoutResponse. It does not yet
 // notify the user's other service providers.
@@ -43,11 +61,12 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 	if !h.samlEnabled(w, r) {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
+	encodedRequest, relayState, formErr := samlMessage(r, "SAMLRequest")
+	if formErr != nil {
+		http.Error(w, "invalid request: "+formErr.Error(), http.StatusBadRequest)
 		return
 	}
-	req, requestXML, err := saml.DecodeLogoutRequest(r.FormValue("SAMLRequest"))
+	req, requestXML, err := saml.DecodeLogoutRequest(encodedRequest)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -60,6 +79,20 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil {
 		http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	if sp.SigningCertPEM != "" {
+		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/slo", time.Now()); err != nil {
+			http.Error(w, "request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !req.NotOnOrAfter.IsZero() && time.Now().After(req.NotOnOrAfter.Add(samlClockSkew)) {
+			http.Error(w, "request: it has expired (NotOnOrAfter)", http.StatusBadRequest)
+			return
+		}
+		if !h.samlIDs.consume("slo|"+sp.EntityID+"|"+req.ID, time.Now()) {
+			http.Error(w, "request: this LogoutRequest was already used", http.StatusBadRequest)
+			return
+		}
 	}
 	success := true
 	signed := sp.SigningCertPEM != ""
@@ -84,7 +117,7 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
-	target, err := identity.LogoutResponseURL(h.config.Issuer+"/saml/metadata", sp.SLOURL, req.ID, r.FormValue("RelayState"), success, time.Now())
+	target, err := identity.LogoutResponseURL(h.config.Issuer+"/saml/metadata", sp.SLOURL, req.ID, relayState, success, time.Now())
 	if err != nil {
 		h.internalError(w, err)
 		return
@@ -212,11 +245,11 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	if !h.samlEnabled(w, r) {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
+	encoded, relay, formErr := samlMessage(r, "SAMLRequest")
+	if formErr != nil {
+		http.Error(w, "invalid request: "+formErr.Error(), http.StatusBadRequest)
 		return
 	}
-	encoded, relay := r.FormValue("SAMLRequest"), r.FormValue("RelayState")
 	if encoded == "" || len(relay) > 512 {
 		http.Error(w, "SAMLRequest is required", http.StatusBadRequest)
 		return
@@ -235,6 +268,13 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil {
 		http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	if sp.SigningCertPEM != "" {
+		// A signed request is only as good as it is fresh: without this check one captured request would work forever.
+		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/sso", time.Now()); err != nil {
+			http.Error(w, "request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	// The response goes to the ACS URL the request names, if it is registered, or to the default one.
 	// A request that names no ACS URL gets the first registered one that is not a pattern.
@@ -269,10 +309,7 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "re-authentication required", http.StatusForbidden)
 			return
 		}
-		if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil {
-			_ = h.backend.DeleteSession(r.Context(), cookie.Value)
-		}
-		h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+		// The current session stays until a fresh sign-in replaces it (see startSession): a GET must not sign anyone out.
 		ok = false
 	}
 	if !ok {
@@ -315,6 +352,12 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		nameID, format = user.Email, saml.NameIDEmail
+	}
+	// Only now (an assertion is about to be issued) is the request used up: the sign-in redirect legitimately
+	// presents the same signed request twice, before and after the user signs in.
+	if sp.SigningCertPEM != "" && !h.samlIDs.consume("sso|"+sp.EntityID+"|"+req.ID, time.Now()) {
+		http.Error(w, "this AuthnRequest was already used; start the sign-in again from the application", http.StatusBadRequest)
+		return
 	}
 	index := make([]byte, 16)
 	_, _ = rand.Read(index)
@@ -546,7 +589,9 @@ func acsRegistered(registered []string, requested string) bool {
 func unsafeACSPath(rest string) bool {
 	path, _, _ := strings.Cut(rest, "?")
 	lower := strings.ToLower(path)
-	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
+	// ";" starts a path parameter that Tomcat and Spring drop ("/a/..;/b" is "/a/../b" to them), and "%25" allows
+	// double encoding ("%252e" is "%2e" after one decoding): neither is matched by the wildcard.
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%25") || strings.Contains(path, ";") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
 		return true
 	}
 	for _, seg := range strings.Split(path, "/") {

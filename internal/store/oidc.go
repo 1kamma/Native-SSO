@@ -193,6 +193,14 @@ func (s *Store) ConsumeAuthorizationCode(ctx context.Context, code, clientID, re
 	var grant domain.AuthorizationGrant
 	err = tx.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,c.client_id,c.redirect_uri,c.scope,c.nonce,c.code_challenge,c.expires_at FROM oidc_authorization_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=$1`), digest[:]).
 		Scan(&grant.User.ID, &grant.User.Username, &grant.User.Email, &grant.User.DisplayName, &grant.User.IsAdmin, &grant.User.Active, &grant.User.CreatedAt, &grant.ClientID, &grant.RedirectURI, &grant.Scope, &grant.Nonce, &grant.CodeChallenge, &grant.ExpiresAt)
+	if err == sql.ErrNoRows {
+		// RFC 6749 4.1.2: a code presented twice means someone else may hold what the first redemption issued, so
+		// the tokens that came from it are revoked. (The transaction is closed first: it holds the only connection
+		// of a SQLite database.)
+		_ = tx.Rollback()
+		s.revokeTokensOfReusedCode(ctx, digest[:], clientID)
+		return domain.AuthorizationGrant{}, fmt.Errorf("invalid authorization code")
+	}
 	if err != nil || grant.ClientID != clientID || grant.RedirectURI != redirectURI || !grant.ExpiresAt.After(time.Now().UTC()) || !grant.User.Active || !verifyPKCE(verifier, grant.CodeChallenge) {
 		return domain.AuthorizationGrant{}, fmt.Errorf("invalid authorization code")
 	}
@@ -210,10 +218,28 @@ func (s *Store) ConsumeAuthorizationCode(ctx context.Context, code, clientID, re
 	if err != nil || changed != 1 {
 		return domain.AuthorizationGrant{}, fmt.Errorf("authorization code was already consumed")
 	}
+	// Remember the code (as a hash) until it would have expired anyway, to recognise a second use.
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_used_codes(code_hash,user_id,client_id,expires_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`), digest[:], grant.User.ID, grant.ClientID, grant.ExpiresAt.Add(10*time.Minute)); err != nil {
+		return domain.AuthorizationGrant{}, err
+	}
+	_, _ = tx.ExecContext(ctx, s.query(`DELETE FROM oidc_used_codes WHERE expires_at<$1`), time.Now().UTC())
 	if err = tx.Commit(); err != nil {
 		return domain.AuthorizationGrant{}, err
 	}
 	return grant, nil
+}
+
+// revokeTokensOfReusedCode ends the access and refresh tokens the user holds for the client when a code that was
+// already redeemed is presented again.
+func (s *Store) revokeTokensOfReusedCode(ctx context.Context, codeHash []byte, clientID string) {
+	var userID, usedFor string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT user_id,client_id FROM oidc_used_codes WHERE code_hash=$1 AND expires_at>$2`), codeHash, time.Now().UTC()).Scan(&userID, &usedFor); err != nil || usedFor != clientID {
+		return
+	}
+	for _, table := range []string{"oidc_access_tokens", "oidc_refresh_tokens"} {
+		_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE user_id=$1 AND client_id=$2`), userID, clientID)
+	}
+	_ = s.Audit(ctx, userID, "oidc.code_reuse_detected", "", map[string]any{"client_id": clientID})
 }
 
 func (s *Store) IssueOIDCTokens(ctx context.Context, userID, clientID, scope string, authTime time.Time) (string, string, error) {
@@ -491,6 +517,9 @@ func (s *Store) listClaimMappings(ctx context.Context) (map[string][]domain.Clai
 
 // SetClaimMapping creates or replaces the mapping for claim on a client.
 func (s *Store) SetClaimMapping(ctx context.Context, actorID, clientID, claim, source, value, remote string) error {
+	if err := s.requireDirectoryDataRight(ctx, source); err != nil {
+		return err
+	}
 	claim, source = strings.TrimSpace(claim), strings.TrimSpace(source)
 	if claim == "" || len(claim) > 128 || strings.ContainsAny(claim, " \t\r\n") {
 		return fmt.Errorf("claim name must be 1-128 characters without whitespace")

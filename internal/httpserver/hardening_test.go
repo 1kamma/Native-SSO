@@ -6,27 +6,6 @@ import (
 	"testing"
 )
 
-func TestRateLimiterRefusesBurstAndBoundsKeys(t *testing.T) {
-	l := newRateLimiter()
-	for i := 0; i < 3; i++ {
-		if !l.allow("a", 3, 0) {
-			t.Fatalf("request %d refused inside the burst", i)
-		}
-	}
-	if l.allow("a", 3, 0) {
-		t.Fatal("request beyond the burst was allowed")
-	}
-	if !l.allow("b", 3, 0) {
-		t.Fatal("another key shares the bucket")
-	}
-	for i := 0; i < maxLimiterKeys+10; i++ {
-		l.allow(string(rune(i))+"-k", 1, 0)
-	}
-	if len(l.buckets) > maxLimiterKeys {
-		t.Fatalf("limiter grew to %d keys", len(l.buckets))
-	}
-}
-
 func TestACSRejectsDotSegmentsInWildcardMatch(t *testing.T) {
 	registered := []string{"https://app.example.com/saml/*"}
 	if !acsRegistered(registered, "https://app.example.com/saml/acs?x=1") {

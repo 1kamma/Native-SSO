@@ -12,13 +12,15 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"nativesso/internal/clientaddr"
 	"nativesso/internal/domain"
+	"nativesso/internal/ratelimit"
 )
 
 type Backend interface {
-	LoginBlocked(context.Context, string, string) (time.Duration, error)
 	Authenticate(context.Context, string, string) (domain.User, error)
 	Audit(context.Context, string, string, string, map[string]any) error
 	MFAStatus(context.Context, string) (domain.MFAStatus, error)
@@ -39,19 +41,42 @@ type Config struct {
 	ListenAddress          string
 	Clients                []Client
 	Secret, AllowedNetwork string
+	// Reload, when set, is asked for the current active clients at most every ReloadInterval, so disabling a
+	// client (a leaked secret, say) takes effect without restarting the service. An error keeps the clients in use.
+	Reload func(context.Context) ([]Client, error)
+}
+
+// ReloadInterval is how often the client list is refreshed when Config.Reload is set.
+const ReloadInterval = 10 * time.Second
+
+// replayWindow is how long a request is remembered to recognise retransmissions and replays (RFC 5080 2.2.2).
+const replayWindow = 30 * time.Second
+
+type replayEntry struct {
+	at       time.Time
+	response []byte
 }
 type runtimeClient struct {
 	Client
 	network *net.IPNet
 }
 type Server struct {
-	config     Config
-	backend    Backend
-	clients    []runtimeClient
-	mu         sync.Mutex
-	connection net.PacketConn
-	inflight   chan struct{}
-	warned     map[string]time.Time
+	config      Config
+	backend     Backend
+	clients     []runtimeClient
+	mu          sync.Mutex
+	connection  net.PacketConn
+	inflight    chan struct{}
+	warned      map[string]time.Time
+	authLimiter *ratelimit.Limiter
+	warnLimiter *ratelimit.Limiter
+
+	clientsMu  sync.RWMutex
+	reloadedAt time.Time
+	reloading  atomic.Bool
+
+	replayMu sync.Mutex
+	replays  map[string]replayEntry
 }
 
 func New(config Config, backend Backend) (*Server, error) {
@@ -61,8 +86,16 @@ func New(config Config, backend Backend) (*Server, error) {
 	if len(config.Clients) == 0 {
 		return nil, fmt.Errorf("at least one active RADIUS client is required")
 	}
-	clients := make([]runtimeClient, 0, len(config.Clients))
-	for _, client := range config.Clients {
+	clients, err := buildClients(config.Clients)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{config: config, backend: backend, clients: clients, authLimiter: ratelimit.New(), warnLimiter: ratelimit.New(), reloadedAt: time.Now(), replays: map[string]replayEntry{}}, nil
+}
+
+func buildClients(list []Client) ([]runtimeClient, error) {
+	clients := make([]runtimeClient, 0, len(list))
+	for _, client := range list {
 		if len(client.Secret) < 16 {
 			return nil, fmt.Errorf("RADIUS client %q secret must contain at least 16 characters", client.Name)
 		}
@@ -75,7 +108,79 @@ func New(config Config, backend Backend) (*Server, error) {
 		}
 		clients = append(clients, runtimeClient{Client: client, network: network})
 	}
-	return &Server{config: config, backend: backend, clients: clients}, nil
+	return clients, nil
+}
+
+// maybeReload refreshes the client list from Config.Reload, at most once per ReloadInterval. A client that is
+// no longer active stops being answered within that interval; a failed reload keeps the current list.
+func (s *Server) maybeReload() {
+	if s.config.Reload == nil {
+		return
+	}
+	s.clientsMu.RLock()
+	due := time.Since(s.reloadedAt) >= ReloadInterval
+	s.clientsMu.RUnlock()
+	if !due || !s.reloading.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.reloading.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	list, err := s.config.Reload(ctx)
+	if err != nil {
+		slog.Warn("RADIUS client reload failed; keeping the current clients", "error", err)
+		return
+	}
+	var valid []Client
+	for _, client := range list {
+		if _, buildErr := buildClients([]Client{client}); buildErr != nil {
+			slog.Warn("RADIUS client ignored on reload", "error", buildErr)
+			continue
+		}
+		valid = append(valid, client)
+	}
+	clients, _ := buildClients(valid)
+	s.clientsMu.Lock()
+	s.clients, s.reloadedAt = clients, time.Now()
+	s.clientsMu.Unlock()
+}
+
+// replayKey identifies one request from one client, for retransmission and replay detection.
+func replayKey(remote net.Addr, request radiusPacket) string {
+	return fmt.Sprintf("%s|%d|%d|%x", remoteIP(remote), request.code, request.identifier, request.authenticator)
+}
+
+// seenRecently reports whether this exact request arrived within the replay window; if it was already answered
+// the cached answer is returned so the NAS gets it again (its first answer may have been lost) and nothing is
+// processed twice. Otherwise the request is remembered.
+func (s *Server) seenRecently(key string) (seen bool, response []byte) {
+	s.replayMu.Lock()
+	defer s.replayMu.Unlock()
+	now := time.Now()
+	if len(s.replays) >= 10000 {
+		for k, e := range s.replays {
+			if now.Sub(e.at) > replayWindow {
+				delete(s.replays, k)
+			}
+		}
+		if len(s.replays) >= 10000 {
+			return true, nil // under flood: refuse to track more, drop the unseen request
+		}
+	}
+	if entry, ok := s.replays[key]; ok && now.Sub(entry.at) <= replayWindow {
+		return true, entry.response
+	}
+	s.replays[key] = replayEntry{at: now}
+	return false, nil
+}
+
+func (s *Server) rememberResponse(key string, response []byte) {
+	s.replayMu.Lock()
+	if entry, ok := s.replays[key]; ok {
+		entry.response = response
+		s.replays[key] = entry
+	}
+	s.replayMu.Unlock()
 }
 
 func (s *Server) ListenAndServe() error {
@@ -119,19 +224,13 @@ func (s *Server) inflightSlots() chan struct{} {
 // so spoofed UDP cannot flood the log.
 func (s *Server) warnUnknown(remote net.Addr) {
 	ip := remoteIP(remote).String()
-	s.mu.Lock()
-	if s.warned == nil || len(s.warned) > 1000 {
-		s.warned = map[string]time.Time{}
+	// Spoofed UDP can claim any number of source addresses, so besides once a minute per address there is a global
+	// allowance (ten a minute); the rest are only counted at debug level.
+	if !s.warnLimiter.Allow("unknown|"+ip, 1, 1.0/60) || !s.warnLimiter.Allow("unknown|all", 10, 10.0/60) {
+		slog.Debug("RADIUS packet from unknown client", "remote", remote.String())
+		return
 	}
-	last, seen := s.warned[ip]
-	quiet := seen && time.Since(last) < time.Minute
-	if !quiet {
-		s.warned[ip] = time.Now()
-	}
-	s.mu.Unlock()
-	if !quiet {
-		slog.Warn("RADIUS packet from unknown client", "remote", remote.String())
-	}
+	slog.Warn("RADIUS packet from unknown client", "remote", remote.String())
 }
 
 func (s *Server) Shutdown() error {
@@ -144,6 +243,7 @@ func (s *Server) Shutdown() error {
 }
 
 func (s *Server) handle(packet []byte, remote net.Addr) {
+	s.maybeReload()
 	ip := remoteIP(remote)
 	client := s.clientForIP(ip)
 	if client == nil {
@@ -161,6 +261,16 @@ func (s *Server) handle(packet []byte, remote net.Addr) {
 	}
 	if request.messageAuthenticator != nil && !validMessageAuthenticator(packet, secret, request.messageAuthenticatorOffset, request.messageAuthenticator) {
 		return
+	}
+	// A retransmission is answered from the cache and a replay is not processed again (accounting records, audit
+	// events and password checks would otherwise repeat).
+	if request.code == 1 || request.code == 4 {
+		if seen, cached := s.seenRecently(replayKey(remote, request)); seen {
+			if cached != nil {
+				_, _ = s.connection.WriteTo(cached, remote)
+			}
+			return
+		}
 	}
 	switch request.code {
 	case 1:
@@ -209,12 +319,14 @@ func (s *Server) accept(ctx context.Context, request radiusPacket, remote net.Ad
 // NAS answers it with a new Access-Request carrying the State attribute and the
 // code in User-Password. Each challenge allows one attempt.
 func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secret []byte, client string) {
-	ctx := context.Background()
+	ctx := clientaddr.With(context.Background(), remote.String())
 	if request.username == "" || len(request.encryptedPassword) == 0 {
 		s.writeResponse(request, remote, 3, nil, secret)
 		return
 	}
-	if wait, e := s.backend.LoginBlocked(ctx, request.username, remote.String()); e != nil || wait > 0 {
+	// Per-NAS limit before any password work. A NAS fronts many users, so the allowance is generous; the store
+	// separately counts failures per username and address.
+	if !s.authLimiter.Allow("auth|"+client, 200, 100) {
 		s.writeResponse(request, remote, 3, nil, secret)
 		return
 	}
@@ -281,6 +393,8 @@ func (s *Server) clientForIP(ip net.IP) *runtimeClient {
 	}
 	bestBits := -1
 	var best *runtimeClient
+	s.clientsMu.RLock()
+	defer s.clientsMu.RUnlock()
 	for index := range s.clients {
 		if !s.clients[index].network.Contains(ip) {
 			continue
@@ -317,6 +431,7 @@ func (s *Server) writeResponse(request radiusPacket, remote net.Addr, code byte,
 	digestInput := append(append([]byte(nil), response...), secret...)
 	digest := md5.Sum(digestInput)
 	copy(response[4:20], digest[:])
+	s.rememberResponse(replayKey(remote, request), response)
 	if _, err := s.connection.WriteTo(response, remote); err != nil {
 		slog.Debug("RADIUS response failed", "error", err)
 	}

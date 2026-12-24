@@ -16,7 +16,9 @@ import (
 // revokeUserCredentials ends browser sessions and OIDC tokens so a disabled
 // user or a changed password takes effect immediately.
 func (s *Store) revokeUserCredentials(ctx context.Context, tx *sql.Tx, userID string) error {
-	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens", "proxy_sessions", "user_api_tokens"} {
+	// A pending password-reset link goes too: after a disable or a password change it must not still work for
+	// whoever received it earlier.
+	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens", "proxy_sessions", "user_api_tokens", "password_reset_tokens"} {
 		if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE user_id=$1`), userID); err != nil {
 			return err
 		}
@@ -35,6 +37,9 @@ func (s *Store) activeAdminCount(ctx context.Context, tx *sql.Tx, excludeID stri
 // sessions and tokens. The last active administrator cannot be disabled, and
 // actors cannot disable themselves.
 func (s *Store) SetUserActive(ctx context.Context, actorID, userID string, active bool, remote string) error {
+	if err := s.requireAffectsUser(ctx, userID); err != nil {
+		return err
+	}
 	if !active && actorID == userID {
 		return fmt.Errorf("you cannot disable your own account")
 	}
@@ -83,6 +88,9 @@ func (s *Store) SetUserActive(ctx context.Context, actorID, userID string, activ
 // a local hash would never be checked: the password is written to the
 // directory when the source enables password write-back, and refused otherwise.
 func (s *Store) SetUserPassword(ctx context.Context, actorID, userID, newPassword, remote string) error {
+	if err := s.requireAffectsUser(ctx, userID); err != nil {
+		return err
+	}
 	source, err := s.ExternalLDAPSourceForUser(ctx, userID)
 	if err == nil {
 		return s.setLDAPUserPassword(ctx, actorID, userID, source, newPassword, remote)
@@ -154,6 +162,9 @@ func (s *Store) setLDAPUserPassword(ctx context.Context, actorID, userID string,
 // next synchronization would silently undo the edit, so it is refused. Users
 // provisioned by a SCIM source are refused for the same reason.
 func (s *Store) UpdateUserProfile(ctx context.Context, actorID, userID, email, displayName, remote string) error {
+	if err := s.requireAffectsUser(ctx, userID); err != nil {
+		return err
+	}
 	email, displayName = strings.TrimSpace(email), strings.TrimSpace(displayName)
 	if displayName == "" {
 		return fmt.Errorf("display name is required")
@@ -169,6 +180,14 @@ func (s *Store) UpdateUserProfile(ctx context.Context, actorID, userID, email, d
 	}
 	if email == oldEmail && displayName == oldDisplay {
 		return nil
+	}
+	if email != oldEmail {
+		// two accounts must never share an address: applications that identify people by email would confuse them
+		if taken, takenErr := emailTakenByOther(ctx, s.db, s, email, userID); takenErr != nil {
+			return takenErr
+		} else if taken {
+			return fmt.Errorf("that email address is already used by another account")
+		}
 	}
 	var scimLinks int
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM external_scim_users WHERE user_id=$1`), userID).Scan(&scimLinks); err != nil {
@@ -206,6 +225,8 @@ func (s *Store) UpdateUserProfile(ctx context.Context, actorID, userID, email, d
 	}
 	if email != oldEmail {
 		payload["email"] = email
+		// A reset link sent to the old address must not work once the address has changed.
+		_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM password_reset_tokens WHERE user_id=$1`), userID)
 	}
 	if displayName != oldDisplay {
 		payload["display_name"] = displayName
@@ -324,6 +345,9 @@ func (s *Store) GroupGrantsAdmin(ctx context.Context, groupID string) (bool, err
 // do it (the caller checks that), and at least one active flagged administrator
 // must remain so the system can always be recovered.
 func (s *Store) SetUserAdmin(ctx context.Context, actorID, userID string, admin bool, remote string) error {
+	if err := s.requireAdminActor(ctx); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -364,6 +388,9 @@ func (s *Store) SetUserAdmin(ctx context.Context, actorID, userID string, admin 
 // SetGroupAdmin designates a group as administrators (or revokes that). Members
 // of the group and of its child groups are then administrators.
 func (s *Store) SetGroupAdmin(ctx context.Context, actorID, groupID string, admin bool, remote string) error {
+	if err := s.requireAdminActor(ctx); err != nil {
+		return err
+	}
 	var n int
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE id=$1`), groupID).Scan(&n); err != nil || n == 0 {
 		return fmt.Errorf("group not found")

@@ -232,6 +232,10 @@ func pemKeyCert(id saml.Identity) (string, string) {
 // without using it yet, so service providers can import it ahead of time.
 // Staging again replaces an earlier staged key.
 func (s *Store) StageSAMLKey(ctx context.Context, actorID, kind, remote string) error {
+	// Signing keys are the trust root of every application: administrators only.
+	if err := s.requireAdminActor(ctx); err != nil {
+		return err
+	}
 	if kind == "" {
 		kind = "rsa"
 	}
@@ -256,6 +260,10 @@ func (s *Store) StageSAMLKey(ctx context.Context, actorID, kind, remote string) 
 // ActivateSAMLKey makes the staged identity the signing identity. The previous
 // certificate stays in the metadata for 30 days.
 func (s *Store) ActivateSAMLKey(ctx context.Context, actorID, remote string) error {
+	// Signing keys are the trust root of every application: administrators only.
+	if err := s.requireAdminActor(ctx); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -493,6 +501,9 @@ func validSAMLAttributeName(name string) bool {
 // given attribute name. Once a provider has any mapping, only mapped
 // attributes are sent; with none, the default set is sent.
 func (s *Store) SetSAMLAttributeMapping(ctx context.Context, actorID, spID, attribute, source, value, remote string) error {
+	if err := s.requireDirectoryDataRight(ctx, source); err != nil {
+		return err
+	}
 	attribute, value = strings.TrimSpace(attribute), strings.TrimSpace(value)
 	if !validSAMLAttributeName(attribute) {
 		return fmt.Errorf("attribute name must be 1-256 characters without spaces or quotes")

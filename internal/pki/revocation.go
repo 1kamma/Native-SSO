@@ -43,6 +43,29 @@ type Status struct {
 	Reason    int
 }
 
+// PrecheckOCSP parses an OCSP request and checks that it names the CA with certificate cert, without needing the
+// CA's private key. It returns a ready error response (malformed or unauthorized) when the request must not be
+// answered, and nil when it may go on to OCSPResponse. The endpoint is unauthenticated, so garbage and requests for
+// other CAs must be turned away before a key is decrypted or an external signing service is called.
+func PrecheckOCSP(cert *x509.Certificate, requestDER []byte) ([]byte, error) {
+	req, err := ocsp.ParseRequest(requestDER)
+	if err != nil {
+		return ocsp.MalformedRequestErrorResponse, nil
+	}
+	expected, err := ocsp.CreateRequest(cert, cert, &ocsp.RequestOptions{Hash: req.HashAlgorithm})
+	if err != nil {
+		return nil, err
+	}
+	probe, err := ocsp.ParseRequest(expected)
+	if err != nil {
+		return nil, err
+	}
+	if string(probe.IssuerNameHash) != string(req.IssuerNameHash) || string(probe.IssuerKeyHash) != string(req.IssuerKeyHash) {
+		return ocsp.UnauthorizedErrorResponse, nil
+	}
+	return nil, nil
+}
+
 // OCSPResponse answers a request for certificates issued by ca. Unknown serials
 // get "unknown", never "good", so the responder cannot vouch for foreign certificates.
 func OCSPResponse(ca *CA, requestDER []byte, lookup func(serial *big.Int) Status, now time.Time) ([]byte, error) {

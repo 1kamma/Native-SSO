@@ -1,0 +1,211 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"nativesso/internal/clientaddr"
+)
+
+// M-2: LDAP and RADIUS failures were recorded with ip='service' and never counted toward the
+// per-address limits. They now carry the real address and have their own budget.
+func TestServiceFailuresAreCountedPerAddressAndDoNotLockTheWebSignIn(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "service-throttle")
+	attacker := clientaddr.With(ctx, "198.51.100.9:4000")
+	for i := 0; i < maxFailuresPerPair; i++ {
+		if _, err := database.Authenticate(attacker, "admin", fmt.Sprint("wrong guess number ", i)); err == nil {
+			t.Fatal("a wrong password was accepted")
+		}
+	}
+	// the sixth guess from that address is refused even with the right password
+	if _, err := database.Authenticate(attacker, "admin", "correct horse battery staple"); err == nil {
+		t.Fatal("the per-address limit did not apply to service logins")
+	}
+	// the real address is recorded, not the literal 'service'
+	var n int
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM login_attempts WHERE ip='svc:198.51.100.9'`).Scan(&n); err != nil || n != maxFailuresPerPair {
+		t.Fatalf("recorded failures: %d %v", n, err)
+	}
+	// the owner from elsewhere can still bind, and the web sign-in is not locked by service failures
+	if _, err := database.Authenticate(clientaddr.With(ctx, "203.0.113.5:1"), "admin", "correct horse battery staple"); err != nil {
+		t.Fatalf("another address was locked out: %v", err)
+	}
+	if wait, err := database.LoginBlocked(ctx, "admin", "203.0.113.5:1"); err != nil || wait > 0 {
+		t.Fatalf("service failures locked the web sign-in: %v %v", wait, err)
+	}
+	// 20 service failures for the name from many addresses lock the service channel, not the web one
+	for i := 0; i < maxFailuresPerUser; i++ {
+		database.recordServiceFailure(ctx, "admin", fmt.Sprintf("192.0.2.%d:1", i+1))
+	}
+	if wait, _ := database.LoginBlocked(ctx, "admin", "203.0.113.77:1"); wait > 0 {
+		t.Fatal("a service flood locked the web sign-in of an unfamiliar network")
+	}
+}
+
+// A-6: sending failures for a known name must not lock the owner out from the networks they use.
+func TestPerUserLockDoesNotApplyToAKnownNetwork(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "known-network")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	if err := database.RecordLoginSuccess(ctx, admin.ID, "admin", "", "192.0.2.10:1", false); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxFailuresPerUser+5; i++ { // an attacker spreads failures over many addresses
+		if err := database.RecordLoginFailure(ctx, "admin", fmt.Sprintf("198.51.%d.%d:1", i/200, i%200+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if wait, _ := database.LoginBlocked(ctx, "admin", "192.0.2.10:1"); wait > 0 {
+		t.Error("the owner was locked out of a network they have used")
+	}
+	if wait, _ := database.LoginBlocked(ctx, "admin", "203.0.113.200:1"); wait <= 0 {
+		t.Error("an unfamiliar network was not subject to the per-user limit")
+	}
+	var audited int
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE event_type='auth.account_under_attack'`).Scan(&audited); err != nil || audited != 1 {
+		t.Errorf("the attack was audited %d times, want once: %v", audited, err)
+	}
+}
+
+// A-10: one IPv6 /64 is one client.
+func TestIPv6AddressesOfOneSubnetShareTheLimits(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "ipv6-throttle")
+	for i := 0; i < maxFailuresPerIP; i++ {
+		_ = database.RecordLoginFailure(ctx, fmt.Sprint("victim", i), fmt.Sprintf("[2001:db8:1:2:%x::1]:1", i+1))
+	}
+	if wait, _ := database.LoginBlocked(ctx, "anyone", "[2001:db8:1:2:ffff::9]:1"); wait <= 0 {
+		t.Error("addresses of one /64 escaped the per-address limit")
+	}
+	if wait, _ := database.LoginBlocked(ctx, "anyone", "[2001:db8:9:9::1]:1"); wait > 0 {
+		t.Error("an unrelated network was limited")
+	}
+}
+
+// A-9 and A-14: signing out other sessions also ends OIDC and API tokens; a reset link dies with an email change.
+func TestRevokeOthersEndsTokensAndEmailChangeEndsResetLinks(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "revoke-others")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	current, _, err := database.CreateSession(ctx, admin.ID, time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = database.CreateSession(ctx, admin.ID, time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = database.CreateUserAPIToken(ctx, admin.ID, "ci", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	var tokens int
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_api_tokens`).Scan(&tokens)
+	if tokens != 1 {
+		t.Fatalf("precondition: %d API tokens", tokens)
+	}
+	if n, err := database.RevokeOtherSessions(ctx, admin.ID, current, ""); err != nil || n != 1 {
+		t.Fatalf("revoke others: %d %v", n, err)
+	}
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_api_tokens`).Scan(&tokens)
+	if tokens != 0 {
+		t.Error("an API token survived sign out everywhere else")
+	}
+	if _, err = database.Session(ctx, current); err != nil {
+		t.Error("the current session was ended")
+	}
+	// A-14
+	if _, err = database.db.ExecContext(ctx, `INSERT INTO password_reset_tokens(token_hash,user_id,expires_at) VALUES(x'01',?,?)`, admin.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err = database.UpdateUserProfile(ctx, admin.ID, admin.ID, "new-address@example.com", "Admin", ""); err != nil {
+		t.Fatal(err)
+	}
+	var links int
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM password_reset_tokens`).Scan(&links)
+	if links != 0 {
+		t.Error("a reset link survived an email change")
+	}
+}
+
+// S-8: presenting an already redeemed authorization code revokes the tokens it produced.
+func TestReusedAuthorizationCodeRevokesItsTokens(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "code-reuse")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	client, _, err := database.CreateOIDCClient(ctx, admin.ID, "Example", []string{"https://client.example/callback"}, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	digest := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
+	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid offline_access", "n", challenge, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, _, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = database.UserByAccessToken(ctx, access); err != nil {
+		t.Fatalf("precondition: the token should work: %v", err)
+	}
+	if _, err = database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier); err == nil {
+		t.Fatal("the code was accepted twice")
+	}
+	if _, _, err = database.UserByAccessToken(ctx, access); err == nil {
+		t.Error("the access token issued from a replayed code still works")
+	}
+}
+
+// C-5: the owner-only permission is applied to a file: URL with an empty authority too.
+func TestSQLiteFileURLFormsAreRestricted(t *testing.T) {
+	dir := t.TempDir()
+	for name, url := range map[string]string{"plain": "file:" + dir + "/a.db", "authority": "file://" + dir + "/b.db", "query": "file:" + dir + "/c.db?cache=shared"} {
+		path := dir + "/" + map[string]string{"plain": "a.db", "authority": "b.db", "query": "c.db"}[name]
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		restrictSQLiteFiles(url)
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v %v", name, info.Mode().Perm(), err)
+		}
+	}
+}
+
+// A-15: raising a session's assurance gives it a new token and CSRF token.
+func TestRotateSessionKeepsTheSessionAndRetiresTheOldToken(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "rotate-session")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	old, oldCSRF, err := database.CreateSession(ctx, admin.ID, time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = database.MarkSessionMFA(ctx, old, "totp", ""); err != nil {
+		t.Fatal(err)
+	}
+	next, csrf, err := database.RotateSession(ctx, old)
+	if err != nil || next == old || csrf == oldCSRF {
+		t.Fatalf("rotate: %v", err)
+	}
+	if _, err = database.Session(ctx, old); err == nil {
+		t.Error("the old token still works")
+	}
+	session, err := database.Session(ctx, next)
+	if err != nil || session.User.ID != admin.ID || session.MFAAt == nil || session.CSRFToken != csrf {
+		t.Fatalf("the rotated session lost its state: %+v %v", session, err)
+	}
+	if _, _, err = database.RotateSession(ctx, old); err == nil {
+		t.Error("an already rotated token was rotated again")
+	}
+}

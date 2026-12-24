@@ -1,61 +1,13 @@
 package httpserver
 
 import (
-	"net"
 	"net/http"
 	"strings"
-	"sync"
-	"time"
+
+	"nativesso/internal/ratelimit"
 )
 
 // ---- rate limiting for unauthenticated, state-creating endpoints ----
-
-type bucket struct {
-	tokens float64
-	last   time.Time
-}
-
-// rateLimiter is a per-key token bucket with a bounded key set, so an attacker
-// cannot grow it without limit by varying the key.
-type rateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*bucket
-}
-
-const maxLimiterKeys = 50000
-
-func newRateLimiter() *rateLimiter { return &rateLimiter{buckets: map[string]*bucket{}} }
-
-func (l *rateLimiter) allow(key string, burst int, perSecond float64) bool {
-	now := time.Now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.buckets) >= maxLimiterKeys {
-		for k, b := range l.buckets {
-			if now.Sub(b.last) > 5*time.Minute {
-				delete(l.buckets, k)
-			}
-		}
-		if len(l.buckets) >= maxLimiterKeys {
-			l.buckets = map[string]*bucket{}
-		}
-	}
-	b := l.buckets[key]
-	if b == nil {
-		b = &bucket{tokens: float64(burst), last: now}
-		l.buckets[key] = b
-	}
-	b.tokens += now.Sub(b.last).Seconds() * perSecond
-	if b.tokens > float64(burst) {
-		b.tokens = float64(burst)
-	}
-	b.last = now
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
-}
 
 type limitClass struct {
 	name  string
@@ -89,11 +41,7 @@ func limitFor(r *http.Request) (limitClass, bool) {
 func (h *handler) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if class, ok := limitFor(r); ok {
-			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				host = r.RemoteAddr
-			}
-			if !h.limiter.allow(class.name+"|"+host, class.burst, class.rate) {
+			if !h.limiter.Allow(class.name+"|"+ratelimit.ClientKey(r.RemoteAddr), class.burst, class.rate) {
 				w.Header().Set("Retry-After", "30")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return

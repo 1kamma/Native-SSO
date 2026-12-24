@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -11,19 +12,19 @@ import (
 )
 
 type Config struct {
-	RequireAdminMFA      bool
-	ListenAddress        string
-	Issuer               string
-	DatabaseDriver       string
-	DatabaseURL          string
-	OIDCEnabled          bool
-	SAMLEnabled          bool
-	SCIMEnabled          bool
+	RequireAdminMFA bool
+	ListenAddress   string
+	Issuer          string
+	DatabaseDriver  string
+	DatabaseURL     string
+	OIDCEnabled     bool
+	SAMLEnabled     bool
+	SCIMEnabled     bool
 	// LDAPEnabled and RADIUSEnabled allow the built-in directory and RADIUS
 	// servers (`nativesso ldap`, `nativesso radius`) to start. Both are off by
 	// default: they are network listeners most installations do not need.
-	LDAPEnabled   bool
-	RADIUSEnabled bool
+	LDAPEnabled          bool
+	RADIUSEnabled        bool
 	LDAPListenAddress    string
 	LDAPBaseDN           string
 	LDAPAllowAnonymous   bool
@@ -35,8 +36,6 @@ type Config struct {
 	RADIUSSecret         string
 	RADIUSAllowedNetwork string
 	EncryptionKey        []byte
-	// SetupToken, when set, is the token /setup demands before the first administrator exists; otherwise one is generated and logged.
-	SetupToken string
 	// TrustedProxies are the peers whose forwarding headers (client IP, client certificate) are believed.
 	TrustedProxies                                                        []netip.Prefix
 	SMTPHost, SMTPPort, SMTPUsername, SMTPPassword, SMTPFrom, SMTPTLSMode string
@@ -107,6 +106,11 @@ func Load() (Config, error) {
 	if cfg.DatabaseDriver == "sqlite" && cfg.DatabaseURL == "" {
 		cfg.DatabaseURL = "file:nativesso.db"
 	}
+	if cfg.DatabaseDriver == "postgres" && cfg.DatabaseURL != "" {
+		if err = ValidateDatabaseTLS(cfg.DatabaseURL, os.Getenv("NATIVESSO_DATABASE_ALLOW_INSECURE")); err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("NATIVESSO_DATABASE_URL is required (commands run from a shell read %s automatically if it is readable; otherwise pass --env-file PATH or export the variables)", DefaultEnvFile)
 	}
@@ -175,4 +179,72 @@ func ParseTrustedProxies(list string) ([]netip.Prefix, error) {
 		out = append(out, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
 	}
 	return out, nil
+}
+
+// ValidateDatabaseTLS refuses a PostgreSQL connection to another host that is not encrypted. The driver's default
+// (sslmode=prefer) falls back to plain text without verifying anything, and the database carries password hashes and
+// encrypted secrets. A connection to this machine (loopback or a Unix socket) is left alone, and so is one the
+// operator explicitly accepts with NATIVESSO_DATABASE_ALLOW_INSECURE=true.
+func ValidateDatabaseTLS(dsn, allowInsecure string) error {
+	if v := strings.ToLower(strings.TrimSpace(allowInsecure)); v == "true" || v == "1" || v == "yes" {
+		return nil
+	}
+	hosts, mode := postgresHostsAndMode(dsn)
+	remote := false
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" || strings.HasPrefix(h, "/") || h == "localhost" {
+			continue
+		}
+		if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil && ip.IsLoopback() {
+			continue
+		}
+		remote = true
+	}
+	if !remote {
+		return nil
+	}
+	switch strings.ToLower(mode) {
+	case "require", "verify-ca", "verify-full":
+		return nil
+	}
+	return fmt.Errorf("the PostgreSQL connection to another host is not encrypted: add sslmode=verify-full (or at least require) to NATIVESSO_DATABASE_URL, or set NATIVESSO_DATABASE_ALLOW_INSECURE=true to accept plain text on a network you trust")
+}
+
+// postgresHostsAndMode reads the host list and sslmode from a postgres:// URL or a key=value connection string.
+func postgresHostsAndMode(dsn string) ([]string, string) {
+	dsn = strings.TrimSpace(dsn)
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return []string{"unparsable"}, ""
+		}
+		var hosts []string
+		for _, h := range strings.Split(u.Host, ",") {
+			host, _, splitErr := net.SplitHostPort(h)
+			if splitErr != nil {
+				host = h
+			}
+			hosts = append(hosts, host)
+		}
+		if h := u.Query().Get("host"); h != "" {
+			hosts = strings.Split(h, ",")
+		}
+		return hosts, u.Query().Get("sslmode")
+	}
+	var hosts []string
+	mode := ""
+	for _, field := range strings.Fields(dsn) {
+		key, value, ok := strings.Cut(field, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "host":
+			hosts = strings.Split(strings.Trim(value, "'"), ",")
+		case "sslmode":
+			mode = strings.Trim(value, "'")
+		}
+	}
+	return hosts, mode
 }

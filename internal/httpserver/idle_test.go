@@ -65,9 +65,24 @@ func newIdleFixture(t *testing.T) (*oidcFixture, *idleClock) {
 	return f, clock
 }
 
+var idleTokens = map[*oidcFixture]string{}
+
+// idleToken returns the session's CSRF token, which the page script sends as a header. It is fetched once, before
+// a test starts counting activity, because loading a page is itself activity.
+func idleToken(f *oidcFixture) string {
+	if idleTokens[f] == "" {
+		_, pg := f.page("/account/security")
+		idleTokens[f] = f.hidden(pg, "csrf")
+	}
+	return idleTokens[f]
+}
+
 func idleReply(t *testing.T, f *oidcFixture, method, path string) map[string]any {
 	t.Helper()
 	req, _ := http.NewRequest(method, f.issuer+path, nil)
+	if method == "POST" {
+		req.Header.Set("X-CSRF-Token", idleToken(f))
+	}
 	resp, body := f.do(req)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("%s %s: %d %q", method, path, resp.StatusCode, resp.Header.Get("Cache-Control"))
@@ -81,6 +96,7 @@ func idleReply(t *testing.T, f *oidcFixture, method, path string) map[string]any
 
 func TestIdleSignOut(t *testing.T) {
 	f, clock := newIdleFixture(t)
+	idleToken(f)
 
 	// An active session reports the time left; asking does not count as activity.
 	before := clock.touches
@@ -139,5 +155,18 @@ func TestIdleExpiryOnRequest(t *testing.T) {
 	}
 	if !explained {
 		t.Error("no sign-out explanation")
+	}
+}
+
+// A-16: a page on another site cannot keep a session alive by posting activity without the CSRF header.
+func TestSessionActivityNeedsTheCSRFHeader(t *testing.T) {
+	f, clock := newIdleFixture(t)
+	before := clock.touches
+	req, _ := http.NewRequest("POST", f.issuer+"/session/activity", nil)
+	if resp, _ := f.do(req); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("activity without the header: %d", resp.StatusCode)
+	}
+	if clock.touches != before {
+		t.Error("a forged activity report reset the idle clock")
 	}
 }

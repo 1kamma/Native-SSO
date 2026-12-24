@@ -92,7 +92,14 @@ func restrictSQLiteFiles(url string) {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
-	if path == "" || path == ":memory:" || strings.HasPrefix(path, "//") {
+	// "file:///abs/path" is the URL form of an absolute path (an empty authority); with a host it is not a local file.
+	if strings.HasPrefix(path, "//") {
+		path = strings.TrimPrefix(path, "//")
+		if !strings.HasPrefix(path, "/") {
+			return
+		}
+	}
+	if path == "" || path == ":memory:" {
 		return
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -117,6 +124,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	var recorded int
 	firstWithLDAPStates := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=47").Scan(&recorded) != nil || recorded == 0
+	// Version 56: the placeholder sweep first covered only users that still had a link row; it now covers everyone once.
+	var swept int
+	firstFullPlaceholderSweep := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=56").Scan(&swept) != nil || swept == 0
 	for _, statement := range strings.Split(string(data), ";") {
 		statement = strings.TrimSpace(statement)
 		if statement == "" {
@@ -126,7 +136,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("migration: %w", err)
 		}
 	}
-	if err = s.invalidatePlaceholderPasswords(ctx); err != nil {
+	if err = s.invalidatePlaceholderPasswords(ctx, firstFullPlaceholderSweep); err != nil {
 		return err
 	}
 	// Start a bounded transition window for pre-expiry service accounts.
@@ -152,8 +162,16 @@ const placeholderPassword = "not-a-real-user-password"
 // versions gave every federated, SCIM and directory-synchronized account that hash, which let anyone sign in to
 // such an account locally. Only accounts that came from an external system are examined, and each is closed once,
 // so after the first start this touches (almost) nothing.
-func (s *Store) invalidatePlaceholderPasswords(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,password_hash FROM users WHERE password_hash<>'!' AND (
+//
+// Link rows are ON DELETE CASCADE from their source, so an account whose source was deleted before the upgrade has no
+// link left and was missed by that test. On the first start with this version (full=true) every account that has a
+// password hash is therefore checked, once.
+func (s *Store) invalidatePlaceholderPasswords(ctx context.Context, full bool) error {
+	scope := ` AND (`
+	if full {
+		scope = ` AND (1=1 OR `
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,password_hash FROM users WHERE password_hash<>'!'`+scope+`
 		id IN (SELECT user_id FROM social_identities WHERE provisioned=`+s.boolLiteral(true)+`)
 		OR id IN (SELECT user_id FROM saml_identities WHERE provisioned=`+s.boolLiteral(true)+`)
 		OR id IN (SELECT user_id FROM external_ldap_users) OR id IN (SELECT user_id FROM external_radius_users)
@@ -254,12 +272,13 @@ func (s *Store) CreateInitialAdmin(ctx context.Context, username, email, display
 func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) (domain.User, error) {
 	// Non-web callers (LDAP, RADIUS, account re-verification) share one failure
 	// budget per username, so guessing there cannot bypass the web lockout.
-	if blocked, berr := s.serviceLoginBlocked(ctx, username); berr != nil || blocked {
+	remote := remoteFrom(ctx)
+	if blocked, berr := s.serviceLoginBlocked(ctx, username, remote); berr != nil || blocked {
 		return domain.User{}, fmt.Errorf("invalid credentials")
 	}
 	user, challenge, err := s.AuthenticateInteractive(ctx, username, rawPassword)
 	if err != nil {
-		_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,ip,success,occurred_at) VALUES($1,'service',false,$2)`), strings.ToLower(strings.TrimSpace(username)), time.Now().UTC())
+		s.recordServiceFailure(ctx, username, remote)
 		return domain.User{}, err
 	}
 	// Non-interactive callers (LDAP and RADIUS server roles, APIs) cannot answer a challenge.
@@ -280,7 +299,13 @@ func (s *Store) AuthenticateInteractive(ctx context.Context, username, rawPasswo
 	if err != nil {
 		password.Verify(s.dummyHash, rawPassword)
 		if errors.Is(err, sql.ErrNoRows) {
+			// A name that is not in canonical form (padding, invisible characters) never reaches an upstream server or
+			// becomes an account: it would be a look-alike of another name.
+			normalized, nameErr := NormalizeUsername(username)
 			sources, sourceErr := s.ActiveJITRADIUSSources(ctx)
+			if nameErr != nil || normalized != username {
+				sourceErr = fmt.Errorf("username not in canonical form")
+			}
 			if sourceErr == nil {
 				for _, source := range sources {
 					out, exErr := radiussource.Exchange(source, username, rawPassword, nil)
@@ -445,6 +470,49 @@ func (s *Store) MarkSessionMFA(ctx context.Context, token, method, remote string
 		_ = s.Audit(ctx, session.User.ID, "auth.step_up", remote, map[string]any{"method": method})
 	}
 	return err
+}
+
+// RotateSession gives a session a new token and CSRF token, keeping everything else (user, expiry, assurance,
+// sign-in source, idle clock, the application sessions it approved). It is used when a session's assurance is
+// raised (step-up), so a session identifier or CSRF token that leaked before the user proved a second factor
+// does not carry the raised assurance with it.
+func (s *Store) RotateSession(ctx context.Context, token string) (string, string, error) {
+	newToken, err := randomToken(32)
+	if err != nil {
+		return "", "", err
+	}
+	csrf, err := randomToken(32)
+	if err != nil {
+		return "", "", err
+	}
+	oldHash, newHash := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(newToken))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, s.query(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) SELECT $1,user_id,$2,expires_at,created_at FROM sessions WHERE token_hash=$3 AND expires_at>CURRENT_TIMESTAMP`), newHash[:], csrf, oldHash[:])
+	if err != nil {
+		return "", "", err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return "", "", fmt.Errorf("session expired")
+	}
+	for _, statement := range []string{
+		`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT $1,auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`,
+		`INSERT INTO session_sources(session_hash,source) SELECT $1,source FROM session_sources WHERE session_hash=$2`,
+		`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT $1,idle_reset_at FROM session_idle WHERE session_hash=$2`,
+		`UPDATE proxy_session_origin SET idp_session_hash=$1 WHERE idp_session_hash=$2`,
+		`DELETE FROM sessions WHERE token_hash=$2`,
+	} {
+		if _, err = tx.ExecContext(ctx, s.query(statement), newHash[:], oldHash[:]); err != nil {
+			return "", "", err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return "", "", err
+	}
+	return newToken, csrf, nil
 }
 
 func (s *Store) DeleteSession(ctx context.Context, token string) error {

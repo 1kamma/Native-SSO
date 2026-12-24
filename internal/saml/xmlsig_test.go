@@ -226,3 +226,24 @@ func TestRedirectSignatureRejectsRepeatedParameters(t *testing.T) {
 		}
 	}
 }
+
+// S-1: a percent-encoded parameter name decodes to a SAML parameter but is not the literal name the
+// signature covers, so the handler could act on a forged copy while the signed copy verified.
+func TestRedirectQueryRejectsEncodedParameterNames(t *testing.T) {
+	for _, q := range []string{
+		"SAML%52equest=forged&Relay%53tate=forged&SAMLRequest=signed&RelayState=r&SigAlg=x&Signature=y",
+		"SAMLRequest=signed&SigAlg=x&Sig%6eature=forged&Signature=y",
+		"SAMLRequest=signed&SAML+Request=forged&SigAlg=x&Signature=y",
+	} {
+		if _, err := RedirectParams(q); err == nil {
+			t.Errorf("RedirectParams accepted %q", q)
+		}
+		if err := VerifyRedirectSignature(q, nil); err == nil || !strings.Contains(err.Error(), "encoded") {
+			t.Errorf("VerifyRedirectSignature(%q): %v", q, err)
+		}
+	}
+	values, err := RedirectParams("SAMLRequest=a%2Bb&RelayState=x%20y&SigAlg=s&Signature=t")
+	if err != nil || values["SAMLRequest"] != "a+b" || values["RelayState"] != "x y" {
+		t.Errorf("a normal query was not parsed: %v %v", values, err)
+	}
+}

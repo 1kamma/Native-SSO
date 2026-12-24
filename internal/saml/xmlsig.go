@@ -269,7 +269,11 @@ func validateEd25519(el, sig *etree.Element, cert *x509.Certificate) (*etree.Ele
 	if dm == nil || dm.SelectAttrValue("Algorithm", "") != algDigestSHA256 {
 		return fail("unsupported digest method")
 	}
-	want, err := base64.StdEncoding.DecodeString(stripSpace(ref.FindElement("./DigestValue").Text()))
+	digestValue := ref.FindElement("./DigestValue")
+	if digestValue == nil {
+		return fail("missing digest value")
+	}
+	want, err := base64.StdEncoding.DecodeString(stripSpace(digestValue.Text()))
 	if err != nil {
 		return fail("malformed digest")
 	}

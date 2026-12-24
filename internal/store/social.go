@@ -238,6 +238,18 @@ func emailInUse(ctx context.Context, q interface {
 	return n > 0, err
 }
 
+// emailTakenByOther reports whether an account other than excludeID already has this address.
+func emailTakenByOther(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, s *Store, email, excludeID string) (bool, error) {
+	if strings.TrimSpace(email) == "" {
+		return false, nil
+	}
+	var n int
+	err := q.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(email)=lower($1) AND id<>$2`), email, excludeID).Scan(&n)
+	return n > 0, err
+}
+
 func emailDomainAllowed(domains, email string, verified bool) bool {
 	if domains == "" {
 		return true

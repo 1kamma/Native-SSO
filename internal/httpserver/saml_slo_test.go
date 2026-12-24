@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
@@ -49,11 +50,11 @@ func signedQuery(param, encoded, relay string, key *rsa.PrivateKey) string {
 }
 
 func logoutRequestXML(id, issuer, nameID string) string {
-	return `<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="2026-12-14T10:00:00Z"><saml:Issuer>` + issuer + `</saml:Issuer><saml:NameID>` + nameID + `</saml:NameID></samlp:LogoutRequest>`
+	return `<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="` + time.Now().UTC().Format(time.RFC3339) + `"><saml:Issuer>` + issuer + `</saml:Issuer><saml:NameID>` + nameID + `</saml:NameID></samlp:LogoutRequest>`
 }
 
 func authnXML(id string) string {
-	return `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="2026-12-14T10:00:00Z"><saml:Issuer>` + spEntity + `</saml:Issuer></samlp:AuthnRequest>`
+	return `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="` + time.Now().UTC().Format(time.RFC3339) + `"><saml:Issuer>` + spEntity + `</saml:Issuer></samlp:AuthnRequest>`
 }
 
 func certPEM(der []byte) string {
@@ -97,6 +98,15 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	if resp, body := get(good); resp.StatusCode != http.StatusOK || !strings.Contains(body, "SAMLResponse") {
 		t.Fatalf("signed request: %d %s", resp.StatusCode, body)
 	}
+	// S-2: the same signed request cannot be used twice (a captured request would otherwise work forever)
+	if resp, body := get(good); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "already used") {
+		t.Errorf("replayed signed AuthnRequest: %d %s", resp.StatusCode, body)
+	}
+	// ... and a request whose IssueInstant is old is refused even though the signature is right
+	stale := strings.Replace(authnXML("_stale"), time.Now().UTC().Format(time.RFC3339), time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), 1)
+	if resp, body := get(signedQuery("SAMLRequest", deflateB64(stale), "r", rsaKey)); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "not current") {
+		t.Errorf("stale signed AuthnRequest: %d %s", resp.StatusCode, body)
+	}
 	// tampered RelayState, wrong key
 	tampered := strings.Replace(good, "relay-1", "relay-2", 1)
 	if resp, _ := get(tampered); resp.StatusCode != http.StatusBadRequest {
@@ -111,6 +121,13 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	forged := "SAMLRequest=" + url.QueryEscape(deflateB64(authnXML("_forged"))) + "&" + strings.Join(parts[1:], "&")
 	if resp, _ := get(forged); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("replayed signature: %d", resp.StatusCode)
+	}
+
+	// S-1: a percent-encoded parameter name in front of the signed query used to pass verification
+	// while the handler acted on the forged copy
+	encoded := "SAML%52equest=" + url.QueryEscape(deflateB64(authnXML("_forged"))) + "&" + good
+	if resp, _ := get(encoded); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("encoded parameter name: %d", resp.StatusCode)
 	}
 
 	// POST-binding style: enveloped XML signature
@@ -172,6 +189,10 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	}
 	if r, _ := f.page("/account/security"); r.StatusCode == http.StatusOK {
 		t.Error("the session survived single logout")
+	}
+	// S-2: the same signed LogoutRequest is refused the second time
+	if resp, _ := logout(logoutRequestXML("_z", spEntity, "admin@example.com"), "bye", rsaKey); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("replayed LogoutRequest: %d", resp.StatusCode)
 	}
 	status := decodeLogoutStatus(t, target)
 	if !strings.Contains(status, "Success") || !strings.Contains(status, `InResponseTo="_z"`) {

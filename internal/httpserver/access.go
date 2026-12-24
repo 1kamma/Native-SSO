@@ -235,8 +235,12 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 					data.AccessMethodNames = methodLabels(all, decision.Methods)
 				}
 			}
-			if status, statusErr := h.backend.MFAStatus(r.Context(), testUser); statusErr == nil {
-				data.MFAStatus = status
+			// Whether someone has enrolled a second factor is account information: it needs users.read, which
+			// administering one application does not include.
+			if mayReadUsers, _ := h.backend.HasPermission(r.Context(), view.session.User.ID, "users.read"); mayReadUsers {
+				if status, statusErr := h.backend.MFAStatus(r.Context(), testUser); statusErr == nil {
+					data.MFAStatus = status
+				}
 			}
 			for _, user := range data.Users {
 				if user.ID == testUser {
@@ -550,8 +554,12 @@ func (h *handler) emailSave(w http.ResponseWriter, r *http.Request) {
 		}
 		if settings.Password == "" && settings.Username != "" {
 			// A blank password keeps the saved one, as for the other connector secrets.
+			// It is kept only while it would still go to the same server over the same protection; otherwise the
+			// administrator must type it again (a changed host would otherwise receive the saved SMTP password).
 			if saved, err := h.backend.SMTPSettings(r.Context()); err == nil && saved.Username == settings.Username {
-				settings.Password = saved.Password
+				if sameDestination(saved.Host, settings.Host) && saved.Port == settings.Port && saved.TLSMode == settings.TLSMode {
+					settings.Password = saved.Password
+				}
 			}
 		}
 		if settings.Username == "" {

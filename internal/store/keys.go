@@ -79,6 +79,10 @@ func kindOf(pub crypto.PublicKey) string {
 // The previous key stays published until PruneRetiredSigningKeys removes it
 // after the grace period.
 func (s *Store) RotateSigningKey(ctx context.Context, actorID, kind, remote string) (string, error) {
+	// Signing keys are the trust root of every application: administrators only.
+	if err := s.requireAdminActor(ctx); err != nil {
+		return "", err
+	}
 	if kind == "" {
 		kind = "rsa"
 		if current, _, err := s.readSigningKey(ctx); err == nil {

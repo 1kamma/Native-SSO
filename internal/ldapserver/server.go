@@ -16,11 +16,12 @@ import (
 	"sync"
 	"time"
 
+	"nativesso/internal/clientaddr"
 	"nativesso/internal/domain"
+	"nativesso/internal/ratelimit"
 )
 
 type Backend interface {
-	LoginBlocked(context.Context, string, string) (time.Duration, error)
 	Authenticate(context.Context, string, string) (domain.User, error)
 	DirectorySnapshot(context.Context) (domain.DirectorySnapshot, error)
 	Audit(context.Context, string, string, string, map[string]any) error
@@ -51,6 +52,13 @@ type Server struct {
 	connMu      sync.Mutex
 	connTotal   int
 	connPerHost map[string]int
+
+	bindLimiter *ratelimit.Limiter
+
+	snapshotMu      sync.Mutex
+	snapshotAt      time.Time
+	snapshotEntries directoryEntry
+	snapshotUsers   map[string]bool // active user IDs in the cached snapshot
 }
 
 type element struct {
@@ -71,7 +79,7 @@ func New(config Config, backend Backend) *Server {
 	if config.SearchResultLimit < 1 {
 		config.SearchResultLimit = 1000
 	}
-	return &Server{config: config, backend: backend}
+	return &Server{config: config, backend: backend, bindLimiter: ratelimit.New()}
 }
 
 func (s *Server) ListenAndServe() error {
@@ -109,6 +117,11 @@ func (s *Server) ListenAndServe() error {
 }
 
 const (
+	preBindLifetime     = 60 * time.Second
+	maxOpsPerSecond     = 50
+	maxPreBindOps       = 20
+	snapshotTTL         = 5 * time.Second
+	searchTimeout       = 15 * time.Second
 	maxConnections      = 512
 	maxConnectionsPerIP = 32
 	preBindMessageLimit = 64 * 1024
@@ -119,10 +132,7 @@ const (
 
 // admit limits concurrent connections overall and per client address, so unauthenticated clients cannot hold unbounded memory and goroutines.
 func (s *Server) admit(connection net.Conn) (func(), bool) {
-	host, _, err := net.SplitHostPort(connection.RemoteAddr().String())
-	if err != nil {
-		host = connection.RemoteAddr().String()
-	}
+	host := clientKey(connection.RemoteAddr().String())
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
 	if s.connTotal >= maxConnections || s.connPerHost[host] >= maxConnectionsPerIP {
@@ -143,6 +153,19 @@ func (s *Server) admit(connection net.Conn) (func(), bool) {
 	}, true
 }
 
+// clientKey identifies a client for connection and rate limits. An IPv6 address
+// is reduced to its /64, because one subscriber normally controls a whole /64.
+func clientKey(remote string) string {
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		host = remote
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	}
+	return host
+}
+
 func (s *Server) Shutdown() error {
 	if s.listener == nil {
 		return nil
@@ -152,16 +175,26 @@ func (s *Server) Shutdown() error {
 
 func (s *Server) handleConnection(connection net.Conn) {
 	defer connection.Close()
-	lifetime := time.Now().Add(10 * time.Minute)
+	// A malformed message must never take the whole directory service down.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("LDAP connection handler panicked", "panic", recovered, "remote", connection.RemoteAddr().String())
+		}
+	}()
+	started := time.Now()
+	lifetime := started.Add(preBindLifetime)
 	_ = connection.SetDeadline(lifetime)
 	reader := bufio.NewReader(connection)
 	boundUserID := ""
 	boundDN := ""
 	_, secure := connection.(*tls.Conn)
+	windowStart, windowOps := time.Now(), 0
 	for {
-		// A client that has not authenticated gets little time and small messages; it can still ask for the root DSE.
+		// A client that has not authenticated gets little time, small messages and few operations; it can still ask for the root DSE.
+		// "Authenticated" means a real user: an anonymous bind gets the unauthenticated limits too.
+		authenticated := boundUserID != ""
 		idle, limit := boundIdleTimeout, 4*1024*1024
-		if boundDN == "" {
+		if !authenticated {
 			idle, limit = preBindIdleTimeout, preBindMessageLimit
 		}
 		deadline := time.Now().Add(idle)
@@ -184,6 +217,17 @@ func (s *Server) handleConnection(connection net.Conn) {
 			return
 		}
 		messageID := decodeInteger(parts[0].value)
+		if messageID < 0 {
+			return
+		}
+		if time.Since(windowStart) >= time.Second {
+			windowStart, windowOps = time.Now(), 0
+		}
+		windowOps++
+		if (authenticated && windowOps > maxOpsPerSecond) || (!authenticated && windowOps > maxPreBindOps) {
+			_ = writeMessage(connection, messageID, resultResponse(0x78, 51, "too many operations"))
+			return
+		}
 		operation := parts[1]
 		switch operation.tag {
 		case 0x60:
@@ -196,6 +240,10 @@ func (s *Server) handleConnection(connection net.Conn) {
 			userID, dn, result := s.bind(context.Background(), operation, connection.RemoteAddr().String(), secure)
 			if result == 0 {
 				boundUserID, boundDN = userID, dn
+				if userID != "" {
+					lifetime = started.Add(10 * time.Minute)
+					_ = connection.SetDeadline(lifetime)
+				}
 			} else {
 				boundUserID, boundDN = "", ""
 			}
@@ -220,7 +268,10 @@ func (s *Server) handleConnection(connection net.Conn) {
 			if len(parts) > 2 && parts[2].tag == 0xa0 {
 				controls, _ = children(parts[2].value)
 			}
-			if err = s.search(context.Background(), connection, messageID, operation, controls, boundDN == "" || boundDN == "anonymous"); err != nil {
+			searchContext, cancel := context.WithTimeout(context.Background(), searchTimeout)
+			err = s.search(searchContext, connection, messageID, operation, controls, boundUserID)
+			cancel()
+			if err != nil {
 				if writeMessage(connection, messageID, resultResponse(0x65, 80, "search failed")) != nil {
 					return
 				}
@@ -270,7 +321,6 @@ func (s *Server) handleConnection(connection net.Conn) {
 		default:
 			_ = writeMessage(connection, messageID, resultResponse(0x78, 53, "operation not supported"))
 		}
-		_ = boundUserID
 	}
 }
 
@@ -293,9 +343,12 @@ func (s *Server) bind(ctx context.Context, operation element, remote string, sec
 	if !ok {
 		return "", "", 49
 	}
-	if wait, e := s.backend.LoginBlocked(ctx, username, remote); e != nil || wait > 0 {
+	// Counted against the real client address by the store (its own budget for LDAP), and limited in memory before
+	// any password is hashed, so a flood of binds cannot turn into a flood of Argon2 or upstream directory binds.
+	if !s.bindLimiter.Allow("bind|"+ratelimit.ClientKey(remote), 30, 0.5) {
 		return "", "", 49
 	}
+	ctx = clientaddr.With(ctx, remote)
 	user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil {
 		_ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username})
@@ -337,9 +390,12 @@ func (s *Server) saslBind(ctx context.Context, credentials element, remote strin
 	if authzid != "" && !strings.EqualFold(strings.TrimPrefix(authzid, "u:"), username) {
 		return "", "", 49
 	} // no impersonation
-	if wait, e := s.backend.LoginBlocked(ctx, username, remote); e != nil || wait > 0 {
+	// Counted against the real client address by the store (its own budget for LDAP), and limited in memory before
+	// any password is hashed, so a flood of binds cannot turn into a flood of Argon2 or upstream directory binds.
+	if !s.bindLimiter.Allow("bind|"+ratelimit.ClientKey(remote), 30, 0.5) {
 		return "", "", 49
 	}
+	ctx = clientaddr.With(ctx, remote)
 	user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil {
 		_ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username, "mechanism": "PLAIN"})
@@ -380,21 +436,28 @@ func (s *Server) usernameFromDN(dn string) (string, bool) {
 	return username, username != ""
 }
 
-func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element, controls []element, anonymous bool) error {
+func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element, controls []element, boundUserID string) error {
+	anonymous := boundUserID == ""
 	parts, err := children(operation.value)
 	if err != nil || len(parts) < 8 {
 		return fmt.Errorf("malformed search")
 	}
 	baseDN := strings.ToLower(strings.TrimSpace(string(parts[0].value)))
 	scope := decodeInteger(parts[1].value)
+	if scope < 0 || scope > 2 {
+		return writeMessage(writer, messageID, resultResponse(0x65, 2, "invalid scope"))
+	}
 	sizeLimit := decodeInteger(parts[3].value)
-	if sizeLimit == 0 || sizeLimit > s.config.SearchResultLimit {
+	if sizeLimit <= 0 || sizeLimit > s.config.SearchResultLimit {
 		sizeLimit = s.config.SearchResultLimit
 	}
-	filter := parts[6]
+	filter, filterErr := parseFilter(parts[6])
+	if filterErr != nil {
+		return writeMessage(writer, messageID, resultResponse(0x65, 2, filterErr.Error()))
+	}
 	requested := requestedAttributes(parts[7])
 	if baseDN == "" {
-		root := attributes{"objectClass": {"top"}, "vendorName": {"NativeSSO"}, "vendorVersion": {"milestone-3"}, "supportedLDAPVersion": {"3"}, "namingContexts": {s.config.BaseDN}, "supportedControl": {pagedResultsOID}, "supportedSASLMechanisms": {"PLAIN"}}
+		root := attributes{"objectClass": {"top"}, "vendorName": {"NativeSSO"}, "supportedLDAPVersion": {"3"}, "namingContexts": {s.config.BaseDN}, "supportedControl": {pagedResultsOID}, "supportedSASLMechanisms": {"PLAIN"}}
 		if s.config.TLSMode == "starttls" {
 			root["supportedExtension"] = []string{"1.3.6.1.4.1.1466.20037"}
 		}
@@ -404,11 +467,14 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 		}
 		return writeMessage(writer, messageID, resultResponse(0x65, 0, ""))
 	}
-	snapshot, err := s.backend.DirectorySnapshot(ctx)
+	entries, activeUsers, err := s.cachedEntries(ctx)
 	if err != nil {
 		return err
 	}
-	entries := s.entries(snapshot)
+	// A user who was disabled after binding loses access at the next search.
+	if boundUserID != "" && !activeUsers[boundUserID] {
+		return writeMessage(writer, messageID, resultResponse(0x65, 50, "account no longer permitted"))
+	}
 	if anonymous {
 		attrs := s.config.AnonAttributes
 		if len(attrs) == 0 {
@@ -421,6 +487,9 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 		if inScope(strings.ToLower(dn), baseDN, scope) {
 			selected[dn] = attributes
 		}
+	}
+	if err = ctx.Err(); err != nil {
+		return err
 	}
 	paged, pageSize, offset, pagedErr := parsePagedControl(controls)
 	if pagedErr != nil {
@@ -438,7 +507,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	}
 	matched := []string{}
 	for dn, values := range selected {
-		if matchFilter(filter, values) {
+		if filter.match(values) {
 			matched = append(matched, dn)
 		}
 	}
@@ -454,7 +523,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	for _, dn := range matched[offset:end] {
 		page[dn] = selected[dn]
 	}
-	if err = sendEntries(writer, messageID, page, filter, requested, 0); err != nil {
+	if err = sendEntries(writer, messageID, page, nil, requested, 0); err != nil {
 		return err
 	}
 	cookie := ""
@@ -482,6 +551,29 @@ func extendedRequestOID(operation element) (string, error) {
 
 type attributes map[string][]string
 type directoryEntry map[string]attributes
+
+// cachedEntries returns the directory entries, rebuilding them from the database
+// at most once per snapshotTTL so a stream of searches cannot turn into a stream
+// of queries. It also returns the IDs of active users for bound-session checks.
+func (s *Server) cachedEntries(ctx context.Context) (directoryEntry, map[string]bool, error) {
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
+	if s.snapshotEntries != nil && time.Since(s.snapshotAt) < snapshotTTL {
+		return s.snapshotEntries, s.snapshotUsers, nil
+	}
+	snapshot, err := s.backend.DirectorySnapshot(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	active := map[string]bool{}
+	for _, user := range snapshot.Users {
+		if user.Active {
+			active[user.ID] = true
+		}
+	}
+	s.snapshotEntries, s.snapshotUsers, s.snapshotAt = s.entries(snapshot), active, time.Now()
+	return s.snapshotEntries, active, nil
+}
 
 func (s *Server) entries(snapshot domain.DirectorySnapshot) directoryEntry {
 	result := directoryEntry{}
@@ -524,7 +616,7 @@ func (s *Server) entries(snapshot domain.DirectorySnapshot) directoryEntry {
 	return result
 }
 
-func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter element, requested map[string]bool, limit int) error {
+func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter *filterNode, requested map[string]bool, limit int) error {
 	count := 0
 	dns := make([]string, 0, len(entries))
 	for dn := range entries {
@@ -532,12 +624,12 @@ func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter
 	}
 	sort.Strings(dns)
 	for _, dn := range dns {
-		values := entries[dn]
-		if !matchFilter(filter, values) {
-			continue
-		}
 		if limit > 0 && count >= limit {
-			break
+			break // stop matching as soon as the size limit is reached
+		}
+		values := entries[dn]
+		if !filter.match(values) {
+			continue
 		}
 		var partial []byte
 		for name, value := range values {
@@ -559,62 +651,10 @@ func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter
 	return nil
 }
 
-func matchFilter(filter element, values attributes) bool { return matchFilterDepth(filter, values, 0) }
-
-func matchFilterDepth(filter element, values attributes, depth int) bool {
-	if depth > maxFilterDepth {
-		return false
-	}
-	switch filter.tag {
-	case 0x87:
-		_, ok := attribute(values, string(filter.value))
-		return ok
-	case 0xa3:
-		parts, err := children(filter.value)
-		if err != nil || len(parts) != 2 {
-			return false
-		}
-		actual, ok := attribute(values, string(parts[0].value))
-		if !ok {
-			return false
-		}
-		wanted := strings.ToLower(string(parts[1].value))
-		for _, value := range actual {
-			if strings.ToLower(value) == wanted {
-				return true
-			}
-		}
-		return false
-	case 0xa4:
-		return matchSubstring(filter, values)
-	case 0xa0:
-		parts, err := children(filter.value)
-		if err != nil {
-			return false
-		}
-		for _, child := range parts {
-			if !matchFilterDepth(child, values, depth+1) {
-				return false
-			}
-		}
-		return true
-	case 0xa1:
-		parts, err := children(filter.value)
-		if err != nil {
-			return false
-		}
-		for _, child := range parts {
-			if matchFilterDepth(child, values, depth+1) {
-				return true
-			}
-		}
-		return false
-	case 0xa2:
-		parts, err := children(filter.value)
-		return err == nil && len(parts) == 1 && !matchFilterDepth(parts[0], values, depth+1)
-	default:
-		return false
-	}
+// matchFilter parses and evaluates a filter against one entry (used by tests).
+func matchFilter(filter element, values attributes) bool {
+	node, err := parseFilter(filter)
+	return err == nil && node.match(values)
 }
 
 func attribute(values attributes, name string) ([]string, bool) {
@@ -757,23 +797,38 @@ func encodeLength(length int) []byte {
 	}
 	return append([]byte{0x80 | byte(4-index)}, buffer[index:]...)
 }
+
+// encodeInteger encodes a BER INTEGER (two's complement, minimal length). It is
+// safe for every int, negative values included.
 func encodeInteger(value int) []byte {
 	if value == 0 {
 		return []byte{0}
 	}
 	var output []byte
-	for value > 0 {
+	for value != 0 && value != -1 {
 		output = append([]byte{byte(value)}, output...)
 		value >>= 8
 	}
-	if output[0]&0x80 != 0 {
+	if len(output) == 0 {
+		return []byte{0xff} // value was -1
+	}
+	if value == 0 && output[0]&0x80 != 0 {
 		output = append([]byte{0}, output...)
+	} else if value == -1 && output[0]&0x80 == 0 {
+		output = append([]byte{0xff}, output...)
 	}
 	return output
 }
+
+// decodeInteger decodes a BER INTEGER of at most four bytes as a signed value.
+// Empty or longer values are malformed and yield -1, which every caller treats
+// as invalid (message IDs, scopes, versions and sizes are never negative).
 func decodeInteger(value []byte) int {
-	result := 0
-	for _, item := range value {
+	if len(value) == 0 || len(value) > 4 {
+		return -1
+	}
+	result := int(int8(value[0]))
+	for _, item := range value[1:] {
 		result = result<<8 | int(item)
 	}
 	return result
@@ -826,55 +881,6 @@ func writeMessageControls(writer io.Writer, messageID int, operation, controls [
 	body := append(encodeElement(0x02, encodeInteger(messageID)), operation...)
 	_, err := writer.Write(encodeElement(0x30, append(body, controls...)))
 	return err
-}
-
-// matchSubstring evaluates (attr=initial*any*final).
-func matchSubstring(filter element, values attributes) bool {
-	parts, err := children(filter.value)
-	if err != nil || len(parts) != 2 {
-		return false
-	}
-	actual, ok := attribute(values, string(parts[0].value))
-	if !ok {
-		return false
-	}
-	pieces, err := children(parts[1].value)
-	if err != nil {
-		return false
-	}
-	for _, value := range actual {
-		v := strings.ToLower(value)
-		matched := true
-		for _, piece := range pieces {
-			needle := strings.ToLower(string(piece.value))
-			switch piece.tag {
-			case 0x80:
-				if !strings.HasPrefix(v, needle) {
-					matched = false
-				} else {
-					v = v[len(needle):]
-				}
-			case 0x81:
-				i := strings.Index(v, needle)
-				if i < 0 {
-					matched = false
-				} else {
-					v = v[i+len(needle):]
-				}
-			case 0x82:
-				if !strings.HasSuffix(v, needle) {
-					matched = false
-				}
-			}
-			if !matched {
-				break
-			}
-		}
-		if matched {
-			return true
-		}
-	}
-	return false
 }
 
 func dcLabels(base string) []string {

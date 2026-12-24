@@ -166,7 +166,7 @@ func TestSAMLSourceRequiresExplicitLinkingWhenCreationIsOff(t *testing.T) {
 	if resp, _ := p.local.postForm("/account/security/saml/link", url.Values{"csrf": {"forged"}, "source_id": {p.sourceID}}, false); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("CSRF: %d", resp.StatusCode)
 	}
-	resp, _ := p.local.postForm("/account/security/saml/link", url.Values{"csrf": {p.local.hidden(pg, "csrf")}, "source_id": {p.sourceID}}, false)
+	resp, _ := p.local.postForm("/account/security/saml/link", url.Values{"csrf": {p.local.hidden(pg, "csrf")}, "source_id": {p.sourceID}, "verification": {"correct horse battery staple"}}, false)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("link start: %d", resp.StatusCode)
 	}

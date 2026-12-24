@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -381,5 +382,31 @@ func TestCertificateExpiryAnnouncedOnce(t *testing.T) {
 	}
 	if msg, _ = database.runPKIExpiry(ctx, 30); !strings.Contains(msg, "0 certificates and 0 CAs") {
 		t.Errorf("announced twice: %q", msg)
+	}
+}
+
+// Z-17: the file backend writes only inside the reserved key directory, links included.
+func TestFileBackendKeyPathIsConfined(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("NATIVESSO_PKI_KEY_DIR", root)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	for _, bad := range []string{filepath.Join(outside, "ca.key"), filepath.Join(root, "..", "ca.key"), filepath.Join(root, "escape", "ca.key"), "/etc/cron.d/ca.key"} {
+		if _, err := confineKeyPath(bad); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+	good, err := confineKeyPath(filepath.Join(root, "ca.key"))
+	if err != nil || filepath.Dir(good) != func() string { r, _ := filepath.EvalSymlinks(root); return r }() {
+		t.Errorf("a path inside the directory was refused or moved: %q %v", good, err)
+	}
+	if rel, err := confineKeyPath("relative.key"); err != nil || filepath.Base(rel) != "relative.key" {
+		t.Errorf("a relative name should land inside the directory: %q %v", rel, err)
+	}
+	t.Setenv("NATIVESSO_PKI_KEY_DIR", "")
+	if _, err := confineKeyPath(filepath.Join(root, "ca.key")); err == nil {
+		t.Error("the file backend works without a configured key directory")
 	}
 }

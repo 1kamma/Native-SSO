@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"syscall"
 	"time"
 )
 
@@ -26,11 +25,7 @@ func (s *Store) LockMaintenance(ctx context.Context, url string, exclusive bool)
 		if err != nil {
 			return err
 		}
-		mode := syscall.LOCK_SH
-		if exclusive {
-			mode = syscall.LOCK_EX
-		}
-		if err = syscall.Flock(int(file.Fd()), mode|syscall.LOCK_NB); err != nil {
+		if err = lockFile(file, exclusive); err != nil {
 			file.Close()
 			return fmt.Errorf("%w: %v", busy, err)
 		}

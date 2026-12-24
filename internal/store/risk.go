@@ -6,6 +6,9 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"nativesso/internal/clientaddr"
+	"nativesso/internal/ratelimit"
 )
 
 // Login risk controls. They apply to password sign-in on the web interface.
@@ -20,6 +23,7 @@ const (
 // networkKey groups addresses: an IPv4 /24 or an IPv6 /48, so a roaming mobile
 // address does not look like a new location every time.
 func networkKey(ip string) string {
+	ip = strings.TrimSuffix(ip, "/64") // addresses are stored as their /64 (see limitKey)
 	parsed := net.ParseIP(ip)
 	if parsed == nil {
 		return ip
@@ -37,63 +41,114 @@ func hostOf(remote string) string {
 	return remote
 }
 
-// LoginBlocked reports whether a sign-in attempt must be refused because of too
-// many recent failures, and for how long. Failures stop counting once the
-// account has a successful sign-in from the same address.
-func (s *Store) LoginBlocked(ctx context.Context, username, remote string) (time.Duration, error) {
-	username, ip := strings.ToLower(strings.TrimSpace(username)), hostOf(remote)
+// limitKey is how an address is recorded and counted: an IPv4 address, or an IPv6 /64. One subscriber controls a
+// whole /64, so counting single IPv6 addresses would give an attacker unlimited "different" clients.
+func limitKey(remote string) string { return ratelimit.ClientKey(remote) }
+
+// servicePrefix marks failures of password checks made over LDAP, RADIUS and re-verification. They have their own
+// budget, so guessing through one protocol neither escapes the per-address limits nor locks the web sign-in.
+const servicePrefix = "svc:"
+
+// WithRemote records the client address of a request, so password checks made outside the web sign-in
+// (LDAP and RADIUS binds, re-verification) are counted against the real address.
+func WithRemote(ctx context.Context, remote string) context.Context {
+	return clientaddr.With(ctx, remote)
+}
+
+func remoteFrom(ctx context.Context) string { return clientaddr.From(ctx) }
+
+type attemptBudget struct {
+	where string
+	limit int
+	args  []any
+}
+
+// blockedFor returns how long until the most exhausted budget frees up.
+func (s *Store) blockedFor(ctx context.Context, budgets []attemptBudget) (time.Duration, error) {
 	since := time.Now().UTC().Add(-riskWindow)
-	check := func(where string, limit int, args ...any) (time.Duration, error) {
-		rows, err := s.db.QueryContext(ctx, s.query(`SELECT occurred_at FROM login_attempts WHERE success=false AND occurred_at>$1 AND `+where+` ORDER BY occurred_at DESC LIMIT `+fmt.Sprint(limit)), append([]any{since}, args...)...)
+	var longest time.Duration
+	for _, b := range budgets {
+		rows, err := s.db.QueryContext(ctx, s.query(`SELECT occurred_at FROM login_attempts WHERE success=false AND occurred_at>$1 AND `+b.where+` ORDER BY occurred_at DESC LIMIT `+fmt.Sprint(b.limit)), append([]any{since}, b.args...)...)
 		if err != nil {
 			return 0, err
 		}
-		defer rows.Close()
 		var times []time.Time
 		for rows.Next() {
 			var t time.Time
 			if err = rows.Scan(&t); err != nil {
+				rows.Close()
 				return 0, err
 			}
 			times = append(times, t)
 		}
-		if len(times) < limit {
-			return 0, nil
-		}
-		return time.Until(times[limit-1].Add(riskWindow)), nil // free again when the limit-th newest failure ages out
-	}
-	var longest time.Duration
-	for _, c := range []struct {
-		where string
-		limit int
-		args  []any
-	}{
-		{`username=$2 AND ip=$3 AND NOT EXISTS (SELECT 1 FROM login_attempts s WHERE s.success=true AND s.username=login_attempts.username AND s.ip=login_attempts.ip AND s.occurred_at>login_attempts.occurred_at)`, maxFailuresPerPair, []any{username, ip}},
-		{`username=$2`, maxFailuresPerUser, []any{username}},
-		{`ip=$2`, maxFailuresPerIP, []any{ip}},
-	} {
-		d, err := check(c.where, c.limit, c.args...)
-		if err != nil {
-			return 0, err
-		}
-		if d > longest {
-			longest = d
+		rows.Close()
+		if len(times) >= b.limit {
+			if d := time.Until(times[b.limit-1].Add(riskWindow)); d > longest { // free again when the limit-th newest failure ages out
+				longest = d
+			}
 		}
 	}
 	return longest, nil
 }
 
-// RecordLoginFailure notes a failed password sign-in.
+// knownNetwork reports whether the user has signed in successfully from this network before.
+func (s *Store) knownNetwork(ctx context.Context, username, ip string) bool {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT ip FROM login_attempts WHERE username=$1 AND success=true AND occurred_at>$2`), username, time.Now().UTC().Add(-newLocationLookback))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	key := networkKey(ip)
+	for rows.Next() {
+		var seen string
+		if rows.Scan(&seen) == nil && networkKey(seen) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// LoginBlocked reports whether a web sign-in attempt must be refused because of too many recent failures, and
+// for how long. Failures stop counting once the account has a successful sign-in from the same address.
+//
+// The per-username limit (distributed guessing) is not applied to a network the user has signed in from
+// before: otherwise anyone could lock any known user out by sending failures for the name, which is a denial of
+// service rather than protection. Unfamiliar networks still hit it, and the per-address limits always apply.
+func (s *Store) LoginBlocked(ctx context.Context, username, remote string) (time.Duration, error) {
+	username, ip := strings.ToLower(strings.TrimSpace(username)), limitKey(remote)
+	budgets := []attemptBudget{
+		{`username=$2 AND ip=$3 AND NOT EXISTS (SELECT 1 FROM login_attempts s WHERE s.success=true AND s.username=login_attempts.username AND s.ip=login_attempts.ip AND s.occurred_at>login_attempts.occurred_at)`, maxFailuresPerPair, []any{username, ip}},
+		{`ip=$2`, maxFailuresPerIP, []any{ip}},
+	}
+	if !s.knownNetwork(ctx, username, ip) {
+		budgets = append(budgets, attemptBudget{`username=$2 AND ip NOT LIKE 'svc:%'`, maxFailuresPerUser, []any{username}})
+	}
+	return s.blockedFor(ctx, budgets)
+}
+
+// RecordLoginFailure notes a failed password sign-in. When the failures for one name reach the per-user limit it
+// is audited once, so administrators hear about a name that is being attacked.
 func (s *Store) RecordLoginFailure(ctx context.Context, username, remote string) error {
-	_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,ip,success,occurred_at) VALUES($1,$2,false,$3)`), strings.ToLower(strings.TrimSpace(username)), hostOf(remote), time.Now().UTC())
-	return err
+	username = strings.ToLower(strings.TrimSpace(username))
+	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,ip,success,occurred_at) VALUES($1,$2,false,$3)`), username, limitKey(remote), time.Now().UTC()); err != nil {
+		return err
+	}
+	s.noteUnderAttack(ctx, username, remote)
+	return nil
+}
+
+func (s *Store) noteUnderAttack(ctx context.Context, username, remote string) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND success=false AND occurred_at>$2`), username, time.Now().UTC().Add(-riskWindow)).Scan(&n); err == nil && n == maxFailuresPerUser {
+		_ = s.Audit(ctx, "", "auth.account_under_attack", remote, map[string]any{"username": username, "failures": n})
+	}
 }
 
 // RecordLoginSuccess notes a successful sign-in. When the account has signed in
 // before but never from this network, it is audited and, if notify is set and
 // the account has an email address, the user is told by email.
 func (s *Store) RecordLoginSuccess(ctx context.Context, userID, username, email, remote string, notify bool) error {
-	ip := hostOf(remote)
+	ip := limitKey(remote)
 	key := networkKey(ip)
 	rows, err := s.db.QueryContext(ctx, s.query(`SELECT ip FROM login_attempts WHERE user_id=$1 AND success=true AND occurred_at>$2`), userID, time.Now().UTC().Add(-newLocationLookback))
 	if err != nil {
@@ -125,11 +180,22 @@ func (s *Store) RecordLoginSuccess(ctx context.Context, userID, username, email,
 	return nil
 }
 
-// serviceLoginBlocked reports whether password checks made outside the web
-// sign-in (LDAP, RADIUS, re-verification) must be refused: the username has
-// collected maxFailuresPerUser failures from anywhere in the risk window.
-func (s *Store) serviceLoginBlocked(ctx context.Context, username string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND success=false AND occurred_at>$2`), strings.ToLower(strings.TrimSpace(username)), time.Now().UTC().Add(-riskWindow)).Scan(&n)
-	return n >= maxFailuresPerUser, err
+// serviceLoginBlocked reports whether a password check made outside the web sign-in (LDAP, RADIUS,
+// re-verification) must be refused. These have their own budget, counted per username, per (username, address)
+// and per address, using the real client address, so guessing through them is limited like the web form and
+// cannot lock the web sign-in.
+func (s *Store) serviceLoginBlocked(ctx context.Context, username, remote string) (bool, error) {
+	username, ip := strings.ToLower(strings.TrimSpace(username)), servicePrefix+limitKey(remote)
+	wait, err := s.blockedFor(ctx, []attemptBudget{
+		{`username=$2 AND ip=$3`, maxFailuresPerPair, []any{username, ip}},
+		{`ip=$2`, maxFailuresPerIP, []any{ip}},
+		{`username=$2 AND ip LIKE 'svc:%'`, maxFailuresPerUser, []any{username}},
+	})
+	return wait > 0, err
+}
+
+func (s *Store) recordServiceFailure(ctx context.Context, username, remote string) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,ip,success,occurred_at) VALUES($1,$2,false,$3)`), username, servicePrefix+limitKey(remote), time.Now().UTC())
+	s.noteUnderAttack(ctx, username, remote)
 }

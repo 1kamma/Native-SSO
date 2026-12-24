@@ -61,3 +61,31 @@ func TestNormalizeScopes(t *testing.T) {
 		t.Fatal("accepted unsupported scope")
 	}
 }
+
+// S-4: ID tokens carry only what the granted scope allows.
+func TestIDTokenClaimsFollowTheScope(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := domain.User{ID: "user-1", Username: "alice", DisplayName: "Alice", Email: "alice@example.com"}
+	claimsOf := func(scope string) map[string]any {
+		token, err := SignIDTokenForScope(key, "k", "https://sso.example.com", "c", "", user, time.Now(), nil, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := rawURL.DecodeString(strings.Split(token, ".")[1])
+		var claims map[string]any
+		_ = json.Unmarshal(payload, &claims)
+		return claims
+	}
+	if c := claimsOf("openid"); c["name"] != nil || c["preferred_username"] != nil || c["email"] != nil || c["sub"] != "user-1" {
+		t.Errorf("openid alone leaked profile data: %v", c)
+	}
+	if c := claimsOf("openid profile"); c["name"] != "Alice" || c["email"] != nil {
+		t.Errorf("profile scope: %v", c)
+	}
+	if c := claimsOf("openid email"); c["email"] != "alice@example.com" || c["name"] != nil {
+		t.Errorf("email scope: %v", c)
+	}
+}

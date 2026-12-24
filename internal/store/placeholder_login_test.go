@@ -41,8 +41,11 @@ func TestStartupClosesAccountsHoldingThePlaceholderHash(t *testing.T) {
 	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES('legacy-1','legacy','','Legacy',$1,true)`), legacy); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO scim_sources(id,name,base_url,token) VALUES('s','Legacy','https://scim.example','t')`)); err != nil {
+		t.Fatalf("seed SCIM source: %v", err)
+	}
 	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO external_scim_users(source_id,user_id,external_id) VALUES('s','legacy-1','x')`)); err != nil {
-		t.Skipf("cannot seed link: %v", err)
+		t.Fatalf("seed link: %v", err)
 	}
 	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err != nil {
 		t.Fatalf("precondition: legacy account should accept the placeholder before migration: %v", err)
@@ -59,5 +62,37 @@ func TestStartupClosesAccountsHoldingThePlaceholderHash(t *testing.T) {
 	}
 	if _, err = database.Authenticate(ctx, "legacy", placeholderPassword); err == nil {
 		t.Fatal("account still accepts the placeholder password after startup")
+	}
+}
+
+// A-1: link rows cascade away with their source, so an account whose source was
+// deleted before the upgrade keeps the public placeholder hash and no link. The
+// first start of this version must close it regardless.
+func TestStartupClosesPlaceholderAccountsWithNoLinkRow(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "placeholder-orphan")
+	legacy, err := password.Hash(placeholderPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO users(id,username,email,display_name,password_hash,active,is_admin) VALUES('orphan-1','orphan','','Orphan',$1,true,true)`), legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.Authenticate(ctx, "orphan", placeholderPassword); err != nil {
+		t.Fatalf("precondition: %v", err)
+	}
+	// An upgrade from before this version has not recorded schema version 56.
+	if _, err = database.db.ExecContext(ctx, `DELETE FROM nativesso_schema WHERE version=56`); err != nil {
+		t.Fatal(err)
+	}
+	if err = database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.Authenticate(ctx, "orphan", placeholderPassword); err == nil {
+		t.Fatal("an account with no link row still accepts the public placeholder password")
+	}
+	// a normal local account is untouched
+	if _, err = database.Authenticate(ctx, "admin", "correct horse battery staple"); err != nil {
+		t.Fatalf("a local account was closed: %v", err)
 	}
 }
