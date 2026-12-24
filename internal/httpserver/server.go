@@ -196,6 +196,7 @@ type Backend interface {
 	PasswordResetTokenValid(context.Context, string) bool
 	ResetPasswordWithToken(context.Context, string, string, string) error
 	SetUserActive(context.Context, string, string, bool, string) error
+	SetUserEmailVerified(context.Context, string, string, bool, string) error
 	SetUserPassword(context.Context, string, string, string, string) error
 	UpdateUserProfile(context.Context, string, string, string, string, string) error
 	UpdateOwnDisplayName(context.Context, string, string, string) error
@@ -593,6 +594,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/groups/admin", h.setGroupAdmin)
 	h.mux.HandleFunc("POST /admin/users/password", h.resetUserPassword)
 	h.mux.HandleFunc("POST /admin/users/profile", h.updateUserProfile)
+	h.mux.HandleFunc("POST /admin/users/email-verified", h.setUserEmailVerified)
 	h.registerAccess()
 	h.registerProvisioning()
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
@@ -1068,6 +1070,15 @@ func (h *handler) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		return h.backend.SetUserPassword(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("password"), r.RemoteAddr)
+	})
+}
+
+func (h *handler) setUserEmailVerified(w http.ResponseWriter, r *http.Request) {
+	h.userAction(w, r, "Email verification updated", func(session domain.Session) error {
+		if err := h.guardAdminTarget(r, session, r.FormValue("user_id")); err != nil {
+			return err
+		}
+		return h.backend.SetUserEmailVerified(r.Context(), session.User.ID, r.FormValue("user_id"), r.FormValue("verified") == "true", r.RemoteAddr)
 	})
 }
 

@@ -43,7 +43,7 @@ func SignIDTokenForScope(key crypto.Signer, kid, issuer, audience, nonce string,
 	}
 	if user.Email != "" && ContainsScope(scope, "email") {
 		claims["email"] = user.Email
-		claims["email_verified"] = false
+		claims["email_verified"] = user.EmailVerified
 	}
 	// Custom claims may replace profile claims but never protocol claims.
 	for k, v := range extra {

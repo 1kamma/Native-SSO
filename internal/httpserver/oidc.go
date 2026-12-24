@@ -454,7 +454,7 @@ func (h *handler) userinfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if protocol.ContainsScope(scope, "email") && user.Email != "" {
 		claims["email"] = user.Email
-		claims["email_verified"] = false
+		claims["email_verified"] = user.EmailVerified
 	}
 	claims["sub"] = user.ID
 	writeObject(w, http.StatusOK, claims)

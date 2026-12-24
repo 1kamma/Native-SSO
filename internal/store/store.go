@@ -564,7 +564,7 @@ func (s *Store) DeleteSession(ctx context.Context, token string) error {
 
 func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE eg(user_id,gid) AS (SELECT user_id,group_id FROM group_memberships UNION SELECT e.user_id,p.parent_group_id FROM group_parents p JOIN eg e ON p.child_group_id=e.gid)
-		SELECT id,username,email,display_name,is_admin,active,created_at,EXISTS (SELECT 1 FROM eg JOIN admin_groups a ON a.group_id=eg.gid WHERE eg.user_id=users.id) FROM users ORDER BY lower(username)`)
+		SELECT id,username,email,display_name,is_admin,active,created_at,`+emailVerifiedSQL("users")+`,EXISTS (SELECT 1 FROM eg JOIN admin_groups a ON a.group_id=eg.gid WHERE eg.user_id=users.id) FROM users ORDER BY lower(username)`)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +572,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 	var users []domain.User
 	for rows.Next() {
 		var user domain.User
-		if err = rows.Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &user.AdminViaGroup); err != nil {
+		if err = rows.Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &user.EmailVerified, &user.AdminViaGroup); err != nil {
 			return nil, err
 		}
 		users = append(users, user)

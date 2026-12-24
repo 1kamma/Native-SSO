@@ -659,3 +659,8 @@ CREATE TABLE IF NOT EXISTS app_scim_links (
 );
 INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('app-provisioning','Provision users and groups into applications through SCIM (retention is unused)',5,true,1) ON CONFLICT (name) DO NOTHING;
 INSERT INTO nativesso_schema(version) VALUES (62) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS user_verified_emails (
+    user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, email text NOT NULL,
+    verified_by text NOT NULL DEFAULT '', verified_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO nativesso_schema(version) VALUES (63) ON CONFLICT (version) DO NOTHING;

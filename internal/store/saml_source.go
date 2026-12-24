@@ -270,6 +270,11 @@ func (s *Store) SAMLSourceSignIn(ctx context.Context, src domain.SAMLSource, res
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO saml_identities(source_id,name_id,user_id,email,provisioned) VALUES($1,$2,$3,$4,true)`), src.ID, nameID, id, claims.Email); err != nil {
 		return domain.User{}, err
 	}
+	if claims.Email != "" && claims.EmailVerified {
+		if err = s.recordVerifiedEmail(ctx, tx, id, claims.Email, "source:"+src.ID); err != nil {
+			return domain.User{}, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return domain.User{}, err
 	}

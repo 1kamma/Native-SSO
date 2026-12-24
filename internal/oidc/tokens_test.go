@@ -89,3 +89,23 @@ func TestIDTokenClaimsFollowTheScope(t *testing.T) {
 		t.Errorf("email scope: %v", c)
 	}
 }
+
+func TestIDTokenEmailVerifiedFollowsTheUser(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verified := range []bool{false, true} {
+		user := domain.User{ID: "user-1", Username: "alice", Email: "alice@example.com", EmailVerified: verified}
+		token, err := SignIDTokenForScope(key, "k", "https://sso.example.com", "c", "", user, time.Now(), nil, "openid email")
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := rawURL.DecodeString(strings.Split(token, ".")[1])
+		var claims map[string]any
+		_ = json.Unmarshal(payload, &claims)
+		if claims["email_verified"] != verified {
+			t.Errorf("user verified=%v: claim %v", verified, claims["email_verified"])
+		}
+	}
+}
