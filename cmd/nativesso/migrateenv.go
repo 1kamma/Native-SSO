@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -29,9 +30,33 @@ func runMigrateEnv(args []string) error {
 	return migrateEnvFile(*path, *quiet)
 }
 
+// unitDirs are where systemd looks for unit files: one installed by hand or by the setup wizard is in /etc, one from a
+// package in /usr/lib or /lib.
+var unitDirs = []string{"/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}
+
+// installed reports whether the systemd unit for a role exists, which means the role is meant to run.
 func installed(role string) bool {
-	_, err := os.Stat(filepath.Join("/etc/systemd/system", "nativesso-"+role+".service"))
-	return err == nil
+	for _, dir := range unitDirs {
+		if _, err := os.Stat(filepath.Join(dir, "nativesso-"+role+".service")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// roleEnabled decides whether `nativesso ldap` / `nativesso radius` may start. The setting wins when it is present.
+// When it is absent (an environment file from before the setting existed that was not migrated) a role whose service
+// is installed still starts, with a warning: exiting 0 there would look like a clean stop and take the service down
+// without any failure to notice.
+func roleEnabled(variable string, configured bool, role string) bool {
+	if _, set := os.LookupEnv(variable); set {
+		return configured
+	}
+	if installed(role) {
+		slog.Warn(variable+" is not set; starting because the "+role+" service is installed. Run `sudo nativesso migrate-env` to record the setting.", "role", role)
+		return true
+	}
+	return configured
 }
 
 func migrateEnvFile(path string, quiet bool) error {
