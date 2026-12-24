@@ -119,7 +119,7 @@ func (s *Store) signerCA(ctx context.Context, id string) (*pki.CA, caRow, error)
 	case "software":
 		keyPEM, err = s.openCAKey(id, row.keyData)
 	case "file":
-		keyPEM, err = os.ReadFile(row.keyData)
+		keyPEM, err = s.readCAKeyFile(id, row.keyData)
 	case "external":
 		var token []byte
 		if token, err = s.openCAKey(id, row.extToken); err != nil {
@@ -230,11 +230,17 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 			return "", cerr
 		}
 		p.KeyPath = confined
+		// The file holds the key sealed with the encryption key, like a software CA's key in the database, so a copy of the
+		// file (a backup, a stolen disk) is useless without NATIVESSO_ENCRYPTION_KEY.
+		sealedFile, serr := s.sealCAKeyFile(id, keyPEM)
+		if serr != nil {
+			return "", serr
+		}
 		f, ferr := os.OpenFile(p.KeyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if ferr != nil {
 			return "", fmt.Errorf("write the CA key: %w", ferr)
 		}
-		if _, err = f.Write(keyPEM); err != nil {
+		if _, err = f.Write(sealedFile); err != nil {
 			f.Close()
 			os.Remove(p.KeyPath)
 			return "", err
@@ -913,4 +919,38 @@ func confineKeyPath(path string) (string, error) {
 		return "", fmt.Errorf("the key path must be inside %s", realRoot)
 	}
 	return resolved, nil
+}
+
+// caKeyFileMagic starts a CA key file that holds a sealed key. A file without it is a plain PEM key written by an
+// earlier release; it still works, and `admin protect-secrets` / a key rotation rewrites it sealed.
+const caKeyFileMagic = "nativesso-sealed-ca-key:v1:"
+
+func (s *Store) sealCAKeyFile(id string, keyPEM []byte) ([]byte, error) {
+	sealed, err := s.sealCAKey(id, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("a file-backend CA key is stored sealed, which needs NATIVESSO_ENCRYPTION_KEY: %w", err)
+	}
+	return []byte(caKeyFileMagic + sealed + "\n"), nil
+}
+
+// readCAKeyFile returns the PEM key held in a CA key file, sealed or plain. If a key rotation was interrupted after the
+// database was updated but before the file was replaced, the staged replacement next to it is used.
+func (s *Store) readCAKeyFile(id, path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(string(data), caKeyFileMagic) {
+		return data, nil
+	}
+	pem, err := s.openCAKey(id, strings.TrimSpace(strings.TrimPrefix(string(data), caKeyFileMagic)))
+	if err != nil {
+		if staged, serr := os.ReadFile(path + ".rotating"); serr == nil && strings.HasPrefix(string(staged), caKeyFileMagic) {
+			if pem2, oerr := s.openCAKey(id, strings.TrimSpace(strings.TrimPrefix(string(staged), caKeyFileMagic))); oerr == nil {
+				return pem2, nil
+			}
+		}
+		return nil, err
+	}
+	return pem, nil
 }

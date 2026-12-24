@@ -410,3 +410,69 @@ func TestFileBackendKeyPathIsConfined(t *testing.T) {
 		t.Error("the file backend works without a configured key directory")
 	}
 }
+
+// C-14: a file-backend CA key is written sealed, a plain key from an earlier release still works, and a key rotation
+// (or protect-secrets) rewrites the file under the new key.
+func TestFileBackendCAKeyIsSealedAndRotates(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "pki-file-sealed")
+	oldKey := bytes32("old key old key old key old key !")
+	database.SetEncryptionKey(oldKey)
+	if err := database.CheckEncryptionKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin, _ := database.UserByUsername(ctx, "admin")
+	dir := t.TempDir()
+	t.Setenv("NATIVESSO_PKI_KEY_DIR", dir)
+	path := filepath.Join(dir, "root.key")
+	id, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "Root", Subject: pki.Subject{CN: "Root"}, ValidityDays: 365, PathLen: 0, Backend: "file", KeyPath: path}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	onDisk, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(onDisk), caKeyFileMagic) || strings.Contains(string(onDisk), "PRIVATE KEY") {
+		t.Fatalf("the key file is not sealed:\n%.80s", onDisk)
+	}
+	if _, _, err = database.signerCA(ctx, id); err != nil {
+		t.Fatalf("a sealed key file does not load: %v", err)
+	}
+
+	// a plain PEM key from an earlier release still loads
+	plain, err := database.readCAKeyFile(id, path)
+	if err != nil || !strings.Contains(string(plain), "PRIVATE KEY") {
+		t.Fatalf("unsealed key: %v", err)
+	}
+	if err = os.WriteFile(path, plain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = database.signerCA(ctx, id); err != nil {
+		t.Fatalf("a plain key file stopped working: %v", err)
+	}
+
+	// protect-secrets (same key) rewrites it sealed
+	if _, err = database.ProtectSecrets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk, _ = os.ReadFile(path); !strings.HasPrefix(string(onDisk), caKeyFileMagic) {
+		t.Fatal("protect-secrets left the key file in plain text")
+	}
+
+	// rotation seals it with the new key, and the old key no longer opens it
+	next := bytes32("new key new key new key new key !")
+	if _, err = database.RotateEncryptionKey(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(path + ".rotating"); err == nil {
+		t.Error("a staged file was left behind")
+	}
+	database.SetEncryptionKey(next)
+	if _, _, err = database.signerCA(ctx, id); err != nil {
+		t.Fatalf("the key file does not load after rotation: %v", err)
+	}
+	database.SetEncryptionKey(oldKey)
+	if _, err = database.readCAKeyFile(id, path); err == nil {
+		t.Error("the old key still opens the rotated key file")
+	}
+}
+
+func bytes32(s string) []byte { return []byte(s)[:32] }
