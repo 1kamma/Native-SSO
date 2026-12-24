@@ -84,3 +84,18 @@ func TestValidateRADIUSSettings(t *testing.T) {
 		t.Fatal("accepted an invalid listener")
 	}
 }
+
+func TestLDAPAndRADIUSServersAreOffByDefault(t *testing.T) {
+	t.Setenv("NATIVESSO_ISSUER", "https://sso.example.com")
+	t.Setenv("NATIVESSO_DATABASE_URL", "file:x.db")
+	t.Setenv("NATIVESSO_LDAP_ENABLED", "")
+	t.Setenv("NATIVESSO_RADIUS_ENABLED", "")
+	cfg, err := Load()
+	if err != nil { t.Fatal(err) }
+	if cfg.LDAPEnabled || cfg.RADIUSEnabled { t.Fatalf("enabled by default: %+v", cfg) }
+	t.Setenv("NATIVESSO_LDAP_ENABLED", "true")
+	t.Setenv("NATIVESSO_RADIUS_ENABLED", "true")
+	if cfg, err = Load(); err != nil || !cfg.LDAPEnabled || !cfg.RADIUSEnabled { t.Fatalf("not enabled: %+v %v", cfg, err) }
+	t.Setenv("NATIVESSO_LDAP_ENABLED", "maybe")
+	if _, err = Load(); err == nil { t.Fatal("invalid value accepted") }
+}

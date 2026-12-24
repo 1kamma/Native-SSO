@@ -39,6 +39,8 @@ Run at least `server` and `worker`. `ldap` and `radius` are optional.
 | `NATIVESSO_OIDC_ENABLED` | Enable the (experimental) OIDC provider | `false` |
 | `NATIVESSO_SAML_ENABLED` | Enable the SAML IdP and sources | `false` |
 | `NATIVESSO_SCIM_ENABLED` | Enable the SCIM provider | `false` |
+| `NATIVESSO_LDAP_ENABLED` | Allow `nativesso ldap` (the built-in LDAP server) to start; when `false` it logs a message and exits with status 0 | `false` |
+| `NATIVESSO_RADIUS_ENABLED` | Allow `nativesso radius` (the built-in RADIUS server) to start; same behaviour | `false` |
 | `NATIVESSO_SMTP_HOST/PORT/TLS/USERNAME/PASSWORD/FROM` | Outgoing email (`TLS`: `starttls`, `tls`, `none`=loopback only) | disabled |
 | `NATIVESSO_LDAP_LISTEN/BASE_DN/ALLOW_ANONYMOUS/SEARCH_LIMIT/TLS_MODE/TLS_CERT/TLS_KEY` | LDAP defaults (database settings override) | loopback, plain |
 | `NATIVESSO_RADIUS_LISTEN/ALLOWED_NETWORK/SECRET` | RADIUS defaults (clients in the UI override) | loopback |

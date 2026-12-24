@@ -19,6 +19,11 @@ type Config struct {
 	OIDCEnabled          bool
 	SAMLEnabled          bool
 	SCIMEnabled          bool
+	// LDAPEnabled and RADIUSEnabled allow the built-in directory and RADIUS
+	// servers (`nativesso ldap`, `nativesso radius`) to start. Both are off by
+	// default: they are network listeners most installations do not need.
+	LDAPEnabled   bool
+	RADIUSEnabled bool
 	LDAPListenAddress    string
 	LDAPBaseDN           string
 	LDAPAllowAnonymous   bool
@@ -76,6 +81,14 @@ func Load() (Config, error) {
 	cfg.SCIMEnabled, err = strconv.ParseBool(getenv("NATIVESSO_SCIM_ENABLED", "false"))
 	if err != nil {
 		return Config{}, fmt.Errorf("NATIVESSO_SCIM_ENABLED must be true or false")
+	}
+	cfg.LDAPEnabled, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("NATIVESSO_LDAP_ENABLED must be true or false")
+	}
+	cfg.RADIUSEnabled, err = strconv.ParseBool(getenv("NATIVESSO_RADIUS_ENABLED", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("NATIVESSO_RADIUS_ENABLED must be true or false")
 	}
 	cfg.LDAPAllowAnonymous, err = strconv.ParseBool(getenv("NATIVESSO_LDAP_ALLOW_ANONYMOUS", "false"))
 	if err != nil {

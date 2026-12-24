@@ -40,6 +40,8 @@
 | `NATIVESSO_OIDC_ENABLED` | הפעלת ספק OIDC (ניסיוני) | `false` |
 | `NATIVESSO_SAML_ENABLED` | הפעלת SAML IdP ומקורות | `false` |
 | `NATIVESSO_SCIM_ENABLED` | הפעלת ספק SCIM | `false` |
+| `NATIVESSO_LDAP_ENABLED` | מאפשר ל-`nativesso ldap` (שרת ה-LDAP המובנה) לעלות; כש-`false` הוא רושם הודעה ויוצא בקוד 0 | `false` |
+| `NATIVESSO_RADIUS_ENABLED` | מאפשר ל-`nativesso radius` (שרת ה-RADIUS המובנה) לעלות; אותה התנהגות | `false` |
 | `NATIVESSO_SMTP_HOST/PORT/TLS/USERNAME/PASSWORD/FROM` | דואר יוצא (`TLS`: ‏`starttls`, ‏`tls`, ‏`none`=רק loopback) | כבוי |
 | `NATIVESSO_LDAP_LISTEN/BASE_DN/ALLOW_ANONYMOUS/SEARCH_LIMIT/TLS_MODE/TLS_CERT/TLS_KEY` | ברירות מחדל ל-LDAP (הגדרות מסד הנתונים גוברות) | loopback, ללא הצפנה |
 | `NATIVESSO_RADIUS_LISTEN/ALLOWED_NETWORK/SECRET` | ברירות מחדל ל-RADIUS (לקוחות בממשק גוברים) | loopback |

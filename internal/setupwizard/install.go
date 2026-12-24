@@ -20,6 +20,7 @@ func environmentFile(values form, cfg config.Config, ldap domain.LDAPSettings, r
 		{"NATIVESSO_LISTEN", cfg.ListenAddress}, {"NATIVESSO_ISSUER", cfg.Issuer},
 		{"NATIVESSO_DATABASE_DRIVER", cfg.DatabaseDriver}, {"NATIVESSO_DATABASE_URL", cfg.DatabaseURL},
 		{"NATIVESSO_OIDC_ENABLED", strconv.FormatBool(cfg.OIDCEnabled)}, {"NATIVESSO_ENCRYPTION_KEY", values.EncryptionKey},
+		{"NATIVESSO_LDAP_ENABLED", strconv.FormatBool(values.LDAPEnabled)}, {"NATIVESSO_RADIUS_ENABLED", strconv.FormatBool(values.RADIUSEnabled)},
 		{"NATIVESSO_LDAP_LISTEN", ldap.ListenAddress}, {"NATIVESSO_LDAP_BASE_DN", ldap.BaseDN},
 		{"NATIVESSO_LDAP_ALLOW_ANONYMOUS", strconv.FormatBool(ldap.AllowAnonymous)}, {"NATIVESSO_LDAP_SEARCH_LIMIT", strconv.Itoa(ldap.SearchLimit)},
 		{"NATIVESSO_LDAP_TLS_MODE", ldap.TLSMode}, {"NATIVESSO_LDAP_TLS_CERT", ldap.TLSCertFile}, {"NATIVESSO_LDAP_TLS_KEY", ldap.TLSKeyFile},

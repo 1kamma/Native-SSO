@@ -300,6 +300,10 @@ func runLDAP() error {
 	if err != nil {
 		return err
 	}
+	if !cfg.LDAPEnabled {
+		slog.Warn("LDAP server is disabled; set NATIVESSO_LDAP_ENABLED=true to enable it. Exiting.")
+		return nil
+	}
 	ctx, stop := shutdownContext()
 	defer stop()
 	database, err := openDatabase(ctx, cfg)
@@ -332,6 +336,10 @@ func runRADIUS() error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if !cfg.RADIUSEnabled {
+		slog.Warn("RADIUS server is disabled; set NATIVESSO_RADIUS_ENABLED=true to enable it. Exiting.")
+		return nil
 	}
 	ctx, stop := shutdownContext()
 	defer stop()
