@@ -11,19 +11,19 @@ import (
 )
 
 type Config struct {
-	RequireAdminMFA      bool
-	ListenAddress        string
-	Issuer               string
-	DatabaseDriver       string
-	DatabaseURL          string
-	OIDCEnabled          bool
-	SAMLEnabled          bool
-	SCIMEnabled          bool
+	RequireAdminMFA bool
+	ListenAddress   string
+	Issuer          string
+	DatabaseDriver  string
+	DatabaseURL     string
+	OIDCEnabled     bool
+	SAMLEnabled     bool
+	SCIMEnabled     bool
 	// LDAPEnabled and RADIUSEnabled allow the built-in directory and RADIUS
 	// servers (`nativesso ldap`, `nativesso radius`) to start. Both are off by
 	// default: they are network listeners most installations do not need.
-	LDAPEnabled   bool
-	RADIUSEnabled bool
+	LDAPEnabled          bool
+	RADIUSEnabled        bool
 	LDAPListenAddress    string
 	LDAPBaseDN           string
 	LDAPAllowAnonymous   bool
