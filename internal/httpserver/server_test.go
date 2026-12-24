@@ -467,7 +467,13 @@ func (fakeBackend) ListUserActivity(context.Context, string, int) ([]domain.Audi
 }
 func (fakeBackend) RotateSession(context.Context, string) (string, string, error) { return "", "", nil }
 func (fakeBackend) NotifyAccountChange(context.Context, string, string, string)   {}
-func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error      { return nil }
+func (fakeBackend) SetSAMLSourceEmailTrusted(context.Context, string, string, bool, string) error {
+	return nil
+}
+func (fakeBackend) SetOIDCClientScopes(context.Context, string, string, []string, string) error {
+	return nil
+}
+func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error { return nil }
 func (fakeBackend) App(context.Context, string, string) (domain.AppRef, error) {
 	return domain.AppRef{}, nil
 }

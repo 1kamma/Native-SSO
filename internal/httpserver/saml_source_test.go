@@ -27,7 +27,7 @@ func newSAMLPair(t *testing.T, allowCreate bool) *samlPair {
 	lAdmin, _ := p.local.db.UserByUsername(ctx, "admin")
 	cert := p.remote.samlIDPCert()
 	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
-	err := p.local.db.CreateSAMLSource(ctx, lAdmin.ID, domain.SAMLSource{Name: "Remote IdP", IdPEntityID: p.remote.issuer + "/saml/metadata", SSOURL: p.remote.issuer + "/saml/sso", IdPCertPEM: certPEM, AllowedDomains: "example.com", AllowCreate: allowCreate}, "")
+	err := p.local.db.CreateSAMLSource(ctx, lAdmin.ID, domain.SAMLSource{Name: "Remote IdP", IdPEntityID: p.remote.issuer + "/saml/metadata", SSOURL: p.remote.issuer + "/saml/sso", IdPCertPEM: certPEM, AllowedDomains: "example.com", AllowCreate: allowCreate, EmailTrusted: true}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

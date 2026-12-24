@@ -332,6 +332,26 @@ type OIDCClient struct {
 	// SkipConsent bypasses the user-facing consent screen for trusted first-party
 	// applications. The authorization code is issued immediately.
 	SkipConsent bool
+	// ScopesRestricted is true when the client has an allow-list (AllowedScopes). Clients created before the list
+	// existed have none and may ask for every scope the server supports.
+	ScopesRestricted bool
+	AllowedScopes    string
+}
+
+// DefaultClientScopes is what a new client may ask for.
+const DefaultClientScopes = "openid profile email"
+
+// ScopeAllowed reports whether the client may be granted scope (one scope name).
+func (c OIDCClient) ScopeAllowed(scope string) bool {
+	if !c.ScopesRestricted {
+		return true
+	}
+	for _, allowed := range strings.Fields(c.AllowedScopes) {
+		if allowed == scope {
+			return true
+		}
+	}
+	return false
 }
 
 // ClaimMapping adds a custom claim to ID tokens and userinfo for one client.
@@ -660,6 +680,9 @@ type PKICertificate struct {
 type SAMLSource struct {
 	ID, Name, IdPEntityID, SSOURL, IdPCertPEM, UsernameAttr, EmailAttr, DisplayAttr, AllowedDomains string
 	AllowCreate, Active                                                                             bool
+	// EmailTrusted: the identity provider's email address counts as verified (for the allowed-domain check and for
+	// the address stored on a new account). Off by default; sources that existed before the setting keep it on.
+	EmailTrusted bool
 }
 
 // SAMLLink ties a local user to a NameID at a SAML source.

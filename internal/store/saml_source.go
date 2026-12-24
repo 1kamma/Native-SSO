@@ -32,6 +32,9 @@ func (s *Store) CreateSAMLSource(ctx context.Context, actorID string, src domain
 	if src.AllowCreate && domains == "" {
 		return fmt.Errorf("automatic provisioning requires an allowed email domain")
 	}
+	if src.AllowCreate && !src.EmailTrusted {
+		return fmt.Errorf("automatic provisioning checks the email domain, so it needs the provider's email to be trusted")
+	}
 	if err != nil {
 		return err
 	}
@@ -54,7 +57,36 @@ func (s *Store) CreateSAMLSource(ctx context.Context, actorID string, src domain
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_sources(id,name,idp_entity_id,sso_url,idp_cert_pem,username_attr,email_attr,display_attr,allow_create,allowed_domains) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`), id, src.Name, src.IdPEntityID, src.SSOURL, strings.TrimSpace(src.IdPCertPEM), src.UsernameAttr, src.EmailAttr, src.DisplayAttr, src.AllowCreate, domains); err != nil {
 		return err
 	}
-	return s.Audit(ctx, actorID, "saml_source.created", remote, map[string]any{"source_id": id, "name": src.Name})
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_source_options(source_id,email_trusted) VALUES($1,$2)`), id, src.EmailTrusted); err != nil {
+		return err
+	}
+	return s.Audit(ctx, actorID, "saml_source.created", remote, map[string]any{"source_id": id, "name": src.Name, "email_trusted": src.EmailTrusted})
+}
+
+// samlEmailTrusted reads the trust setting; a source without a row (created by an older release before the setting
+// existed and not backfilled) is not trusted.
+func (s *Store) samlEmailTrusted(ctx context.Context, id string) bool {
+	var trusted bool
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT email_trusted FROM saml_source_options WHERE source_id=$1`), id).Scan(&trusted); err != nil {
+		return false
+	}
+	return trusted
+}
+
+// SetSAMLSourceEmailTrusted decides whether the identity provider's email address counts as verified. Turning it off
+// stops automatic account creation from working (it checks the domain), so it is refused while creation is on.
+func (s *Store) SetSAMLSourceEmailTrusted(ctx context.Context, actorID, id string, trusted bool, remote string) error {
+	src, err := s.SAMLSource(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !trusted && src.AllowCreate {
+		return fmt.Errorf("this source creates accounts on first sign-in, which needs the email to be trusted: turn that off first")
+	}
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_source_options(source_id,email_trusted) VALUES($1,$2) ON CONFLICT(source_id) DO UPDATE SET email_trusted=excluded.email_trusted`), id, trusted); err != nil {
+		return err
+	}
+	return s.Audit(ctx, actorID, "saml_source.email_trust_changed", remote, map[string]any{"source_id": id, "email_trusted": trusted})
 }
 
 const samlSourceColumns = `id,name,idp_entity_id,sso_url,idp_cert_pem,username_attr,email_attr,display_attr,allow_create,allowed_domains,active`
@@ -77,7 +109,14 @@ func (s *Store) ListSAMLSources(ctx context.Context, activeOnly bool) ([]domain.
 		}
 		out = append(out, x)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		out[i].EmailTrusted = s.samlEmailTrusted(ctx, out[i].ID)
+	}
+	return out, nil
 }
 
 func (s *Store) SAMLSource(ctx context.Context, id string) (domain.SAMLSource, error) {
@@ -85,6 +124,9 @@ func (s *Store) SAMLSource(ctx context.Context, id string) (domain.SAMLSource, e
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT `+samlSourceColumns+` FROM saml_sources WHERE id=$1`), id).Scan(&x.ID, &x.Name, &x.IdPEntityID, &x.SSOURL, &x.IdPCertPEM, &x.UsernameAttr, &x.EmailAttr, &x.DisplayAttr, &x.AllowCreate, &x.AllowedDomains, &x.Active)
 	if err == sql.ErrNoRows {
 		return x, fmt.Errorf("SAML source not found")
+	}
+	if err == nil {
+		x.EmailTrusted = s.samlEmailTrusted(ctx, x.ID)
 	}
 	return x, err
 }
@@ -157,8 +199,10 @@ func samlClaims(src domain.SAMLSource, res saml.Result) (socialoidc.Claims, stri
 	if c.Email == "" && strings.Contains(res.NameID, "@") {
 		c.Email = res.NameID
 	}
-	// SAML assertions are signed by an IdP the administrator chose to trust, so its email is taken as verified.
-	c.EmailVerified = c.Email != ""
+	// An assertion is signed by the provider the administrator chose, but that does not make every address it asserts a
+	// verified one (a directory may let people edit their own mail attribute). It counts as verified only for a source
+	// the administrator marked as authoritative for email.
+	c.EmailVerified = c.Email != "" && src.EmailTrusted
 	return c, res.NameID
 }
 

@@ -58,6 +58,11 @@ func (s *Store) CreateOIDCClient(ctx context.Context, actorID, name string, redi
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, s.query(statement), id, name, secretHash, string(encoded))
 	if err == nil {
+		// A new client may ask only for the basic scopes; groups and offline_access (a 30-day refresh token) are granted
+		// explicitly on the application page.
+		_, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_client_scopes(client_id,scopes) VALUES($1,$2)`), id, domain.DefaultClientScopes)
+	}
+	if err == nil {
 		err = s.restrictNewApp(ctx, tx, domain.AppOIDC, id)
 	}
 	if err == nil {
@@ -66,13 +71,13 @@ func (s *Store) CreateOIDCClient(ctx context.Context, actorID, name string, redi
 	if err != nil {
 		return domain.OIDCClient{}, "", err
 	}
-	client := domain.OIDCClient{ID: id, Name: name, RedirectURIs: redirectURIs, Confidential: confidential, CreatedAt: time.Now().UTC()}
+	client := domain.OIDCClient{ID: id, Name: name, RedirectURIs: redirectURIs, Confidential: confidential, CreatedAt: time.Now().UTC(), ScopesRestricted: true, AllowedScopes: domain.DefaultClientScopes}
 	_ = s.Audit(ctx, actorID, "oidc.client_created", remote, map[string]any{"client_id": id, "name": name})
 	return client, secret, nil
 }
 
 func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id ORDER BY lower(c.name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false),sc.scopes FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id LEFT JOIN oidc_client_scopes sc ON sc.client_id=c.id ORDER BY lower(c.name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -81,9 +86,11 @@ func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error
 	for rows.Next() {
 		var client domain.OIDCClient
 		var redirects []byte
-		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent); err != nil {
+		var scopes sql.NullString
+		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent, &scopes); err != nil {
 			return nil, err
 		}
+		client.ScopesRestricted, client.AllowedScopes = scopes.Valid, scopes.String
 		client.PKCEOptional = client.PKCEOptional && client.Confidential
 		if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil {
 			return nil, err
@@ -106,16 +113,52 @@ func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error
 func (s *Store) OIDCClient(ctx context.Context, id string) (domain.OIDCClient, error) {
 	var client domain.OIDCClient
 	var redirects []byte
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id WHERE c.id=$1`), id).
-		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent)
+	var scopes sql.NullString
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false),sc.scopes FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id LEFT JOIN oidc_client_scopes sc ON sc.client_id=c.id WHERE c.id=$1`), id).
+		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent, &scopes)
 	if err != nil {
 		return domain.OIDCClient{}, err
 	}
+	client.ScopesRestricted, client.AllowedScopes = scopes.Valid, scopes.String
 	client.PKCEOptional = client.PKCEOptional && client.Confidential
 	if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil {
 		return domain.OIDCClient{}, err
 	}
 	return client, nil
+}
+
+// supportedScopes are the scopes the server can grant.
+var supportedScopes = map[string]bool{"openid": true, "profile": true, "email": true, "groups": true, "offline_access": true}
+
+// SetOIDCClientScopes sets which scopes a client may be granted. openid is always included. Giving a client a list is
+// also how a client that predates the allow-list (which may ask for everything) is brought under it.
+func (s *Store) SetOIDCClientScopes(ctx context.Context, actorID, id string, scopes []string, remote string) error {
+	if _, err := s.OIDCClient(ctx, id); err != nil {
+		return fmt.Errorf("application not found")
+	}
+	want := map[string]bool{"openid": true}
+	for _, scope := range scopes {
+		scope = strings.TrimSpace(scope)
+		if scope == "" {
+			continue
+		}
+		if !supportedScopes[scope] {
+			return fmt.Errorf("unsupported scope %q", scope)
+		}
+		want[scope] = true
+	}
+	var list []string
+	for _, scope := range []string{"openid", "profile", "email", "groups", "offline_access"} {
+		if want[scope] {
+			list = append(list, scope)
+		}
+	}
+	joined := strings.Join(list, " ")
+	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_scopes(client_id,scopes) VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET scopes=excluded.scopes`), id, joined); err != nil {
+		return err
+	}
+	_ = s.Audit(ctx, actorID, "oidc.client_scopes_changed", remote, map[string]any{"client_id": id, "scopes": joined})
+	return nil
 }
 
 // SetOIDCClientSkipConsent enables or disables the consent screen bypass for a client.
@@ -153,6 +196,11 @@ func (s *Store) AuthenticateOIDCClient(ctx context.Context, id, secret string) (
 	if err = json.Unmarshal(redirects, &client.RedirectURIs); err != nil {
 		return domain.OIDCClient{}, err
 	}
+	var scopes sql.NullString
+	if err = s.db.QueryRowContext(ctx, s.query(`SELECT scopes FROM oidc_client_scopes WHERE client_id=$1`), id).Scan(&scopes); err != nil && err != sql.ErrNoRows {
+		return domain.OIDCClient{}, err
+	}
+	client.ScopesRestricted, client.AllowedScopes = scopes.Valid, scopes.String
 	return client, nil
 }
 

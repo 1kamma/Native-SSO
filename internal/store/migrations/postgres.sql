@@ -636,3 +636,12 @@ CREATE TABLE IF NOT EXISTS security_markers (
     name TEXT PRIMARY KEY, done_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO nativesso_schema(version) VALUES (59) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS saml_source_options (
+    source_id TEXT PRIMARY KEY REFERENCES saml_sources(id) ON DELETE CASCADE, email_trusted BOOLEAN NOT NULL DEFAULT false
+);
+INSERT INTO saml_source_options(source_id,email_trusted) SELECT id,true FROM saml_sources WHERE NOT EXISTS (SELECT 1 FROM nativesso_schema WHERE version=60) ON CONFLICT DO NOTHING;
+INSERT INTO nativesso_schema(version) VALUES (60) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_client_scopes (
+    client_id TEXT PRIMARY KEY REFERENCES oidc_clients(id) ON DELETE CASCADE, scopes TEXT NOT NULL
+);
+INSERT INTO nativesso_schema(version) VALUES (61) ON CONFLICT (version) DO NOTHING;

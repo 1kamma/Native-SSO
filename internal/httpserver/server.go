@@ -122,6 +122,7 @@ type Backend interface {
 	CreateSAMLSource(context.Context, string, domain.SAMLSource, string) error
 	ListSAMLSources(context.Context, bool) ([]domain.SAMLSource, error)
 	SAMLSource(context.Context, string) (domain.SAMLSource, error)
+	SetSAMLSourceEmailTrusted(context.Context, string, string, bool, string) error
 	SetSAMLSourceActive(context.Context, string, string, bool, string) error
 	DeleteSAMLSource(context.Context, string, string, string) error
 	SetSAMLLoginRequestID(context.Context, string, string) error
@@ -310,6 +311,7 @@ type Backend interface {
 	TouchSessionIdle(context.Context, string, int) (bool, error)
 	SessionIdleRemaining(context.Context, string, int) (time.Duration, bool, error)
 	UserDirectoryAttributes(context.Context, string) ([]domain.DirectoryAttribute, error)
+	SetOIDCClientScopes(context.Context, string, string, []string, string) error
 	SetOIDCClientSkipConsent(context.Context, string, string, bool, string) error
 }
 
@@ -471,7 +473,7 @@ type sessionKey struct{}
 func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
-		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
+		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "scopeChecked": func(c domain.OIDCClient, scope string) bool { return c.ScopeAllowed(scope) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
 		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: ratelimit.New(),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
@@ -503,6 +505,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/saml/sources", h.samlSourcesAdmin)
 	h.mux.HandleFunc("POST /admin/saml/sources", h.samlSourceCreate)
 	h.mux.HandleFunc("POST /admin/saml/sources/status", h.samlSourceStatus)
+	h.mux.HandleFunc("POST /admin/saml/sources/email-trust", h.samlSourceEmailTrust)
 	h.mux.HandleFunc("POST /admin/saml/sources/delete", h.samlSourceDelete)
 	h.mux.HandleFunc("GET /login/social/{id}", h.socialStart)
 	h.mux.HandleFunc("POST /account/security/social/link", h.socialLink)
