@@ -21,9 +21,9 @@ func TestRoleEnabledWithoutTheSetting(t *testing.T) {
 	}
 	// the service is installed but the variable is unset: start, with a warning
 	dir := t.TempDir()
-	old := unitDirs
-	unitDirs = []string{dir}
-	t.Cleanup(func() { unitDirs = old })
+	oldAdmin, oldPackage := adminUnitDir, packageUnitDirs
+	adminUnitDir, packageUnitDirs = dir, nil
+	t.Cleanup(func() { adminUnitDir, packageUnitDirs = oldAdmin, oldPackage })
 	if err := os.WriteFile(dir+"/nativesso-testrole.service", []byte("[Unit]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -37,5 +37,32 @@ func TestRoleEnabledWithoutTheSetting(t *testing.T) {
 	}
 	if !installed("testrole") || installed("other") {
 		t.Error("unit detection is wrong")
+	}
+}
+
+// R-15: a packaged unit that was never enabled is not an installed role; an enabled one is.
+func TestPackagedUnitCountsOnlyWhenEnabled(t *testing.T) {
+	admin, pkg := t.TempDir(), t.TempDir()
+	oldAdmin, oldPackage := adminUnitDir, packageUnitDirs
+	adminUnitDir, packageUnitDirs = admin, []string{pkg}
+	t.Cleanup(func() { adminUnitDir, packageUnitDirs = oldAdmin, oldPackage })
+	unit := pkg + "/nativesso-ldap.service"
+	if err := os.WriteFile(unit, []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if installed("ldap") {
+		t.Fatal("a packaged unit that was never enabled counts as installed")
+	}
+	if err := os.MkdirAll(admin+"/multi-user.target.wants", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(unit, admin+"/multi-user.target.wants/nativesso-ldap.service"); err != nil {
+		t.Fatal(err)
+	}
+	if !installed("ldap") {
+		t.Error("an enabled packaged unit does not count")
+	}
+	if installed("radius") {
+		t.Error("a role with no unit counts")
 	}
 }

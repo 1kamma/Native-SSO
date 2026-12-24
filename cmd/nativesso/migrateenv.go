@@ -32,14 +32,26 @@ func runMigrateEnv(args []string) error {
 	return migrateEnvFile(*path, *quiet)
 }
 
-// unitDirs are where systemd looks for unit files: one installed by hand or by the setup wizard is in /etc, one from a
-// package in /usr/lib or /lib.
-var unitDirs = []string{"/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}
+// Where systemd keeps units. A unit in the administrator's directory (/etc, which is where the setup wizard and hand
+// installs put it) means the role is meant to run. A unit shipped by a package (/usr/lib, /lib) may never have been
+// enabled, and counting it would switch on a network listener nobody asked for, so it counts only when it is enabled:
+// systemd then links it from a *.wants directory under /etc/systemd/system.
+var (
+	adminUnitDir    = "/etc/systemd/system"
+	packageUnitDirs = []string{"/usr/lib/systemd/system", "/lib/systemd/system"}
+)
 
-// installed reports whether the systemd unit for a role exists, which means the role is meant to run.
+// installed reports whether the role's service is installed and meant to run.
 func installed(role string) bool {
-	for _, dir := range unitDirs {
-		if _, err := os.Stat(filepath.Join(dir, "nativesso-"+role+".service")); err == nil {
+	unit := "nativesso-" + role + ".service"
+	if _, err := os.Stat(filepath.Join(adminUnitDir, unit)); err == nil {
+		return true
+	}
+	for _, dir := range packageUnitDirs {
+		if _, err := os.Stat(filepath.Join(dir, unit)); err != nil {
+			continue
+		}
+		if links, _ := filepath.Glob(filepath.Join(adminUnitDir, "*.wants", unit)); len(links) > 0 {
 			return true
 		}
 	}
