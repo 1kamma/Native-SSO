@@ -3,9 +3,6 @@ package store
 import (
 	"context"
 	"crypto"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
@@ -48,39 +45,48 @@ func (s *Store) caURLs(id string) pki.URLs {
 	return pki.URLs{CRL: s.publicBaseURL + "/pki/crl/" + id + ".crl", OCSP: s.publicBaseURL + "/pki/ocsp/" + id, Issuer: s.publicBaseURL + "/pki/ca/" + id + ".crt"}
 }
 
-func (s *Store) sealCAKey(id string, keyPEM []byte) (string, error) {
+// CA key material is sealed like every other secret (sealed:v2, a subkey per kind, the key id), with a kind of its own for
+// each use so that a ciphertext made for one cannot be moved into another place: the CA's key in the database, its key
+// file, and the token of its external signing service. Older values (a bare base64 blob whose associated data was the CA
+// id, the same for all three) are still read, and are rewritten by a key rotation or protect-secrets.
+func (s *Store) sealCA(kind, id string, data []byte) (string, error) {
 	if len(s.encryptionKey) != 32 {
-		return "", fmt.Errorf("software CA keys are encrypted with NATIVESSO_ENCRYPTION_KEY, which is not configured")
+		return "", fmt.Errorf("CA keys are encrypted with NATIVESSO_ENCRYPTION_KEY, which is not configured")
 	}
-	block, err := aes.NewCipher(s.encryptionKey)
-	if err != nil {
-		return "", err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err = rand.Read(nonce); err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(append(nonce, aead.Seal(nil, nonce, keyPEM, []byte("nativesso-pki-ca:"+id))...)), nil
+	return s.sealSecret(kind+":"+id, string(data))
 }
 
-func (s *Store) openCAKey(id, sealed string) ([]byte, error) {
+func (s *Store) openCA(kind, id, stored string) ([]byte, error) {
 	if len(s.encryptionKey) != 32 {
-		return nil, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY is required to use software CA keys")
+		return nil, fmt.Errorf("NATIVESSO_ENCRYPTION_KEY is required to use CA keys")
 	}
-	raw, err := base64.StdEncoding.DecodeString(sealed)
+	if strings.HasPrefix(stored, sealedPrefix) {
+		plain, err := s.openSecret(kind+":"+id, stored)
+		return []byte(plain), err
+	}
+	raw, err := base64.StdEncoding.DecodeString(stored) // the older format
 	if err != nil {
 		return nil, err
 	}
-	block, _ := aes.NewCipher(s.encryptionKey)
-	aead, _ := cipher.NewGCM(block)
+	aead, err := gcmFor(s.encryptionKey)
+	if err != nil {
+		return nil, err
+	}
 	if len(raw) < aead.NonceSize() {
 		return nil, fmt.Errorf("corrupt CA key")
 	}
 	return aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte("nativesso-pki-ca:"+id))
+}
+
+func (s *Store) sealCAKey(id string, keyPEM []byte) (string, error) {
+	return s.sealCA("CA key", id, keyPEM)
+}
+func (s *Store) openCAKey(id, sealed string) ([]byte, error) { return s.openCA("CA key", id, sealed) }
+func (s *Store) sealCAToken(id string, token []byte) (string, error) {
+	return s.sealCA("CA token", id, token)
+}
+func (s *Store) openCAToken(id, sealed string) ([]byte, error) {
+	return s.openCA("CA token", id, sealed)
 }
 
 type caRow struct {
@@ -122,7 +128,7 @@ func (s *Store) signerCA(ctx context.Context, id string) (*pki.CA, caRow, error)
 		keyPEM, err = s.readCAKeyFile(id, row.keyData)
 	case "external":
 		var token []byte
-		if token, err = s.openCAKey(id, row.extToken); err != nil {
+		if token, err = s.openCAToken(id, row.extToken); err != nil {
 			return nil, row, fmt.Errorf("CA %q signing token: %w", row.Name, err)
 		}
 		signer, serr := pki.NewExternalSigner(ctx, row.keyData, string(token))
@@ -257,7 +263,7 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 		return "", err
 	}
 	if p.ExternalURL != "" && p.Backend == "software" && keyData == "" {
-		sealed, serr := s.sealCAKey(id, []byte(p.ExternalToken))
+		sealed, serr := s.sealCAToken(id, []byte(p.ExternalToken))
 		if serr == nil {
 			_, serr = s.db.ExecContext(ctx, s.query(`INSERT INTO pki_ca_external(ca_id,url,token_sealed) VALUES($1,$2,$3)`), id, strings.TrimRight(strings.TrimSpace(p.ExternalURL), "/"), sealed)
 		}
@@ -926,7 +932,7 @@ func confineKeyPath(path string) (string, error) {
 const caKeyFileMagic = "nativesso-sealed-ca-key:v1:"
 
 func (s *Store) sealCAKeyFile(id string, keyPEM []byte) ([]byte, error) {
-	sealed, err := s.sealCAKey(id, keyPEM)
+	sealed, err := s.sealCA("CA key file", id, keyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("a file-backend CA key is stored sealed, which needs NATIVESSO_ENCRYPTION_KEY: %w", err)
 	}
@@ -943,10 +949,10 @@ func (s *Store) readCAKeyFile(id, path string) ([]byte, error) {
 	if !strings.HasPrefix(string(data), caKeyFileMagic) {
 		return data, nil
 	}
-	pem, err := s.openCAKey(id, strings.TrimSpace(strings.TrimPrefix(string(data), caKeyFileMagic)))
+	pem, err := s.openCA("CA key file", id, strings.TrimSpace(strings.TrimPrefix(string(data), caKeyFileMagic)))
 	if err != nil {
 		if staged, serr := os.ReadFile(path + ".rotating"); serr == nil && strings.HasPrefix(string(staged), caKeyFileMagic) {
-			if pem2, oerr := s.openCAKey(id, strings.TrimSpace(strings.TrimPrefix(string(staged), caKeyFileMagic))); oerr == nil {
+			if pem2, oerr := s.openCA("CA key file", id, strings.TrimSpace(strings.TrimPrefix(string(staged), caKeyFileMagic))); oerr == nil {
 				return pem2, nil
 			}
 		}

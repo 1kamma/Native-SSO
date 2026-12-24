@@ -30,12 +30,12 @@ var protectedFields = []protectedField{
 	{"notification_rules", "id", "secret", "Webhook rule", ""},
 	{"webhook_outbox", "id", "secret", "Webhook delivery", ""},
 	// Every queued body is sealed (see EnqueueEmail); messages queued before that are plain text and are left alone.
-	{"email_outbox", "id", "body", "Recovery email", "body LIKE 'sealed:v1:%'"},
+	{"email_outbox", "id", "body", "Recovery email", "body LIKE 'sealed:v%'"},
 	// Webhook URLs are credentials for chat services; older plain ones are left as they are.
-	{"notification_rules", "id", "target", "Webhook rule target", "channel='webhook' AND target LIKE 'sealed:v1:%'"},
-	{"webhook_outbox", "id", "url", "Webhook delivery url", "url LIKE 'sealed:v1:%'"},
+	{"notification_rules", "id", "target", "Webhook rule target", "channel='webhook' AND target LIKE 'sealed:v%'"},
+	{"webhook_outbox", "id", "url", "Webhook delivery url", "url LIKE 'sealed:v%'"},
 	{"pki_cas", "id", "key_data", "", "key_backend='software' AND NOT EXISTS (SELECT 1 FROM pki_ca_external e WHERE e.ca_id=pki_cas.id)"},
-	{"pki_ca_external", "ca_id", "token_sealed", "", ""},
+	{"pki_ca_external", "ca_id", "token_sealed", "CA token", ""},
 }
 
 func fieldPurpose(purpose, id string) string {
@@ -208,11 +208,19 @@ func (s *Store) migrateSecrets(ctx context.Context, newKey []byte, event string)
 				rows.Close()
 				return 0, err
 			}
-			if f.purpose == "" {
+			if f.purpose == "" || f.purpose == "CA token" {
 				var raw []byte
-				raw, err = s.openCAKey(id, stored)
+				if f.purpose == "" {
+					raw, err = s.openCAKey(id, stored)
+				} else {
+					raw, err = s.openCAToken(id, stored)
+				}
 				if err == nil {
-					updated, err = next.sealCAKey(id, raw)
+					if f.purpose == "" {
+						updated, err = next.sealCAKey(id, raw)
+					} else {
+						updated, err = next.sealCAToken(id, raw)
+					}
 					clear(raw)
 				}
 			} else {
