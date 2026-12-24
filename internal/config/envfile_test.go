@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,5 +59,41 @@ func TestEnvFileIgnoresForeignNamesAndRefusesWritableFiles(t *testing.T) {
 	}
 	if _, err = LoadEnvFile(path); err == nil {
 		t.Error("a world-writable file was loaded")
+	}
+}
+
+func TestUpgradeEnvFileAddsOnlyMissingSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "n.env")
+	if err := os.WriteFile(path, []byte("NATIVESSO_ISSUER=https://sso.example.com\nNATIVESSO_RADIUS_ENABLED=false\n# NATIVESSO_ALLOW_PRIVATE_EGRESS=true"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	added, err := UpgradeEnvFile(path, UpgradeSettings(true, true, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(added, ",") != "NATIVESSO_LDAP_ENABLED,NATIVESSO_ALLOW_PRIVATE_EGRESS,NATIVESSO_DATABASE_ALLOW_INSECURE" {
+		t.Fatalf("added %v", added)
+	}
+	data, _ := os.ReadFile(path)
+	text := string(data)
+	for _, want := range []string{"NATIVESSO_ISSUER=https://sso.example.com\n", "NATIVESSO_RADIUS_ENABLED=false\n", "\nNATIVESSO_LDAP_ENABLED=true\n", "\nNATIVESSO_ALLOW_PRIVATE_EGRESS=false\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "RADIUS_ENABLED=true") {
+		t.Error("an existing value was overridden")
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", info.Mode().Perm())
+	}
+	if again, err := UpgradeEnvFile(path, UpgradeSettings(true, true, true)); err != nil || len(again) != 0 {
+		t.Errorf("second run added %v %v", again, err)
+	}
+	if err = os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = UpgradeEnvFile(path, UpgradeSettings(false, false, false)); err == nil {
+		t.Error("a writable file was modified")
 	}
 }

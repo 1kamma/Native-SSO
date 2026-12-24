@@ -181,6 +181,7 @@ Type=exec
 User=%s
 EnvironmentFile=%s
 StateDirectory=nativesso
+ExecStartPre=-+%s migrate-env --env-file %s --quiet
 ExecStart=%s %s
 Restart=on-failure
 RestartSec=5
@@ -210,7 +211,7 @@ StateDirectoryMode=0700
 %s
 [Install]
 WantedBy=multi-user.target
-`, description, values.ServiceUser, strconv.Quote(values.EnvironmentPath), values.BinaryPath, role, capabilities)
+`, description, values.ServiceUser, strconv.Quote(values.EnvironmentPath), values.BinaryPath, values.EnvironmentPath, values.BinaryPath, role, capabilities)
 }
 
 func configureServices(services []string, start bool) error {

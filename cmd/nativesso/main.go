@@ -44,7 +44,7 @@ func run() error {
 		command = args[0]
 	}
 	os.Args = append([]string{os.Args[0]}, args...)
-	if command != "setup" && command != "version" {
+	if command != "setup" && command != "version" && command != "migrate-env" {
 		if err := loadEnvironment(explicit); err != nil {
 			return err
 		}
@@ -60,6 +60,8 @@ func run() error {
 		return runRADIUS()
 	case "blueprint":
 		return runBlueprint(os.Args[2:])
+	case "migrate-env":
+		return runMigrateEnv(os.Args[2:])
 	case "update":
 		return runUpdate(os.Args[2:])
 	case "backup":
@@ -76,7 +78,7 @@ func run() error {
 		fmt.Println(version.String())
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q; use setup, admin, blueprint, update, backup, backup-verify, restore, server, worker, ldap, radius, or version", command)
+		return fmt.Errorf("unknown command %q; use setup, admin, blueprint, update, backup, backup-verify, restore, server, worker, ldap, radius, migrate-env, or version", command)
 	}
 }
 

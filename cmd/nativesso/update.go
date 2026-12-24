@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 
+	"nativesso/internal/config"
 	"nativesso/internal/update"
 	"nativesso/internal/version"
 )
@@ -99,6 +100,12 @@ func runUpdate(args []string) error {
 			return err
 		}
 		fmt.Printf("installed %s at %s (previous binary kept as %s.previous). Restart the nativesso services to use it.\n", m.Version, path, path)
+		// Settings the new release needs, added with values that keep the installation as it was (best effort).
+		if _, statErr := os.Stat(config.DefaultEnvFile); statErr == nil {
+			if envErr := migrateEnvFile(config.DefaultEnvFile, true); envErr != nil {
+				fmt.Fprintf(os.Stderr, "could not update %s (%v); run: sudo nativesso migrate-env\n", config.DefaultEnvFile, envErr)
+			}
+		}
 	case "rollback":
 		path := *target
 		if path == "" {

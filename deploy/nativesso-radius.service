@@ -9,6 +9,9 @@ User=nativesso
 Group=nativesso
 EnvironmentFile=/etc/nativesso/nativesso.env
 StateDirectory=nativesso
+# "+" runs this one step with full privileges (the service itself cannot write /etc): it adds settings a new
+# release needs to the environment file, with values that keep this installation working. "-" ignores a failure.
+ExecStartPre=-+/usr/local/bin/nativesso migrate-env --quiet
 ExecStart=/usr/local/bin/nativesso radius
 Restart=on-failure
 RestartSec=5
