@@ -3,6 +3,7 @@ package ldapserver
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"math"
 	"nativesso/internal/domain"
 	"net"
@@ -141,5 +142,31 @@ func TestSearchFailsForADisabledBoundUser(t *testing.T) {
 	result, _ := children(fields[1].value)
 	if decodeInteger(result[0].value) != 50 {
 		t.Errorf("a disabled bound user can still search: %d", decodeInteger(result[0].value))
+	}
+}
+
+// R-2: an application server doing search-then-bind for many users is not throttled, a flood still is, and the
+// refusal is "busy", not "invalid credentials".
+func TestBindLimitIsGenerousButBounded(t *testing.T) {
+	s := New(Config{BaseDN: "dc=example,dc=com"}, fakeBackend{})
+	for i := 0; i < 150; i++ { // 75 logins at two binds each, back to back
+		if !s.bindAllowed(context.Background(), "192.0.2.5:1000") {
+			t.Fatalf("bind %d was refused", i)
+		}
+	}
+	refused := 0
+	for i := 0; i < 1000; i++ {
+		if !s.bindAllowed(context.Background(), "192.0.2.5:1000") {
+			refused++
+		}
+	}
+	if refused == 0 {
+		t.Error("a flood of binds was never refused")
+	}
+	if !s.bindAllowed(context.Background(), "192.0.2.6:1") {
+		t.Error("another client was refused")
+	}
+	if _, _, code := s.bind(context.Background(), element{value: append(encodeElement(0x02, encodeInteger(3)), append(encodeElement(0x04, []byte("uid=alice,ou=users,dc=example,dc=com")), encodeElement(0x80, []byte("secret"))...)...)}, "192.0.2.5:1000", false); code != 51 {
+		t.Errorf("a throttled bind answered %d, want 51", code)
 	}
 }

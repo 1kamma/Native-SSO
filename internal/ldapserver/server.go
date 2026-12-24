@@ -345,8 +345,8 @@ func (s *Server) bind(ctx context.Context, operation element, remote string, sec
 	}
 	// Counted against the real client address by the store (its own budget for LDAP), and limited in memory before
 	// any password is hashed, so a flood of binds cannot turn into a flood of Argon2 or upstream directory binds.
-	if !s.bindLimiter.Allow("bind|"+ratelimit.ClientKey(remote), 30, 0.5) {
-		return "", "", 49
+	if !s.bindAllowed(ctx, remote) {
+		return "", "", 51 // busy: not "invalid credentials", so a legitimate client can tell it is being throttled
 	}
 	ctx = clientaddr.With(ctx, remote)
 	user, err := s.backend.Authenticate(ctx, username, password)
@@ -392,8 +392,8 @@ func (s *Server) saslBind(ctx context.Context, credentials element, remote strin
 	} // no impersonation
 	// Counted against the real client address by the store (its own budget for LDAP), and limited in memory before
 	// any password is hashed, so a flood of binds cannot turn into a flood of Argon2 or upstream directory binds.
-	if !s.bindLimiter.Allow("bind|"+ratelimit.ClientKey(remote), 30, 0.5) {
-		return "", "", 49
+	if !s.bindAllowed(ctx, remote) {
+		return "", "", 51 // busy: not "invalid credentials", so a legitimate client can tell it is being throttled
 	}
 	ctx = clientaddr.With(ctx, remote)
 	user, err := s.backend.Authenticate(ctx, username, password)
@@ -419,6 +419,21 @@ func (s *Server) bindPermitted(ctx context.Context, userID, remote string) bool 
 		return true
 	}
 	_ = s.backend.Audit(ctx, userID, "ldap.bind_denied_by_policy", remote, map[string]any{})
+	return false
+}
+
+// bindAllowed is the in-memory limit on binds from one client network, applied before any password work. An
+// application server fronting many users from one address does two binds per login (search, then bind), so the
+// allowance is generous (the same as for a RADIUS client); a flood still cannot reach the hashing. A refusal is
+// audited at most once a minute per client.
+func (s *Server) bindAllowed(ctx context.Context, remote string) bool {
+	key := ratelimit.ClientKey(remote)
+	if s.bindLimiter.Allow("bind|"+key, 200, 100) {
+		return true
+	}
+	if s.bindLimiter.Allow("bind-audit|"+key, 1, 1.0/60) {
+		_ = s.backend.Audit(ctx, "", "ldap.bind_rate_limited", remote, map[string]any{})
+	}
 	return false
 }
 
