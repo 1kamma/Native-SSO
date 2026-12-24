@@ -99,6 +99,7 @@ func runServer() error {
 	}
 	defer database.Close()
 	database.SetPublicBaseURL(cfg.Issuer)
+	warnPrivateEgress(ctx, database)
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
 		Handler:           httpserver.New(cfg, database),

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +208,22 @@ func TestRotateSessionKeepsTheSessionAndRetiresTheOldToken(t *testing.T) {
 	}
 	if _, _, err = database.RotateSession(ctx, old); err == nil {
 		t.Error("an already rotated token was rotated again")
+	}
+}
+
+// R-5: configured destinations that the egress filter now refuses are found, so the server can warn about them.
+func TestPrivateEgressTargetsAreListed(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "egress-targets")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	if err := database.CreateSCIMSource(ctx, admin.ID, "Local", "http://127.0.0.1:9000/scim/v2", "token-token-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateSCIMSource(ctx, admin.ID, "Public", "https://scim.example.com/v2", "token-token-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	got := database.PrivateEgressTargets(ctx)
+	if len(got) != 1 || !strings.Contains(got[0], "Local") {
+		t.Errorf("targets: %v", got)
 	}
 }

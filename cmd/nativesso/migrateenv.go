@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 
 	"nativesso/internal/config"
+	"nativesso/internal/safehttp"
 )
 
 // runMigrateEnv adds the settings a new release needs to an environment file written by an older one, with the
@@ -86,5 +88,23 @@ func migrateEnvFile(path string, quiet bool) error {
 		return nil
 	}
 	fmt.Printf("added to %s: %v (review them; see docs/en/operations.md)\n", path, added)
+	for _, key := range added {
+		if key == "NATIVESSO_ALLOW_PRIVATE_EGRESS" {
+			fmt.Println("note: NATIVESSO_ALLOW_PRIVATE_EGRESS=false is a behaviour change: webhooks, identity providers, SCIM sources and signing services on localhost or private networks are now refused. Set it to true if you use any.")
+		}
+	}
 	return nil
+}
+
+// warnPrivateEgress logs configured outbound destinations on localhost or private networks when private egress is not
+// allowed: calls to them are refused, which is a change from earlier releases (loopback used to be allowed).
+func warnPrivateEgress(ctx context.Context, database interface {
+	PrivateEgressTargets(context.Context) []string
+}) {
+	if safehttp.AllowPrivateEgress() {
+		return
+	}
+	if targets := database.PrivateEgressTargets(ctx); len(targets) > 0 {
+		slog.Warn("outbound calls to localhost or private addresses are refused; set NATIVESSO_ALLOW_PRIVATE_EGRESS=true if these are meant to work", "targets", targets)
+	}
 }
