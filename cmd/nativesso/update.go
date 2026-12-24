@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"time"
 
 	"nativesso/internal/config"
 	"nativesso/internal/update"
@@ -13,14 +14,16 @@ import (
 
 const updateUsage = `usage:
   nativesso update keygen                       create a release signing key pair (release engineers)
-  nativesso update sign --binary F --version X.Y.Z --key PRIVKEY_FILE [--os linux --arch amd64]
-                                                write F.manifest.json and F.manifest.sig
+  nativesso update sign --binary F --version X.Y.Z --key PRIVKEY_FILE [--os linux --arch amd64] [--channel stable] [--valid-days 90]
+                                                write F.manifest.json and F.manifest.sig (bound to the product, the channel and an expiry)
   nativesso update verify --binary F --pubkey PUBKEY_FILE
-  nativesso update apply --binary F --pubkey PUBKEY_FILE [--target PATH] [--allow-downgrade]
+  nativesso update apply --binary F --pubkey PUBKEY_FILE [--target PATH] [--allow-downgrade] [--allow-unbound-manifest]
   nativesso update rollback --pubkey PUBKEY_FILE [--target PATH] (supply the signed .previous.manifest.* files)
 
 For networks without internet access: transfer the binary, its .manifest.json and
 .manifest.sig, and verify them against a public key you obtained out of band.
+A release build has the fingerprint of the release key built in; --pubkey must then be that key. A build without one
+(development) trusts the key it is given and prints its fingerprint so you can compare it with one obtained out of band.
 apply keeps the old binary as PATH.previous and does not restart services.`
 
 func runUpdate(args []string) error {
@@ -36,6 +39,9 @@ func runUpdate(args []string) error {
 	goarch := flags.String("arch", runtime.GOARCH, "target architecture")
 	target := flags.String("target", "", "binary to replace (default: the running executable)")
 	downgrade := flags.Bool("allow-downgrade", false, "allow installing an older version")
+	channel := flags.String("channel", "stable", "release channel the manifest is bound to (sign)")
+	validDays := flags.Int("valid-days", 90, "days the signed manifest may be applied (sign)")
+	unbound := flags.Bool("allow-unbound-manifest", false, "accept a manifest signed before manifests named a product, channel and expiry")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -46,7 +52,8 @@ func runUpdate(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("public key (distribute to servers):\n%s\n\nprivate key (keep offline, never commit):\n%s\n", pub, priv)
+		fingerprint, _ := update.Fingerprint(pub)
+		fmt.Printf("public key (distribute to servers):\n%s\n\nfingerprint (build it into releases with -ldflags \"-X nativesso/internal/update.TrustedKeyFingerprint=%s\"):\n%s\n\nprivate key (keep offline, never commit):\n%s\n", pub, fingerprint, fingerprint, priv)
 	case "sign":
 		if *binary == "" || *ver == "" || *keyFile == "" {
 			return fmt.Errorf("--binary, --version and --key are required\n\n%s", updateUsage)
@@ -55,7 +62,7 @@ func runUpdate(args []string) error {
 		if err != nil {
 			return err
 		}
-		manifest, sig, err := update.Sign(*binary, *ver, *goos, *goarch, priv)
+		manifest, sig, err := update.SignWith(*binary, *ver, *goos, *goarch, priv, update.SignOptions{Channel: *channel, Valid: time.Duration(*validDays) * 24 * time.Hour})
 		if err != nil {
 			return err
 		}
@@ -74,6 +81,14 @@ func runUpdate(args []string) error {
 		if err != nil {
 			return err
 		}
+		anchored, err := update.CheckTrustAnchor(pub)
+		if err != nil {
+			return err
+		}
+		if !anchored {
+			fingerprint, _ := update.Fingerprint(pub)
+			fmt.Printf("note: this build has no release key built in, so it trusts the key you gave it (fingerprint %s). Compare it with the one you obtained out of band.\n", fingerprint)
+		}
 		manifest, err := os.ReadFile(*binary + ".manifest.json")
 		if err != nil {
 			return err
@@ -87,6 +102,9 @@ func runUpdate(args []string) error {
 			return err
 		}
 		fmt.Printf("verified: version %s for %s/%s, sha256 %s\n", m.Version, m.OS, m.Arch, m.SHA256)
+		if !m.Bound() && !*unbound {
+			return fmt.Errorf("the manifest names no product, channel and expiry, so it could be an old or foreign one that is still correctly signed; ask for a newly signed manifest (or pass --allow-unbound-manifest if you trust this one)")
+		}
 		if args[0] == "verify" {
 			return nil
 		}
@@ -115,6 +133,11 @@ func runUpdate(args []string) error {
 			if path, err = os.Executable(); err != nil {
 				return err
 			}
+		}
+		if pub, readErr := read(*pubFile); readErr != nil {
+			return readErr
+		} else if _, anchorErr := update.CheckTrustAnchor(pub); anchorErr != nil {
+			return anchorErr
 		}
 		if err := update.Rollback(path, *pubFile); err != nil {
 			return err

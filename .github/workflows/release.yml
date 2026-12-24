@@ -70,12 +70,15 @@ jobs:
           GOFLAGS: -mod=readonly
           GOPROXY: https://proxy.golang.org
           GOTOOLCHAIN: local
+          # SHA-256 of the release public key, built into the binary so `nativesso update` trusts that key and no other
+          # (repository variable; generate with `nativesso update keygen`). Empty builds a binary that trusts the key it is given.
+          UPDATE_KEY_FINGERPRINT: ${{ vars.UPDATE_KEY_FINGERPRINT }}
         run: |
           # The tree must be exactly what was tagged and tested: nothing earlier in the job may have changed it.
           test -z "$(git status --porcelain)" || { git status --porcelain >&2; echo "the working tree is not clean before the build" >&2; exit 1; }
           mkdir -p dist
           go build -trimpath -buildvcs=true \
-            -ldflags "-s -w -X nativesso/internal/version.Version=${GITHUB_REF_NAME}" \
+            -ldflags "-s -w -X nativesso/internal/version.Version=${GITHUB_REF_NAME} -X nativesso/internal/update.TrustedKeyFingerprint=${UPDATE_KEY_FINGERPRINT}" \
             -o "dist/nativesso-linux-${GOARCH}" ./cmd/nativesso
           cd dist
           sha256sum "nativesso-linux-${GOARCH}" > "nativesso-linux-${GOARCH}.sha256"
@@ -116,6 +119,25 @@ jobs:
           pattern: nativesso-linux-*
           path: dist
           merge-multiple: true
+      # Signed update manifests, bound to the product, the stable channel and 90 days, for `nativesso update apply`.
+      # They need the release private key as the secret UPDATE_SIGNING_KEY; without it none are produced.
+      - name: Sign update manifests
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::notice::UPDATE_SIGNING_KEY is not set: no update manifests were produced"
+            exit 0
+          fi
+          chmod +x dist/nativesso-linux-amd64
+          umask 077
+          keyfile="$(mktemp)"
+          printf '%s' "$UPDATE_SIGNING_KEY" > "$keyfile"
+          for arch in amd64 arm64; do
+            dist/nativesso-linux-amd64 update sign --binary "dist/nativesso-linux-${arch}" --version "${GITHUB_REF_NAME}" \
+              --key "$keyfile" --os linux --arch "${arch}" --channel stable --valid-days 90
+          done
+          rm -f "$keyfile"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: 'dist/*'
