@@ -279,7 +279,7 @@ func (fakeBackend) ProxyUserAllowed(context.Context, domain.ProxyApp, string) (b
 func (fakeBackend) CreateProxyLogin(context.Context, string, string) (string, error) {
 	return "", context.Canceled
 }
-func (fakeBackend) AuthorizeProxyLogin(context.Context, string, string, string) (string, error) {
+func (fakeBackend) AuthorizeProxyLogin(context.Context, string, string, string, string) (string, error) {
 	return "", context.Canceled
 }
 func (fakeBackend) ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error) {

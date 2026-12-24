@@ -113,7 +113,15 @@ func (h *handler) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	user, credentials, err := h.backend.PasskeyLoginUser(r.Context(), r.FormValue("username"))
 	if err != nil {
-		http.Error(w, "Passkey sign-in is unavailable for this account.", http.StatusBadRequest)
+		// Do not say whether the account exists or has passkeys: answer as for a real one, with a credential ID
+		// that is stable for the name but belongs to nobody. The ceremony then simply fails on the device.
+		decoy, decoyErr := newSignedToken()
+		if decoyErr != nil {
+			h.internalError(w, decoyErr)
+			return
+		}
+		challenge, _, _ := strings.Cut(decoy, ".")
+		writeJSONValue(w, http.StatusOK, passkey.AuthenticationOptions(challenge, rpID, []string{decoyCredentialID(r.FormValue("username"))}))
 		return
 	}
 	allowed := make([]string, 0, len(credentials))
@@ -188,12 +196,12 @@ func (h *handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	token, _, err := h.backend.CreateAssuredSession(r.Context(), user.ID, 12*time.Hour, r.RemoteAddr, "passkey")
+	token, _, err := h.backend.CreateAssuredSession(r.Context(), user.ID, h.sessionLifetime(r.Context()), r.RemoteAddr, "passkey")
 	if err != nil {
 		h.internalError(w, err)
 		return
 	}
-	h.setCookie(w, "nativesso_session", token, 12*time.Hour, true)
+	h.setCookie(w, "nativesso_session", token, h.sessionLifetime(r.Context()), true)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}

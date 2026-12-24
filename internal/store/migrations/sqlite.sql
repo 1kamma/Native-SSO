@@ -619,3 +619,11 @@ CREATE TABLE IF NOT EXISTS service_token_lifetime (
 );
 INSERT INTO nativesso_schema(version) VALUES (55) ON CONFLICT (version) DO NOTHING;
 INSERT INTO nativesso_schema(version) VALUES (56) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS proxy_login_origin (
+    state_hash BLOB PRIMARY KEY, idp_session_hash BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proxy_session_origin (
+    token_hash BLOB PRIMARY KEY REFERENCES proxy_sessions(token_hash) ON DELETE CASCADE, idp_session_hash BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS proxy_session_origin_idp_idx ON proxy_session_origin(idp_session_hash);
+INSERT INTO nativesso_schema(version) VALUES (57) ON CONFLICT (version) DO NOTHING;

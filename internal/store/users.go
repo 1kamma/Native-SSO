@@ -16,7 +16,9 @@ import (
 // revokeUserCredentials ends browser sessions and OIDC tokens so a disabled
 // user or a changed password takes effect immediately.
 func (s *Store) revokeUserCredentials(ctx context.Context, tx *sql.Tx, userID string) error {
-	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens", "proxy_sessions", "user_api_tokens"} {
+	// A pending password-reset link goes too: after a disable or a password change it must not still work for
+	// whoever received it earlier.
+	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens", "proxy_sessions", "user_api_tokens", "password_reset_tokens"} {
 		if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE user_id=$1`), userID); err != nil {
 			return err
 		}
@@ -223,6 +225,8 @@ func (s *Store) UpdateUserProfile(ctx context.Context, actorID, userID, email, d
 	}
 	if email != oldEmail {
 		payload["email"] = email
+		// A reset link sent to the old address must not work once the address has changed.
+		_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM password_reset_tokens WHERE user_id=$1`), userID)
 	}
 	if displayName != oldDisplay {
 		payload["display_name"] = displayName

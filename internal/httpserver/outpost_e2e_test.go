@@ -377,3 +377,26 @@ func TestForwardAuthAcceptsOtherProxyConventions(t *testing.T) {
 		t.Errorf("nginx variant: %d", resp.StatusCode)
 	}
 }
+
+// Z-10: an application session ends with the NativeSSO session that approved it.
+func TestOutpostSessionEndsWithTheIdentityProviderSession(t *testing.T) {
+	e := newOutpostEnv(t, "forward", "")
+	ctx := context.Background()
+	admin, _ := e.f.db.UserByUsername(ctx, "admin")
+	if err := e.f.db.AddGroupMember(ctx, admin.ID, e.groupID, admin.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.signIn("/x"); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("sign in: %d", resp.StatusCode)
+	}
+	if resp, _ := e.authCall("/outpost.nativesso/auth", true, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated: %d", resp.StatusCode)
+	}
+	// signing out of NativeSSO ends the application session too, though its own expiry is days away
+	if resp, _ := e.f.post("/logout", url.Values{}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("logout: %d", resp.StatusCode)
+	}
+	if resp, _ := e.authCall("/outpost.nativesso/auth", true, nil); resp.StatusCode == http.StatusOK {
+		t.Error("the application session survived the identity provider sign-out")
+	}
+}

@@ -180,7 +180,11 @@ func (s *Store) CreateProxyLogin(ctx context.Context, appID, returnPath string) 
 
 // AuthorizeProxyLogin records that userID may complete the flow and returns the
 // one-time code to hand back to the application's host.
-func (s *Store) AuthorizeProxyLogin(ctx context.Context, state, appID, userID string) (string, error) {
+//
+// idpSessionToken is the user's NativeSSO session that approved the sign-in. The application session is bound to it
+// (see ProxySessionUser): signing out, revoking or losing that session, or its idle or absolute expiry, ends the
+// application session too, so a stolen application cookie or a shared kiosk does not outlive the sign-in it came from.
+func (s *Store) AuthorizeProxyLogin(ctx context.Context, state, appID, userID, idpSessionToken string) (string, error) {
 	code, err := randomToken(32)
 	if err != nil {
 		return "", err
@@ -191,6 +195,11 @@ func (s *Store) AuthorizeProxyLogin(ctx context.Context, state, appID, userID st
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
 		return "", fmt.Errorf("unknown or expired sign-in")
+	}
+	if idpSessionToken != "" {
+		if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO proxy_login_origin(state_hash,idp_session_hash) VALUES($1,$2) ON CONFLICT(state_hash) DO UPDATE SET idp_session_hash=excluded.idp_session_hash`), hash(state), hash(idpSessionToken)); err != nil {
+			return "", err
+		}
 	}
 	return code, nil
 }
@@ -220,6 +229,12 @@ func (s *Store) ConsumeProxyLogin(ctx context.Context, state, code, appID string
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_sessions(token_hash,app_id,user_id,expires_at) VALUES($1,$2,$3,$4)`), hash(token), appID, userID, time.Now().UTC().Add(lifetime)); err != nil {
 		return "", "", err
 	}
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO proxy_session_origin(token_hash,idp_session_hash) SELECT $1,idp_session_hash FROM proxy_login_origin WHERE state_hash=$2`), hash(token), hash(state)); err != nil {
+		return "", "", err
+	}
+	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM proxy_login_origin WHERE state_hash=$1`), hash(state)); err != nil {
+		return "", "", err
+	}
 	if err = tx.Commit(); err != nil {
 		return "", "", err
 	}
@@ -231,7 +246,9 @@ func (s *Store) ConsumeProxyLogin(ctx context.Context, state, code, appID string
 // session must belong to appID, be unexpired, and the user must still be active.
 func (s *Store) ProxySessionUser(ctx context.Context, token, appID string) (domain.User, error) {
 	var u domain.User
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at FROM proxy_sessions p JOIN users u ON u.id=p.user_id WHERE p.token_hash=$1 AND p.app_id=$2 AND p.expires_at>$3 AND u.active=true`), hash(token), appID, time.Now().UTC()).
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at FROM proxy_sessions p JOIN users u ON u.id=p.user_id WHERE p.token_hash=$1 AND p.app_id=$2 AND p.expires_at>$3 AND u.active=true
+		AND (NOT EXISTS (SELECT 1 FROM proxy_session_origin o WHERE o.token_hash=p.token_hash)
+		     OR EXISTS (SELECT 1 FROM proxy_session_origin o JOIN sessions s ON s.token_hash=o.idp_session_hash WHERE o.token_hash=p.token_hash AND s.expires_at>$3))`), hash(token), appID, time.Now().UTC()).
 		Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.IsAdmin, &u.Active, &u.CreatedAt)
 	if err == sql.ErrNoRows {
 		return u, fmt.Errorf("no session")

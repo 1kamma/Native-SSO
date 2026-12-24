@@ -114,7 +114,7 @@ type Backend interface {
 	ProxyAppByID(context.Context, string) (domain.ProxyApp, error)
 	ProxyUserAllowed(context.Context, domain.ProxyApp, string) (bool, error)
 	CreateProxyLogin(context.Context, string, string) (string, error)
-	AuthorizeProxyLogin(context.Context, string, string, string) (string, error)
+	AuthorizeProxyLogin(context.Context, string, string, string, string) (string, error)
 	ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error)
 	ProxySessionUser(context.Context, string, string) (domain.User, error)
 	DeleteProxySession(context.Context, string) error
@@ -689,6 +689,13 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 		}
 		if cookie, err := r.Cookie("nativesso_session"); err == nil {
 			if session, err := h.backend.Session(r.Context(), cookie.Value); err == nil {
+				// Reporting activity resets the idle clock, so it must come from this application's own pages:
+				// a page on a sibling site could otherwise keep a session alive forever. A custom header cannot be
+				// sent cross-origin without a CORS preflight, which this server never grants.
+				if r.URL.Path == "/session/activity" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(session.CSRFToken)) != 1 {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
 				ss := h.cachedSessionSettings(r.Context())
 				active, _ := h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
 				if active {

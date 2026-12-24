@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"nativesso/internal/clientaddr"
 )
@@ -81,5 +82,49 @@ func TestIPv6AddressesOfOneSubnetShareTheLimits(t *testing.T) {
 	}
 	if wait, _ := database.LoginBlocked(ctx, "anyone", "[2001:db8:9:9::1]:1"); wait > 0 {
 		t.Error("an unrelated network was limited")
+	}
+}
+
+// A-9 and A-14: signing out other sessions also ends OIDC and API tokens; a reset link dies with an email change.
+func TestRevokeOthersEndsTokensAndEmailChangeEndsResetLinks(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "revoke-others")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	current, _, err := database.CreateSession(ctx, admin.ID, time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = database.CreateSession(ctx, admin.ID, time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = database.CreateUserAPIToken(ctx, admin.ID, "ci", time.Hour, ""); err != nil {
+		t.Fatal(err)
+	}
+	var tokens int
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_api_tokens`).Scan(&tokens)
+	if tokens != 1 {
+		t.Fatalf("precondition: %d API tokens", tokens)
+	}
+	if n, err := database.RevokeOtherSessions(ctx, admin.ID, current, ""); err != nil || n != 1 {
+		t.Fatalf("revoke others: %d %v", n, err)
+	}
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_api_tokens`).Scan(&tokens)
+	if tokens != 0 {
+		t.Error("an API token survived sign out everywhere else")
+	}
+	if _, err = database.Session(ctx, current); err != nil {
+		t.Error("the current session was ended")
+	}
+	// A-14
+	if _, err = database.db.ExecContext(ctx, `INSERT INTO password_reset_tokens(token_hash,user_id,expires_at) VALUES(x'01',?,?)`, admin.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err = database.UpdateUserProfile(ctx, admin.ID, admin.ID, "new-address@example.com", "Admin", ""); err != nil {
+		t.Fatal(err)
+	}
+	var links int
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM password_reset_tokens`).Scan(&links)
+	if links != 0 {
+		t.Error("a reset link survived an email change")
 	}
 }

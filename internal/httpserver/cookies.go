@@ -177,3 +177,16 @@ func validSignedToken(value string) bool {
 	raw, err := base64.RawURLEncoding.DecodeString(random)
 	return err == nil && len(raw) == 32 && hmac.Equal([]byte(mac), []byte(csrfMAC(raw)))
 }
+
+// decoyCredentialID is the credential ID offered for a name that has no passkeys: stable per name (so repeated
+// requests do not reveal it is fake) and unguessable without the server key.
+func decoyCredentialID(username string) string {
+	key := csrfKey.Load()
+	if key == nil {
+		setCSRFKey(nil)
+		key = csrfKey.Load()
+	}
+	mac := hmac.New(sha256.New, *key)
+	mac.Write([]byte("decoy-credential:" + strings.ToLower(strings.TrimSpace(username))))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}

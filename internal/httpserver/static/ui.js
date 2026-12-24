@@ -315,8 +315,10 @@ document.addEventListener('DOMContentLoaded', function () {
       if (!reply.active) { goToSignIn(); return; }
       if (reply.remaining_seconds > 0) { deadline = Date.now() + reply.remaining_seconds * 1000; }
     }
+    var csrfField = document.querySelector('form[action="/logout"] input[name="csrf"]');
+    var csrfToken = csrfField ? csrfField.value : '';
     function ask(method, path) {
-      return fetch(path, { method: method, credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
+      return fetch(path, { method: method, credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrfToken } })
         .then(function (r) { if (!r.ok) { throw new Error(r.status); } return r.json(); });
     }
     function activity() {

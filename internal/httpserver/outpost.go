@@ -254,7 +254,11 @@ func (h *handler) outpostAuthorize(w http.ResponseWriter, r *http.Request) {
 	if !h.enforceAppAccess(w, r, session, domain.AppProxy, app.ID, r.URL.RequestURI(), true, func(_, message string) { http.Error(w, message, http.StatusForbidden) }) {
 		return
 	}
-	code, err := h.backend.AuthorizeProxyLogin(r.Context(), r.URL.Query().Get("state"), app.ID, session.User.ID)
+	idpToken := ""
+	if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil {
+		idpToken = cookie.Value
+	}
+	code, err := h.backend.AuthorizeProxyLogin(r.Context(), r.URL.Query().Get("state"), app.ID, session.User.ID, idpToken)
 	if err != nil {
 		http.Error(w, "this sign-in link has expired; start again from the application", http.StatusBadRequest)
 		return
