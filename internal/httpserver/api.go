@@ -149,6 +149,11 @@ func (h *handler) apiHandler(route apiRoute) http.HandlerFunc {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		ctx := store.WithRequestMeta(r.Context(), meta)
+		if principal.Kind == "service_account" {
+			ctx = store.WithActor(ctx, store.Actor{ServiceAccount: true, ServiceAccountPermissions: principal.Permissions})
+		} else {
+			ctx = store.WithActor(ctx, store.Actor{UserID: principal.ID})
+		}
 		ctx = context.WithValue(ctx, apiPrincipalKey{}, principal)
 		route.Run(h, w, r.WithContext(ctx), actor)
 	}

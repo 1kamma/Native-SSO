@@ -147,6 +147,11 @@ func (s *Store) UnassignRole(ctx context.Context, actorID, roleID, subjectType, 
 
 // SetServiceAccountActive disables or re-enables a service account.
 func (s *Store) SetServiceAccountActive(ctx context.Context, actorID, id string, active bool, remote string) error {
+	if active { // re-enabling restores everything the account can do
+		if err := s.requireServiceAccountCovered(ctx, id); err != nil {
+			return err
+		}
+	}
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE service_accounts SET active=$1 WHERE id=$2`), active, id)
 	if err != nil {
 		return err
@@ -170,6 +175,10 @@ func (s *Store) issueServiceToken(ctx context.Context, tx *sql.Tx, id string) (t
 }
 
 func (s *Store) RotateServiceAccountToken(ctx context.Context, actorID, id, remote string) (string, error) {
+	// A new token is a new way to act as the account, so only someone who holds the account's rights may mint it.
+	if err := s.requireServiceAccountCovered(ctx, id); err != nil {
+		return "", err
+	}
 	token, err := randomToken(48)
 	if err != nil {
 		return "", err
@@ -224,6 +233,9 @@ func (s *Store) CreateGroup(ctx context.Context, actorID, name, description, rem
 }
 
 func (s *Store) AddGroupMember(ctx context.Context, actorID, groupID, userID, remote string) error {
+	if err := s.requireGroupChange(ctx, groupID); err != nil {
+		return err
+	}
 	sourceID, err := s.writeLDAPMember(ctx, groupID, userID, true)
 	if err != nil {
 		return err
@@ -243,6 +255,9 @@ func (s *Store) AddGroupMember(ctx context.Context, actorID, groupID, userID, re
 }
 
 func (s *Store) AddGroupChild(ctx context.Context, actorID, parentID, childID, remote string) error {
+	if err := s.requireGroupChange(ctx, parentID); err != nil {
+		return err
+	}
 	if parentID == childID || parentID == "" || childID == "" {
 		return fmt.Errorf("a group cannot contain itself")
 	}
@@ -370,6 +385,14 @@ func (s *Store) CreateRole(ctx context.Context, actorID, name, description strin
 	if len(permissions) == 0 && len(scoped) == 0 {
 		return fmt.Errorf("at least one permission is required")
 	}
+	// A role can hold no more than its creator holds.
+	requested := append([]string{}, permissions...)
+	for _, grant := range scoped {
+		requested = append(requested, grant.String())
+	}
+	if err := s.requireCoversPermissions(ctx, requested); err != nil {
+		return err
+	}
 	id, err := randomUUID()
 	if err != nil {
 		return err
@@ -400,6 +423,13 @@ func (s *Store) CreateRole(ctx context.Context, actorID, name, description strin
 }
 
 func (s *Store) AssignRole(ctx context.Context, actorID, roleID, subjectType, subjectID, remote string) error {
+	roleRights, err := s.RoleRights(ctx, roleID)
+	if err != nil {
+		return err
+	}
+	if err = s.requireCovers(ctx, roleRights); err != nil {
+		return err
+	}
 	var statement string
 	switch subjectType {
 	case "user":
@@ -411,7 +441,7 @@ func (s *Store) AssignRole(ctx context.Context, actorID, roleID, subjectType, su
 	default:
 		return fmt.Errorf("invalid role subject")
 	}
-	_, err := s.db.ExecContext(ctx, s.query(statement), subjectID, roleID)
+	_, err = s.db.ExecContext(ctx, s.query(statement), subjectID, roleID)
 	if err == nil {
 		_ = s.Audit(ctx, actorID, "role.assigned", remote, map[string]any{"role_id": roleID, "subject_type": subjectType, "subject_id": subjectID})
 	}
@@ -452,7 +482,25 @@ func (s *Store) ListServiceAccounts(ctx context.Context) ([]domain.ServiceAccoun
 	return accounts, rows.Err()
 }
 
+// requireServiceAccountCovered refuses unless the actor holds everything the service account can do.
+func (s *Store) requireServiceAccountCovered(ctx context.Context, id string) error {
+	rights, err := s.ServiceAccountRights(ctx, id)
+	if err != nil {
+		return err
+	}
+	return s.requireCovers(ctx, rights)
+}
+
 func (s *Store) CreateServiceAccount(ctx context.Context, actorID, name, roleID, remote string) (domain.ServiceAccount, string, error) {
+	if roleID != "" {
+		roleRights, err := s.RoleRights(ctx, roleID)
+		if err != nil {
+			return domain.ServiceAccount{}, "", err
+		}
+		if err = s.requireCovers(ctx, roleRights); err != nil {
+			return domain.ServiceAccount{}, "", err
+		}
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return domain.ServiceAccount{}, "", fmt.Errorf("service account name is required")

@@ -156,6 +156,11 @@ func (s *Store) ProvisionRADIUSUser(ctx context.Context, sourceID, username stri
 }
 
 func (s *Store) LinkRADIUSUser(ctx context.Context, actorID, sourceID, userID, remote string) error {
+	// The RADIUS server then decides this user's password, so linking an account that holds more rights than the
+	// actor would let them sign in as it.
+	if err := s.requireAffectsUser(ctx, userID); err != nil {
+		return err
+	}
 	var ldapLinks int
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM external_ldap_users WHERE user_id=$1`), userID).Scan(&ldapLinks); err != nil {
 		return err

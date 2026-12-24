@@ -232,6 +232,10 @@ func pemKeyCert(id saml.Identity) (string, string) {
 // without using it yet, so service providers can import it ahead of time.
 // Staging again replaces an earlier staged key.
 func (s *Store) StageSAMLKey(ctx context.Context, actorID, kind, remote string) error {
+	// Signing keys are the trust root of every application: administrators only.
+	if err := s.requireAdminActor(ctx); err != nil {
+		return err
+	}
 	if kind == "" {
 		kind = "rsa"
 	}
@@ -256,6 +260,10 @@ func (s *Store) StageSAMLKey(ctx context.Context, actorID, kind, remote string) 
 // ActivateSAMLKey makes the staged identity the signing identity. The previous
 // certificate stays in the metadata for 30 days.
 func (s *Store) ActivateSAMLKey(ctx context.Context, actorID, remote string) error {
+	// Signing keys are the trust root of every application: administrators only.
+	if err := s.requireAdminActor(ctx); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

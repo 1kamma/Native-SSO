@@ -697,7 +697,7 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 						http.Redirect(w, r, stepUpURL(r.URL.RequestURI(), domain.AuthMFA), http.StatusSeeOther)
 						return
 					}
-					r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+					r = r.WithContext(store.WithActor(context.WithValue(r.Context(), sessionKey{}, session), store.Actor{UserID: session.User.ID}))
 					if ss.IdleTimeoutMinutes > 0 {
 						h.setCookie(w, "nativesso_idle_hint", strconv.Itoa(ss.IdleTimeoutMinutes), time.Duration(ss.IdleTimeoutMinutes)*time.Minute, false)
 					}

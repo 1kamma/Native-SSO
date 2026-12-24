@@ -52,6 +52,10 @@ func ParseCustomPrivateKey(keyPEM string) (crypto.Signer, error) { return keys.P
 // StageSAMLCustomKey stages an operator-supplied certificate and key as the next
 // SAML signing identity, exactly like StageSAMLKey but without generating one.
 func (s *Store) StageSAMLCustomKey(ctx context.Context, actorID, certPEM, keyPEM, remote string) error {
+	// Signing keys are the trust root of every application: administrators only.
+	if err := s.requireAdminActor(ctx); err != nil {
+		return err
+	}
 	id, err := ParseCustomKeyPair(certPEM, keyPEM)
 	if err != nil {
 		return err
@@ -73,6 +77,10 @@ func (s *Store) StageSAMLCustomKey(ctx context.Context, actorID, certPEM, keyPEM
 // ImportSigningKey makes an operator-supplied RSA key the OIDC signing key. The
 // previous key stays published for the retirement grace period.
 func (s *Store) ImportSigningKey(ctx context.Context, actorID, keyPEM, remote string) (string, error) {
+	// Signing keys are the trust root of every application: administrators only.
+	if err := s.requireAdminActor(ctx); err != nil {
+		return "", err
+	}
 	key, err := ParseCustomPrivateKey(keyPEM)
 	if err != nil {
 		return "", err
