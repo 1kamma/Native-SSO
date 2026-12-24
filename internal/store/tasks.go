@@ -19,6 +19,8 @@ func (s *Store) taskRunner(name string) func(ctx context.Context, param int) (st
 		return s.runAuditRetention
 	case "scim-sync":
 		return s.runSCIMSync
+	case "app-provisioning":
+		return s.runAppProvisioning
 	case "key-rotation":
 		return s.runKeyRotation
 	case "pki-expiry":

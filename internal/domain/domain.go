@@ -774,3 +774,35 @@ type SessionSettings struct {
 	SessionLifetimeMinutes int
 	IdleTimeoutMinutes     int
 }
+
+// AppSCIMTarget is an application's outbound SCIM provisioning configuration and status.
+type AppSCIMTarget struct {
+	AppKind, AppID, BaseURL string
+	HasToken, Enabled       bool
+	// RemoveAction is what happens to an account when its user loses access: "deactivate" (the default) or "delete".
+	RemoveAction string
+	LastSyncAt   *time.Time
+	LastStatus   string
+	// Counts of what is provisioned now.
+	Users, Groups, Deactivated, Failing int
+}
+
+// AppSCIMPlan is what a synchronization would do, or did.
+type AppSCIMPlan struct {
+	UsersCreate, UsersUpdate, UsersReactivate, UsersRemove int
+	GroupsCreate, GroupsUpdate, GroupsDelete               int
+	// Held is set when removing accounts was held back because too many would go at once.
+	Held bool
+	// Sample names the first users that would be created or removed.
+	SampleCreate, SampleRemove []string
+	// Failed counts items that could not be done in this run; Errors lists some of them.
+	Failed int
+	Errors []string
+}
+
+// AppSCIMFailure is a resource whose last synchronization failed.
+type AppSCIMFailure struct {
+	Resource, LocalID, Name, Error string
+	Attempts                       int
+	NextAttempt                    *time.Time
+}

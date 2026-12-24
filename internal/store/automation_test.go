@@ -34,7 +34,7 @@ func TestScheduledTasksCleanupLeasesAndRetention(t *testing.T) {
 	database := openTestStore(t, "tasks.db")
 	admin, _ := database.UserByUsername(ctx, "admin")
 	tasks, err := database.ListScheduledTasks(ctx)
-	if err != nil || len(tasks) != 5 {
+	if err != nil || len(tasks) != 6 {
 		t.Fatalf("built-in tasks: %#v %v", tasks, err)
 	}
 
@@ -78,7 +78,16 @@ func TestScheduledTasksCleanupLeasesAndRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := database.ListScheduledTasks(ctx)
-	if before[1].Name != "cleanup" || before[1].LastRunAt == nil || !after[1].LastRunAt.Equal(*before[1].LastRunAt) {
+	named := func(list []ScheduledTask, name string) ScheduledTask {
+		for _, task := range list {
+			if task.Name == name {
+				return task
+			}
+		}
+		t.Fatalf("task %q not found", name)
+		return ScheduledTask{}
+	}
+	if b, a := named(before, "cleanup"), named(after, "cleanup"); b.LastRunAt == nil || a.LastRunAt == nil || !a.LastRunAt.Equal(*b.LastRunAt) {
 		t.Fatal("task ran again before it was due")
 	}
 

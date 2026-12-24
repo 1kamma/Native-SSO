@@ -189,7 +189,7 @@ func (s *Store) RemoveAppAssignment(ctx context.Context, actorID, kind, id, subj
 func (s *Store) deleteAppAccess(ctx context.Context, exec interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, kind, id string) error {
-	for _, table := range []string{"app_access_assignments", "app_access_settings", "app_signin_methods"} {
+	for _, table := range []string{"app_access_assignments", "app_access_settings", "app_signin_methods", "app_scim_targets", "app_scim_links"} {
 		if _, err := exec.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE app_kind=$1 AND app_id=$2`), kind, id); err != nil {
 			return err
 		}

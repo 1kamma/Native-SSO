@@ -473,6 +473,29 @@ func (fakeBackend) SetSAMLSourceEmailTrusted(context.Context, string, string, bo
 func (fakeBackend) SetOIDCClientScopes(context.Context, string, string, []string, string) error {
 	return nil
 }
+func (fakeBackend) ListApps(context.Context) ([]domain.AppRef, error) { return nil, nil }
+func (fakeBackend) AppSCIMTarget(context.Context, string, string) (domain.AppSCIMTarget, error) {
+	return domain.AppSCIMTarget{}, nil
+}
+func (fakeBackend) ListAppSCIMTargets(context.Context) (map[string]domain.AppSCIMTarget, error) {
+	return nil, nil
+}
+func (fakeBackend) SaveAppSCIMTarget(context.Context, string, string, string, string, string, bool, string, string) error {
+	return nil
+}
+func (fakeBackend) ClearAppSCIMTarget(context.Context, string, string, string, string) error {
+	return nil
+}
+func (fakeBackend) TestAppSCIMTarget(context.Context, string, string) (string, error) { return "", nil }
+func (fakeBackend) PreviewAppSCIM(context.Context, string, string) (domain.AppSCIMPlan, error) {
+	return domain.AppSCIMPlan{}, nil
+}
+func (fakeBackend) SyncAppSCIMNow(context.Context, string, string) (domain.AppSCIMPlan, error) {
+	return domain.AppSCIMPlan{}, nil
+}
+func (fakeBackend) AppSCIMFailures(context.Context, string, string) ([]domain.AppSCIMFailure, error) {
+	return nil, nil
+}
 func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error { return nil }
 func (fakeBackend) App(context.Context, string, string) (domain.AppRef, error) {
 	return domain.AppRef{}, nil

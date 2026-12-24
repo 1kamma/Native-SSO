@@ -36,6 +36,7 @@ var protectedFields = []protectedField{
 	{"webhook_outbox", "id", "url", "Webhook delivery url", "url LIKE 'sealed:v%'"},
 	{"pki_cas", "id", "key_data", "", "key_backend='software' AND NOT EXISTS (SELECT 1 FROM pki_ca_external e WHERE e.ca_id=pki_cas.id)"},
 	{"pki_ca_external", "ca_id", "token_sealed", "CA token", ""},
+	{"app_scim_targets", "(app_kind || ':' || app_id)", "token", "App SCIM token", ""},
 }
 
 func fieldPurpose(purpose, id string) string {
