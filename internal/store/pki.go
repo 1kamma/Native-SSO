@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -224,6 +225,11 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 		if strings.TrimSpace(p.KeyPath) == "" {
 			return "", fmt.Errorf("the file backend needs a key path")
 		}
+		confined, cerr := confineKeyPath(p.KeyPath)
+		if cerr != nil {
+			return "", cerr
+		}
+		p.KeyPath = confined
 		f, ferr := os.OpenFile(p.KeyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if ferr != nil {
 			return "", fmt.Errorf("write the CA key: %w", ferr)
@@ -866,4 +872,32 @@ func (s *Store) runPKIExpiry(ctx context.Context, days int) (string, error) {
 		_ = s.Audit(ctx, "", "pki.ca_expiring", "", map[string]any{"ca_id": it.id, "name": it.subject, "expires": it.at.Format(time.RFC3339)})
 	}
 	return fmt.Sprintf("announced %d certificates and %d CAs expiring within %d days", len(items), len(cas), days), nil
+}
+
+// confineKeyPath resolves where a file-backend CA key may be written. pki.admin can name any path, and the file is
+// created with the server's rights, so the key must lie inside the directory the operator reserved for CA keys
+// (NATIVESSO_PKI_KEY_DIR). Without that setting the file backend is not available. Symbolic links in the directory
+// part are resolved first, so a link cannot lead out of the key directory.
+func confineKeyPath(path string) (string, error) {
+	root := strings.TrimSpace(os.Getenv("NATIVESSO_PKI_KEY_DIR"))
+	if root == "" {
+		return "", fmt.Errorf("the file backend is disabled: set NATIVESSO_PKI_KEY_DIR to the directory that may hold CA keys")
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("NATIVESSO_PKI_KEY_DIR is not usable: %w", err)
+	}
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(realRoot, path)
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", fmt.Errorf("the key directory does not exist: %w", err)
+	}
+	resolved := filepath.Join(dir, filepath.Base(path))
+	if rel, relErr := filepath.Rel(realRoot, resolved); relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("the key path must be inside %s", realRoot)
+	}
+	return resolved, nil
 }

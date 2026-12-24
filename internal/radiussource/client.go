@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/safehttp"
 )
 
 func Validate(source domain.RADIUSSource) error {
@@ -60,7 +61,7 @@ func Exchange(source domain.RADIUSSource, username, password string, state []byt
 	if strings.TrimSpace(username) == "" || password == "" {
 		return Outcome{}, fmt.Errorf("username and password are required")
 	}
-	connection, err := net.DialTimeout("udp", source.Server, time.Duration(source.TimeoutSecs)*time.Second)
+	connection, err := safehttp.ConnectorDialer(time.Duration(source.TimeoutSecs)*time.Second).Dial("udp", source.Server)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("connect to RADIUS server: %w", err)
 	}

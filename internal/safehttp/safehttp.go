@@ -1,6 +1,7 @@
 // Package safehttp builds HTTP clients for calling admin-configured URLs. They
 // never follow redirects (credentials must not leave the configured host) and
-// refuse link-local and unspecified addresses, such as cloud metadata services.
+// refuse link-local, unspecified, multicast, loopback and (unless allowed) private
+// addresses, such as cloud metadata services.
 package safehttp
 
 import (
@@ -30,13 +31,40 @@ func AllowPrivateEgress() bool {
 // admin-configured URLs unless private egress is allowed; the reverse proxy has to reach internal upstreams.
 func blocked(ip netip.Addr, allowPrivate bool) bool {
 	ip = ip.Unmap().WithZone("")
+	// An IPv6 address that embeds an IPv4 one (NAT64 64:ff9b::/96, 6to4 2002::/16) reaches whatever the embedded
+	// address is: judge it by that address, so "64:ff9b::a00:1" cannot stand in for 10.0.0.1 or 169.254.169.254.
+	if embedded, ok := embeddedIPv4(ip); ok {
+		return blocked(embedded, allowPrivate)
+	}
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
 		return true
 	}
 	if allowPrivate {
 		return false
 	}
-	return ip.IsPrivate() || cgnat.Contains(ip)
+	// Loopback is private too: webhooks, identity providers, SCIM sources and signing services must not be a way to
+	// reach services bound to localhost (databases, admin consoles, the NativeSSO listener itself).
+	return ip.IsPrivate() || ip.IsLoopback() || cgnat.Contains(ip)
+}
+
+var (
+	nat64  = netip.MustParsePrefix("64:ff9b::/96")
+	sixTo4 = netip.MustParsePrefix("2002::/16")
+)
+
+// embeddedIPv4 extracts the IPv4 address carried by a NAT64 or 6to4 address.
+func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
+	if !ip.Is6() {
+		return netip.Addr{}, false
+	}
+	b := ip.As16()
+	switch {
+	case nat64.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case sixTo4.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	}
+	return netip.Addr{}, false
 }
 
 // egressAllowed applies blocked() and then, when NATIVESSO_HTTP_EGRESS_CIDRS holds a comma-separated list of
@@ -62,6 +90,17 @@ func egressAllowed(ip netip.Addr, allowPrivate bool, policy string) bool {
 		}
 	}
 	return allowed
+}
+
+// ConnectorDialer is the dialer for the non-HTTP connectors an administrator configures (LDAP and RADIUS sources,
+// SMTP, the directory used by the key server). Private and loopback addresses are normal for them (an internal
+// directory is the usual case), so only link-local (cloud metadata), unspecified and multicast addresses are
+// refused; when NATIVESSO_HTTP_EGRESS_CIDRS is set the destination must also lie inside it. Without this they dialed
+// anywhere, and their "test connection" actions worked as a port scanner for whoever could edit a source.
+func ConnectorDialer(timeout time.Duration) *net.Dialer {
+	d := dialer(true)
+	d.Timeout = timeout
+	return d
 }
 
 func dialer(allowPrivate bool) *net.Dialer {

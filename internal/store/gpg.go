@@ -147,6 +147,11 @@ func (s *Store) ImportGPGKeys(ctx context.Context, actorID, armored, source, rem
 			return nil, err
 		}
 		if exists {
+			// A public upload may only update a key that was itself uploaded. A key an administrator imported or
+			// fetched from a trusted upstream is not replaced by whoever sends a "richer" copy of it.
+			if source == "uploaded" && old.Source != "uploaded" {
+				continue
+			}
 			richer := len(info.UIDs) >= len(old.UIDs) && info.Subkeys >= old.SubkeyCount && info.Signatures >= old.SigCount
 			if old.Revoked && !info.Revoked {
 				continue

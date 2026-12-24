@@ -293,3 +293,30 @@ func TestCRLAndOCSP(t *testing.T) {
 func fakeCert(serial *big.Int, issuer *CA) *x509.Certificate {
 	return &x509.Certificate{SerialNumber: serial, Issuer: issuer.Cert.Subject, RawIssuer: issuer.Cert.RawSubject}
 }
+
+// C-3: end-entity profiles cannot grant OCSP signing or override the CA's own extensions.
+func TestProfileRefusesOCSPSigningAndReservedExtensions(t *testing.T) {
+	base := Profile{Name: "web", MaxValidityDays: 90, DefaultDays: 30, KeyUsage: []string{"digitalSignature"}, ExtKeyUsage: []string{"serverAuth"}, AllowedSANTypes: []string{"dns"}, AllowedKeyAlgos: []string{"ecdsa"}}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("a normal profile was refused: %v", err)
+	}
+	for _, usage := range []string{"ocspSigning", "1.3.6.1.5.5.7.3.9"} {
+		p := base
+		p.ExtKeyUsage = []string{"serverAuth", usage}
+		if err := p.Validate(); err == nil {
+			t.Errorf("%s accepted for an end-entity profile", usage)
+		}
+	}
+	for _, oid := range []string{"2.5.29.19", "2.5.29.15", "2.5.29.17", "1.3.6.1.5.5.7.1.1"} {
+		p := base
+		p.Extensions = []ExtensionSpec{{OID: oid, ValueType: "utf8string", Value: "x"}}
+		if err := p.Validate(); err == nil {
+			t.Errorf("extension %s accepted", oid)
+		}
+	}
+	p := base
+	p.Extensions = []ExtensionSpec{{OID: "1.3.6.1.4.1.99999.1", ValueType: "utf8string", Value: "x"}}
+	if err := p.Validate(); err != nil {
+		t.Errorf("a private-arc extension was refused: %v", err)
+	}
+}

@@ -5,7 +5,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	ldap "github.com/go-ldap/ldap/v3"
 	"nativesso/internal/domain"
 	"nativesso/internal/pgp"
+	"nativesso/internal/safehttp"
 )
 
 // GPGLDAP is a one-off connection to a directory for publishing OpenPGP keys. The credentials are used for the
@@ -89,7 +89,7 @@ func (c GPGLDAP) connect() (*ldap.Conn, error) {
 		return nil, fmt.Errorf("use verified LDAPS or LDAP with StartTLS")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname(), RootCAs: roots}
-	conn, err := ldap.DialURL(c.URL, ldap.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}), ldap.DialWithTLSConfig(tlsConfig))
+	conn, err := ldap.DialURL(c.URL, ldap.DialWithDialer(safehttp.ConnectorDialer(10*time.Second)), ldap.DialWithTLSConfig(tlsConfig))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to the directory: %w", err)
 	}

@@ -359,6 +359,11 @@ func (p Profile) Validate() error {
 				return fmt.Errorf("unknown extended key usage %q", u)
 			}
 		}
+		// A certificate with the OCSP-signing usage is a delegated responder: relying parties accept its answers
+		// as the CA's, so one issued to an end entity could report revoked certificates as good.
+		if u == "ocspSigning" || u == "1.3.6.1.5.5.7.3.9" {
+			return fmt.Errorf("end-entity profiles cannot grant OCSP signing")
+		}
 	}
 	for _, t := range p.AllowedSANTypes {
 		if t != "dns" && t != "ip" && t != "email" && t != "uri" {
@@ -377,11 +382,32 @@ func (p Profile) Validate() error {
 		return fmt.Errorf("minimum RSA size must be between 2048 and 8192")
 	}
 	for _, e := range p.Extensions {
+		if oid, err := ParseOID(e.OID); err == nil && reservedExtension(oid) {
+			return fmt.Errorf("extension %s is set by the issuing CA and cannot be overridden", e.OID)
+		}
 		if _, err := EncodeExtension(e); err != nil {
 			return fmt.Errorf("extension %s: %w", e.OID, err)
 		}
 	}
 	return nil
+}
+
+// reservedExtension reports whether an extension OID belongs to the standard arcs whose values the CA itself
+// sets (key usage, basic constraints, SAN, name constraints, key identifiers, CRL distribution points, authority
+// information access, ...). A profile may add its own extensions, not duplicate or contradict these.
+func reservedExtension(oid asn1.ObjectIdentifier) bool {
+	under := func(prefix ...int) bool {
+		if len(oid) <= len(prefix) {
+			return false
+		}
+		for i, n := range prefix {
+			if oid[i] != n {
+				return false
+			}
+		}
+		return true
+	}
+	return under(2, 5, 29) || under(1, 3, 6, 1, 5, 5, 7, 1)
 }
 
 func contains(list []string, v string) bool {

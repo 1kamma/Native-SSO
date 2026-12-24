@@ -12,6 +12,7 @@ import (
 
 	ldap "github.com/go-ldap/ldap/v3"
 	"nativesso/internal/domain"
+	"nativesso/internal/safehttp"
 )
 
 type Inspection struct {
@@ -323,7 +324,7 @@ func connect(source domain.LDAPSource) (*ldap.Conn, error) {
 		return nil, fmt.Errorf("custom CA bundle does not contain a valid PEM certificate")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname(), RootCAs: roots}
-	connection, err := ldap.DialURL(source.URL, ldap.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}), ldap.DialWithTLSConfig(tlsConfig))
+	connection, err := ldap.DialURL(source.URL, ldap.DialWithDialer(safehttp.ConnectorDialer(10*time.Second)), ldap.DialWithTLSConfig(tlsConfig))
 	if err != nil {
 		return nil, fmt.Errorf("connect or verify LDAP TLS certificate: %w", err)
 	}
