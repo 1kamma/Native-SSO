@@ -650,7 +650,8 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/branding/delete", h.brandingDelete)
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
-	return clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))
+	setCSRFKey(cfg.EncryptionKey)
+	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h))))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
@@ -1139,7 +1140,7 @@ func validDoubleSubmit(r *http.Request, name string) bool {
 		return false
 	}
 	cookie, err := r.Cookie(name)
-	if err != nil {
+	if err != nil || !validSignedToken(cookie.Value) {
 		return false
 	}
 	a, b := []byte(cookie.Value), []byte(r.FormValue("csrf"))
@@ -1161,12 +1162,12 @@ func validSessionCSRF(r *http.Request, session domain.Session) bool {
 // failed with "invalid CSRF token". The cookie's lifetime is extended on reuse.
 func (h *handler) formCSRF(w http.ResponseWriter, r *http.Request, name string, lifetime time.Duration) (string, error) {
 	token := ""
-	if cookie, err := r.Cookie(name); err == nil && wellFormedToken(cookie.Value) {
+	if cookie, err := r.Cookie(name); err == nil && validSignedToken(cookie.Value) {
 		token = cookie.Value
 	}
 	if token == "" {
 		var err error
-		if token, err = randomToken(); err != nil {
+		if token, err = newSignedToken(); err != nil {
 			return "", err
 		}
 	}
@@ -1174,11 +1175,6 @@ func (h *handler) formCSRF(w http.ResponseWriter, r *http.Request, name string, 
 	return token, nil
 }
 
-// wellFormedToken reports whether value has the shape randomToken produces.
-func wellFormedToken(value string) bool {
-	b, err := base64.RawURLEncoding.DecodeString(value)
-	return err == nil && len(b) == 32
-}
 func randomToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {

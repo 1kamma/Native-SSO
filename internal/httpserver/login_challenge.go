@@ -13,7 +13,7 @@ const challengeCookie = "nativesso_login_challenge"
 // Access-Challenge (for example a one-time code). The pending state is held
 // server-side; the browser only carries an opaque one-time token.
 func (h *handler) showRADIUSChallenge(w http.ResponseWriter, r *http.Request, challenge *domain.RADIUSChallenge, next string) {
-	csrf, err := randomToken()
+	csrf, err := newSignedToken()
 	if err != nil {
 		h.internalError(w, err)
 		return
