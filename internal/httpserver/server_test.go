@@ -652,8 +652,11 @@ func (fakeBackend) PasskeyLoginUser(context.Context, string) (domain.User, []dom
 func (fakeBackend) CreateDiscoverablePasskeyChallenge(context.Context, string, time.Duration) (string, error) {
 	return "", nil
 }
-func (fakeBackend) ConsumeDiscoverablePasskeyChallenge(context.Context, string) (string, error) {
+func (fakeBackend) VerifyDiscoverablePasskeyChallenge(context.Context, string) (string, error) {
 	return "", context.Canceled
+}
+func (fakeBackend) UseDiscoverablePasskeyChallenge(context.Context, string) error {
+	return context.Canceled
 }
 func (fakeBackend) PasskeyUserByID(context.Context, string) (domain.User, error) {
 	return domain.User{}, context.Canceled

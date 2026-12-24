@@ -44,6 +44,7 @@
 | `NATIVESSO_HTTP_EGRESS_CIDRS` | רשימת קידומות מופרדת בפסיקים: קריאות יוצאות וחיבורי LDAP/RADIUS/SMTP יוכלו להגיע רק אליהן | לא מוגדר |
 | `NATIVESSO_PKI_KEY_DIR` | תיקייה שבה מותר ליצור מפתחות CA חדשים בקובץ; כשלא מוגדר, גיבוי הקבצים אינו זמין ל-CA חדשים | לא מוגדר |
 | `NATIVESSO_DATABASE_ALLOW_INSECURE` | מקבל חיבור PostgreSQL לא מוצפן למארח אחר (אחרת `sslmode` חייב להיות `require`, ‏`verify-ca` או `verify-full`) | `false` |
+| `NATIVESSO_TIMING_FLOOR_MS` | הזמן המינימלי (0 עד 5000 מ"ש) שבדיקת סיסמה ובקשת איפוס סיסמה אורכות, כך שהזמן אינו מגלה אם חשבון קיים או מגובה בספרייה. ספרייה שעונה לאט יותר מכך עדיין ניכרת. ‏0 מכבה. | `500` |
 | `NATIVESSO_LDAP_ENABLED` | מאפשר ל-`nativesso ldap` (שרת ה-LDAP המובנה) לעלות; כש-`false` הוא רושם הודעה ויוצא בקוד 0 | `false` |
 | `NATIVESSO_RADIUS_ENABLED` | מאפשר ל-`nativesso radius` (שרת ה-RADIUS המובנה) לעלות; אותה התנהגות | `false` |
 | `NATIVESSO_SMTP_HOST/PORT/TLS/USERNAME/PASSWORD/FROM` | דואר יוצא (`TLS`: ‏`starttls`, ‏`tls`, ‏`none`=רק loopback) | כבוי |

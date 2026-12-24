@@ -66,10 +66,9 @@ Fixes for the report of that date, one commit per theme (the commit messages car
 | C-2 | Release workflow: npm checks in their own job, clean tree and no build cache before `go build`, pinned scanner job |
 
 ## Not done
-* **S-5** per-client scope allow-list and **S-11** per-source switch for trusting an identity provider's email: both need new settings and administration screens.
-* **C-3** (rest): per-profile name allow-lists and binding profiles to CAs.
-* **C-12** key IDs and per-purpose subkeys for sealed secrets; **C-14** file-backend CA keys remain plain PEM (now confined to `NATIVESSO_PKI_KEY_DIR`); **C-15** the updater still has no built-in trust anchor.
-* **A-13** the global cap on pending discoverable-passkey challenges (now bounded per /64 by the rate limiter); **A-17** the sign-in and recovery timing differences.
 * **L-2** (rest): PROXY protocol support for a TCP proxy in front of the LDAP server.
 * PostgreSQL unique indexes on `lower(username)` and `lower(groups.name)` (the migration script cannot skip existing duplicates); the code-level checks are in place.
-* Hardening suggestions of the report that are features, not fixes (LDAP app passwords, per-entry directory visibility, stateless passkey challenges, online key rotation, off-server audit log).
+* Hardening suggestions of the report that are features, not fixes (LDAP app passwords, per-entry directory visibility, online key rotation with two keys at once, off-server audit log).
+* Residual: the timing floor (A-17) hides differences smaller than `NATIVESSO_TIMING_FLOOR_MS`; a directory slower than that still shows.
+
+Fixed after this section was first written: S-5 and S-11 (scope allow-list, SAML email trust), A-13 (stateless passkey challenges), C-14 (sealed file-backend CA keys), C-15 (updater trust anchor and bound manifests), C-12 (key ids, subkeys, separate CA sealing), A-17 (timing floor), C-3 (profile name rules and CA binding).

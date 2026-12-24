@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -128,52 +132,92 @@ func (s *Store) DeletePasskeyCredential(ctx context.Context, userID, id, remote 
 	return s.Audit(ctx, userID, "mfa.passkey_deleted", remote, map[string]any{"credential_id": id})
 }
 
-// maxDiscoverableChallenges bounds the unauthenticated sign-in challenges that may be pending at once.
-const maxDiscoverableChallenges = 5000
+// A sign-in that names no user starts with a challenge that anyone may ask for, so it must cost the server nothing to
+// issue: otherwise a few dozen clients could fill a global table (it used to be capped at 5,000 pending challenges)
+// and stop username-less passkey sign-in for everyone. The challenge is therefore stateless: random bytes, an
+// expiry and the page to return to, signed with a key derived from the encryption key (shared by every node). Only a
+// sign-in that really succeeds writes anything, to remember the challenge as used.
+const discoverableChallengePurpose = "nativesso-passkey-challenge:v1:"
 
-// CreateDiscoverablePasskeyChallenge starts a sign-in that does not name the user: the passkey itself says who is signing in.
-func (s *Store) CreateDiscoverablePasskeyChallenge(ctx context.Context, next string, lifetime time.Duration) (string, error) {
-	challenge, err := randomToken(32)
-	if err != nil {
-		return "", err
+var processChallengeKey = func() []byte { k := make([]byte, 32); _, _ = rand.Read(k); return k }()
+
+func (s *Store) discoverableChallengeKey() []byte {
+	if len(s.encryptionKey) == 0 {
+		return processChallengeKey // development without an encryption key: valid on this process only
 	}
-	_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM passkey_discoverable_challenges WHERE expires_at<=$1`), time.Now().UTC())
-	var pending int
-	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM passkey_discoverable_challenges`).Scan(&pending); err != nil {
-		return "", err
-	}
-	if pending >= maxDiscoverableChallenges {
-		return "", fmt.Errorf("too many sign-in attempts in progress: try again shortly")
-	}
-	digest := sha256.Sum256([]byte(challenge))
-	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO passkey_discoverable_challenges(challenge_hash,next_path,expires_at) VALUES($1,$2,$3)`), digest[:], next, time.Now().UTC().Add(lifetime))
-	return challenge, err
+	sum := sha256.Sum256(append([]byte(discoverableChallengePurpose), s.encryptionKey...))
+	return sum[:]
 }
 
-// ConsumeDiscoverablePasskeyChallenge uses up a challenge from CreateDiscoverablePasskeyChallenge and returns its next path. A challenge works once.
-func (s *Store) ConsumeDiscoverablePasskeyChallenge(ctx context.Context, challenge string) (string, error) {
-	digest := sha256.Sum256([]byte(challenge))
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+func (s *Store) signDiscoverableChallenge(body string) string {
+	mac := hmac.New(sha256.New, s.discoverableChallengeKey())
+	mac.Write([]byte(body))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// CreateDiscoverablePasskeyChallenge starts a sign-in that does not name the user: the passkey itself says who is signing in.
+// Nothing is stored.
+func (s *Store) CreateDiscoverablePasskeyChallenge(ctx context.Context, next string, lifetime time.Duration) (string, error) {
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
-	var next string
-	err = tx.QueryRowContext(ctx, s.query(`SELECT next_path FROM passkey_discoverable_challenges WHERE challenge_hash=$1 AND expires_at>$2`), digest[:], time.Now().UTC()).Scan(&next)
-	if errors.Is(err, sql.ErrNoRows) {
+	body := base64.RawURLEncoding.EncodeToString(random) + "." + strconv.FormatInt(time.Now().UTC().Add(lifetime).Unix(), 10) + "." + base64.RawURLEncoding.EncodeToString([]byte(next))
+	return body + "." + s.signDiscoverableChallenge(body), nil
+}
+
+// VerifyDiscoverablePasskeyChallenge checks a challenge from CreateDiscoverablePasskeyChallenge (signature, expiry, not
+// used before) and returns its next path. It changes nothing: call UseDiscoverablePasskeyChallenge once the assertion
+// has been verified.
+func (s *Store) VerifyDiscoverablePasskeyChallenge(ctx context.Context, challenge string) (string, error) {
+	parts := strings.Split(challenge, ".")
+	if len(parts) != 4 {
 		return "", fmt.Errorf("passkey challenge expired")
 	}
+	body := strings.Join(parts[:3], ".")
+	if !hmac.Equal([]byte(parts[3]), []byte(s.signDiscoverableChallenge(body))) {
+		return "", fmt.Errorf("passkey challenge expired")
+	}
+	expires, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || time.Now().UTC().Unix() > expires {
+		return "", fmt.Errorf("passkey challenge expired")
+	}
+	next, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
+		return "", fmt.Errorf("passkey challenge expired")
+	}
+	digest := sha256.Sum256([]byte(challenge))
+	var used int
+	if err = s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM passkey_discoverable_challenges WHERE challenge_hash=$1`), digest[:]).Scan(&used); err != nil {
 		return "", err
 	}
-	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM passkey_discoverable_challenges WHERE challenge_hash=$1`), digest[:])
+	if used > 0 {
+		return "", fmt.Errorf("passkey challenge expired")
+	}
+	return string(next), nil
+}
+
+// UseDiscoverablePasskeyChallenge records a challenge as used after a successful sign-in; a second use fails. Rows exist
+// only for sign-ins that succeeded, so they cannot be created by anonymous requests.
+func (s *Store) UseDiscoverablePasskeyChallenge(ctx context.Context, challenge string) error {
+	parts := strings.Split(challenge, ".")
+	if len(parts) != 4 {
+		return fmt.Errorf("passkey challenge expired")
+	}
+	expires, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("passkey challenge expired")
+	}
+	_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM passkey_discoverable_challenges WHERE expires_at<=$1`), time.Now().UTC())
+	digest := sha256.Sum256([]byte(challenge))
+	result, err := s.db.ExecContext(ctx, s.query(`INSERT INTO passkey_discoverable_challenges(challenge_hash,next_path,expires_at) VALUES($1,'',$2) ON CONFLICT DO NOTHING`), digest[:], time.Unix(expires, 0).UTC())
+	if err != nil {
+		return err
 	}
 	if changed, cerr := result.RowsAffected(); cerr != nil || changed != 1 {
-		return "", fmt.Errorf("passkey challenge expired")
+		return fmt.Errorf("passkey challenge expired")
 	}
-	return next, tx.Commit()
+	return nil
 }
 
 // PasskeyUserByID returns an active user, for a sign-in the passkey identified.

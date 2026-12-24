@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -19,15 +20,62 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// Manifest describes one release binary.
+// Product is what every manifest names, so a bundle signed for another product with the same key is not accepted.
+const Product = "nativesso"
+
+// TrustedKeyFingerprint and Channel are set at build time (-ldflags "-X nativesso/internal/update.TrustedKeyFingerprint=..."):
+// the SHA-256 (hex) of the release public key this build trusts, and the release channel it follows. With a fingerprint
+// built in, an update is verified only against that key, whatever --pubkey or NATIVESSO_UPDATE_PUBKEY_FILE names. A build
+// without one (development) trusts the key it is given and says so.
+var (
+	TrustedKeyFingerprint = ""
+	Channel               = "stable"
+)
+
+// Manifest describes one release binary. Product, Channel and ExpiresAt bind it to this product, to a release channel
+// and to a time limit; manifests signed before they existed have none of them (see Bound).
 type Manifest struct {
-	Version string `json:"version"`
-	OS      string `json:"os"`
-	Arch    string `json:"arch"`
-	SHA256  string `json:"sha256"`
-	Size    int64  `json:"size"`
+	Product   string `json:"product,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	Version   string `json:"version"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	SHA256    string `json:"sha256"`
+	Size      int64  `json:"size"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// Bound reports whether the manifest names a product, a channel and an expiry. A manifest without them could be a copy
+// of an old one (or one for another channel) that is still correctly signed.
+func (m Manifest) Bound() bool { return m.Product != "" && m.Channel != "" && m.ExpiresAt != "" }
+
+// Fingerprint returns the SHA-256 (hex) of a public key, for comparing with TrustedKeyFingerprint or out of band.
+func Fingerprint(publicKey string) (string, error) {
+	pub, err := decodeKey(publicKey, ed25519.PublicKeySize)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// CheckTrustAnchor refuses a public key that is not the one built into this binary. It reports anchored=false (and no
+// error) for a build without a fingerprint.
+func CheckTrustAnchor(publicKey string) (anchored bool, err error) {
+	if TrustedKeyFingerprint == "" {
+		return false, nil
+	}
+	got, err := Fingerprint(publicKey)
+	if err != nil {
+		return true, err
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(strings.ToLower(strings.TrimSpace(TrustedKeyFingerprint)))) != 1 {
+		return true, fmt.Errorf("this public key (%s) is not the release key built into this binary", got)
+	}
+	return true, nil
 }
 
 // GenerateKey returns a new signing key pair, both base64 encoded.
@@ -54,8 +102,29 @@ func decodeKey(encoded string, size int) ([]byte, error) {
 	return raw, nil
 }
 
-// Sign creates the manifest and signature for a binary.
+// SignOptions bind a manifest to a channel and a lifetime.
+type SignOptions struct {
+	Channel string        // default "stable"
+	Valid   time.Duration // how long the manifest may be applied; default 90 days
+	Now     time.Time     // for tests
+}
+
+// Sign creates the manifest and signature for a binary, bound to the stable channel for 90 days.
 func Sign(binaryPath, version, goos, goarch, privateKey string) (manifest, signature []byte, err error) {
+	return SignWith(binaryPath, version, goos, goarch, privateKey, SignOptions{})
+}
+
+// SignWith is Sign with an explicit channel and lifetime.
+func SignWith(binaryPath, version, goos, goarch, privateKey string, opts SignOptions) (manifest, signature []byte, err error) {
+	if opts.Channel == "" {
+		opts.Channel = "stable"
+	}
+	if opts.Valid == 0 {
+		opts.Valid = 90 * 24 * time.Hour
+	}
+	if opts.Now.IsZero() {
+		opts.Now = time.Now()
+	}
 	priv, err := decodeKey(privateKey, ed25519.PrivateKeySize)
 	if err != nil {
 		return nil, nil, fmt.Errorf("private key: %w", err)
@@ -73,7 +142,7 @@ func Sign(binaryPath, version, goos, goarch, privateKey string) (manifest, signa
 	if !versionPattern.MatchString(version) {
 		return nil, nil, fmt.Errorf("version must look like 1.2.3")
 	}
-	manifest, err = json.MarshalIndent(Manifest{Version: version, OS: goos, Arch: goarch, SHA256: hex.EncodeToString(h.Sum(nil)), Size: size}, "", "  ")
+	manifest, err = json.MarshalIndent(Manifest{Product: Product, Channel: opts.Channel, Version: version, OS: goos, Arch: goarch, SHA256: hex.EncodeToString(h.Sum(nil)), Size: size, ExpiresAt: opts.Now.UTC().Add(opts.Valid).Format(time.RFC3339)}, "", "  ")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -122,6 +191,21 @@ func Verify(binaryPath string, manifestBytes, signature []byte, publicKey string
 	}
 	if !versionPattern.MatchString(m.Version) || m.Size <= 0 {
 		return Manifest{}, fmt.Errorf("invalid release version or size")
+	}
+	if m.Product != "" && m.Product != Product {
+		return Manifest{}, fmt.Errorf("the manifest is for %q, not %q", m.Product, Product)
+	}
+	if m.Channel != "" && m.Channel != Channel {
+		return Manifest{}, fmt.Errorf("the manifest is for the %q channel; this build follows %q", m.Channel, Channel)
+	}
+	if m.ExpiresAt != "" {
+		expires, perr := time.Parse(time.RFC3339, m.ExpiresAt)
+		if perr != nil {
+			return Manifest{}, fmt.Errorf("invalid manifest expiry")
+		}
+		if time.Now().After(expires) {
+			return Manifest{}, fmt.Errorf("the manifest expired on %s: ask for a newly signed one", m.ExpiresAt)
+		}
 	}
 	if m.OS != runtime.GOOS || m.Arch != runtime.GOARCH {
 		return Manifest{}, fmt.Errorf("the bundle is for %s/%s, this machine is %s/%s", m.OS, m.Arch, runtime.GOOS, runtime.GOARCH)

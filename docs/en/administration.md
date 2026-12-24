@@ -405,6 +405,7 @@ Four permissions separate duties: `pki.admin` (authorities, profiles, OIDs, reti
    (0600 file, e.g. offline root) or *external* signing service (key never leaves it).
 2. **OID registry** — name OIDs in your private arc with a value type and default; mark critical.
 3. **Profiles** — key usage, extended key usage, validity limits, SAN types, key algorithms, minimum
+   A profile can also carry **name rules** and the **certificate authorities** allowed to issue it. Rules are one per line, `kind:value`: `dns:example.com` (that name and everything under it; `dns:.example.com` for subdomains only), `email:example.com` or `email:a@example.com`, `ip:10.0.0.0/8`, `uri:app.example.com`, and `cn:*` for any common name (a common name that matches a `dns` rule is also accepted). With rules set, every name in a request must match a rule of its own kind, and a wildcard name is accepted only if the whole subtree it stands for is allowed. A profile with no rules accepts any name, as before, and one with no CAs ticked may be issued by any CA. Both are checked when a request is made and again when it is approved, so tightening a profile applies to requests still waiting.
    RSA size, custom extensions.
 4. **Requests** (`/admin/pki/requests`) — a requester pastes a CSR; an approver approves (issues) or
    rejects. Constraints are checked at submission and again at approval.

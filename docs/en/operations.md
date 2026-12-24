@@ -43,6 +43,7 @@ Run at least `server` and `worker`. `ldap` and `radius` are optional.
 | `NATIVESSO_HTTP_EGRESS_CIDRS` | Comma-separated prefixes: outbound calls, and LDAP/RADIUS/SMTP connections, may reach only these | unset |
 | `NATIVESSO_PKI_KEY_DIR` | Directory where new file-backend CA keys may be written; unset disables the file backend for new CAs | unset |
 | `NATIVESSO_DATABASE_ALLOW_INSECURE` | Accept an unencrypted PostgreSQL connection to another host (otherwise `sslmode` must be `require`, `verify-ca` or `verify-full`) | `false` |
+| `NATIVESSO_TIMING_FLOOR_MS` | Least time (0 to 5000 ms) a password check and a password-reset request take, so the time does not show whether an account exists or is backed by a directory. A directory that answers slower than this still shows. 0 turns it off. | `500` |
 | `NATIVESSO_LDAP_ENABLED` | Allow `nativesso ldap` (the built-in LDAP server) to start; when `false` it logs a message and exits with status 0 | `false` |
 | `NATIVESSO_RADIUS_ENABLED` | Allow `nativesso radius` (the built-in RADIUS server) to start; same behaviour | `false` |
 | `NATIVESSO_SMTP_HOST/PORT/TLS/USERNAME/PASSWORD/FROM` | Outgoing email (`TLS`: `starttls`, `tls`, `none`=loopback only) | disabled |

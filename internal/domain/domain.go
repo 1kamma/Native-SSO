@@ -650,6 +650,10 @@ type PKIProfile struct {
 	AllowedKeyAlgos []string
 	MinRSABits      int
 	Extensions      []PKIProfileExtension
+	// NameRules limit the names the profile may issue (see internal/pki/names.go); empty means no limit.
+	NameRules []string
+	// CAIDs are the authorities allowed to issue with this profile; empty means any.
+	CAIDs []string
 }
 
 type PKIProfileExtension struct {

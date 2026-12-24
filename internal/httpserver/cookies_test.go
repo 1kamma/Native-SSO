@@ -123,3 +123,37 @@ func TestOutpostCookiesFollowTheApplicationScheme(t *testing.T) {
 		t.Errorf("a planted cookie displaced the real one: %q", v)
 	}
 }
+
+// A-17: a password-reset request is answered after the timing floor, whether or not anything was done.
+func TestForgotPasswordAnswerWaitsForTheTimingFloor(t *testing.T) {
+	cfg := config.Config{Issuer: "https://sso.example.com", SMTPHost: "smtp.example.com", SMTPPort: "587", SMTPFrom: "x@example.com", SMTPTLSMode: "starttls", TimingFloor: 300 * time.Millisecond}
+	handler := New(cfg, fakeBackend{})
+	get := httptest.NewRecorder()
+	handler.ServeHTTP(get, httptest.NewRequest("GET", "https://sso.example.com/login/forgot", nil))
+	var cookie *http.Cookie
+	for _, c := range get.Result().Cookies() {
+		if strings.HasSuffix(c.Name, "nativesso_recovery_csrf") {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatalf("no CSRF cookie: %d %s", get.Code, get.Body.String())
+	}
+	post := func(identifier string) time.Duration {
+		req := httptest.NewRequest("POST", "https://sso.example.com/login/forgot", strings.NewReader("csrf="+cookie.Value+"&identifier="+identifier))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(cookie)
+		start := time.Now()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "a reset link is on its way") {
+			t.Fatalf("forgot: %d %s", rec.Code, rec.Body.String())
+		}
+		return time.Since(start)
+	}
+	for _, id := range []string{"someone-real", "nobody-here"} {
+		if took := post(id); took < 290*time.Millisecond {
+			t.Errorf("%s was answered in %v, below the floor", id, took)
+		}
+	}
+}

@@ -151,7 +151,7 @@ func (h *handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	discoverable := err != nil
 	if discoverable {
 		// A sign-in that named no user: the passkey and the user handle it returns say who is signing in.
-		next, err = h.backend.ConsumeDiscoverablePasskeyChallenge(r.Context(), assertion.Challenge)
+		next, err = h.backend.VerifyDiscoverablePasskeyChallenge(r.Context(), assertion.Challenge)
 		if err != nil {
 			http.Error(w, "Passkey challenge expired.", http.StatusBadRequest)
 			return
@@ -195,6 +195,10 @@ func (h *handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Passkey challenge expired.", http.StatusBadRequest)
 			return
 		}
+	} else if err = h.backend.UseDiscoverablePasskeyChallenge(r.Context(), assertion.Challenge); err != nil {
+		// used up only now that the assertion is verified; a replay of the same assertion stops here
+		http.Error(w, "Passkey challenge expired.", http.StatusBadRequest)
+		return
 	}
 	token, _, err := h.backend.CreateAssuredSession(r.Context(), user.ID, h.sessionLifetime(r.Context()), r.RemoteAddr, "passkey")
 	if err != nil {

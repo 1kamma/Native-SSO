@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -29,12 +30,12 @@ var protectedFields = []protectedField{
 	{"notification_rules", "id", "secret", "Webhook rule", ""},
 	{"webhook_outbox", "id", "secret", "Webhook delivery", ""},
 	// Every queued body is sealed (see EnqueueEmail); messages queued before that are plain text and are left alone.
-	{"email_outbox", "id", "body", "Recovery email", "body LIKE 'sealed:v1:%'"},
+	{"email_outbox", "id", "body", "Recovery email", "body LIKE 'sealed:v%'"},
 	// Webhook URLs are credentials for chat services; older plain ones are left as they are.
-	{"notification_rules", "id", "target", "Webhook rule target", "channel='webhook' AND target LIKE 'sealed:v1:%'"},
-	{"webhook_outbox", "id", "url", "Webhook delivery url", "url LIKE 'sealed:v1:%'"},
+	{"notification_rules", "id", "target", "Webhook rule target", "channel='webhook' AND target LIKE 'sealed:v%'"},
+	{"webhook_outbox", "id", "url", "Webhook delivery url", "url LIKE 'sealed:v%'"},
 	{"pki_cas", "id", "key_data", "", "key_backend='software' AND NOT EXISTS (SELECT 1 FROM pki_ca_external e WHERE e.ca_id=pki_cas.id)"},
-	{"pki_ca_external", "ca_id", "token_sealed", "", ""},
+	{"pki_ca_external", "ca_id", "token_sealed", "CA token", ""},
 }
 
 func fieldPurpose(purpose, id string) string {
@@ -207,11 +208,19 @@ func (s *Store) migrateSecrets(ctx context.Context, newKey []byte, event string)
 				rows.Close()
 				return 0, err
 			}
-			if f.purpose == "" {
+			if f.purpose == "" || f.purpose == "CA token" {
 				var raw []byte
-				raw, err = s.openCAKey(id, stored)
+				if f.purpose == "" {
+					raw, err = s.openCAKey(id, stored)
+				} else {
+					raw, err = s.openCAToken(id, stored)
+				}
 				if err == nil {
-					updated, err = next.sealCAKey(id, raw)
+					if f.purpose == "" {
+						updated, err = next.sealCAKey(id, raw)
+					} else {
+						updated, err = next.sealCAToken(id, raw)
+					}
 					clear(raw)
 				}
 			} else {
@@ -240,7 +249,53 @@ func (s *Store) migrateSecrets(ctx context.Context, newKey []byte, event string)
 			return 0, err
 		}
 	}
+	// File-backend CA keys live outside the database. Their replacements (sealed with the new key) are staged next to them
+	// and moved into place only after the database commit; readCAKeyFile falls back to the staged copy if that step is
+	// interrupted.
+	type stagedFile struct{ path, temp string }
+	var staged []stagedFile
+	defer func() {
+		for _, f := range staged {
+			os.Remove(f.temp) // after a successful rename the temp name is gone; after a failure it is cleaned up
+		}
+	}()
+	fileRows, err := tx.QueryContext(ctx, "SELECT id,key_data FROM pki_cas WHERE key_backend='file'")
+	if err != nil {
+		return 0, err
+	}
+	type fileCA struct{ id, path string }
+	var fileCAs []fileCA
+	for fileRows.Next() {
+		var f fileCA
+		if err = fileRows.Scan(&f.id, &f.path); err != nil {
+			fileRows.Close()
+			return 0, err
+		}
+		fileCAs = append(fileCAs, f)
+	}
+	fileRows.Close()
+	for _, f := range fileCAs {
+		pem, e := s.readCAKeyFile(f.id, f.path)
+		if e != nil {
+			return 0, fmt.Errorf("migration of the key file of CA %s failed: %w", f.id, e)
+		}
+		sealed, e := next.sealCAKeyFile(f.id, pem)
+		clear(pem)
+		if e != nil {
+			return 0, e
+		}
+		temp := f.path + ".rotating"
+		if e = os.WriteFile(temp, sealed, 0o600); e != nil {
+			return 0, fmt.Errorf("stage the key file of CA %s: %w", f.id, e)
+		}
+		staged = append(staged, stagedFile{f.path, temp})
+		counts["ca_key_files"]++
+		pending = append(pending, replacement{})
+	}
 	for _, update := range pending {
+		if update.query == "" {
+			continue // a staged key file, counted but not a database row
+		}
 		result, err := tx.ExecContext(ctx, s.query(update.query), update.args...)
 		if err != nil {
 			return 0, err
@@ -261,6 +316,11 @@ func (s *Store) migrateSecrets(ctx context.Context, newKey []byte, event string)
 	}
 	if err = tx.Commit(); err != nil {
 		return 0, err
+	}
+	for _, f := range staged {
+		if err = os.Rename(f.temp, f.path); err != nil {
+			return len(pending), fmt.Errorf("the database was rotated, but the key file %s could not be replaced (the staged copy %s is used until it is): %w", f.path, f.temp, err)
+		}
 	}
 	return len(pending), nil
 }

@@ -9,9 +9,9 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -282,39 +282,63 @@ func TestGeneratedKeysOfEveryKind(t *testing.T) {
 	}
 }
 
+// A-13: the challenge of a username-less passkey sign-in is stateless, so asking for challenges cannot fill anything.
 func TestDiscoverablePasskeyChallenges(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t, "discoverable.db")
+	database.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
 	c, err := database.CreateDiscoverablePasskeyChallenge(ctx, "/admin/users", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := database.ConsumeDiscoverablePasskeyChallenge(ctx, c)
+	next, err := database.VerifyDiscoverablePasskeyChallenge(ctx, c)
 	if err != nil || next != "/admin/users" {
-		t.Fatalf("consume: %q %v", next, err)
+		t.Fatalf("verify: %q %v", next, err)
 	}
-	if _, err = database.ConsumeDiscoverablePasskeyChallenge(ctx, c); err == nil {
+	// verifying changes nothing: it can be repeated until the sign-in succeeds
+	if _, err = database.VerifyDiscoverablePasskeyChallenge(ctx, c); err != nil {
+		t.Fatalf("a second verify failed: %v", err)
+	}
+	if err = database.UseDiscoverablePasskeyChallenge(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.VerifyDiscoverablePasskeyChallenge(ctx, c); err == nil {
+		t.Error("a used challenge verified again")
+	}
+	if err = database.UseDiscoverablePasskeyChallenge(ctx, c); err == nil {
 		t.Error("a challenge worked twice")
 	}
-	if _, err = database.ConsumeDiscoverablePasskeyChallenge(ctx, "unknown"); err == nil {
-		t.Error("unknown challenge accepted")
-	}
-	expired, _ := database.CreateDiscoverablePasskeyChallenge(ctx, "", -time.Minute)
-	if _, err = database.ConsumeDiscoverablePasskeyChallenge(ctx, expired); err == nil {
-		t.Error("expired challenge accepted")
-	}
-	// a user-bound challenge is not a discoverable one, and the reverse
-	if _, err = database.PasskeyUserByID(ctx, "missing"); err == nil {
-		t.Error("unknown user returned")
-	}
-	// the number of pending challenges is capped
-	for i := 0; i < maxDiscoverableChallenges; i++ {
-		if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO passkey_discoverable_challenges(challenge_hash,next_path,expires_at) VALUES($1,'',$2)`), []byte(fmt.Sprintf("h%08d", i)), time.Now().Add(time.Hour).UTC()); err != nil {
-			t.Fatal(err)
+	for _, bad := range []string{"unknown", "", "a.b.c.d", c[:len(c)-2] + "xx", "x" + c} {
+		if _, err = database.VerifyDiscoverablePasskeyChallenge(ctx, bad); err == nil {
+			t.Errorf("%q accepted", bad)
 		}
 	}
-	if _, err = database.CreateDiscoverablePasskeyChallenge(ctx, "", time.Minute); err == nil {
-		t.Error("the cap was not enforced")
+	expired, _ := database.CreateDiscoverablePasskeyChallenge(ctx, "", -time.Minute)
+	if _, err = database.VerifyDiscoverablePasskeyChallenge(ctx, expired); err == nil {
+		t.Error("expired challenge accepted")
+	}
+	// a challenge's page cannot be changed without invalidating it
+	other, _ := database.CreateDiscoverablePasskeyChallenge(ctx, "/a", time.Minute)
+	forged := strings.Replace(other, base64.RawURLEncoding.EncodeToString([]byte("/a")), base64.RawURLEncoding.EncodeToString([]byte("/evil")), 1)
+	if _, err = database.VerifyDiscoverablePasskeyChallenge(ctx, forged); err == nil {
+		t.Error("the return path of a challenge was altered")
+	}
+	// a challenge signed under another encryption key is refused (another cluster's, or after rotation)
+	database.SetEncryptionKey([]byte("fedcba9876543210fedcba9876543210"))
+	if _, err = database.VerifyDiscoverablePasskeyChallenge(ctx, other); err == nil {
+		t.Error("a challenge from another key was accepted")
+	}
+	database.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	// issuing is free: thousands of challenges leave nothing behind, and nothing caps them
+	for i := 0; i < 10000; i++ {
+		if _, err = database.CreateDiscoverablePasskeyChallenge(ctx, "", time.Minute); err != nil {
+			t.Fatalf("challenge %d refused: %v", i, err)
+		}
+	}
+	var rows int
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM passkey_discoverable_challenges`).Scan(&rows)
+	if rows != 1 { // only the one used above
+		t.Errorf("issuing challenges stored %d rows", rows-1)
 	}
 }
 

@@ -335,6 +335,8 @@ type Profile struct {
 	AllowedKeyAlgos []string // rsa, ecdsa, ed25519
 	MinRSABits      int
 	Extensions      []ExtensionSpec
+	// NameRules limit the names a request may carry (see names.go); empty means no limit.
+	NameRules []string
 }
 
 // Validate checks a profile definition.
@@ -380,6 +382,9 @@ func (p Profile) Validate() error {
 	}
 	if p.MinRSABits != 0 && (p.MinRSABits < 2048 || p.MinRSABits > 8192) {
 		return fmt.Errorf("minimum RSA size must be between 2048 and 8192")
+	}
+	if err := ValidateNameRules(p.NameRules); err != nil {
+		return err
 	}
 	for _, e := range p.Extensions {
 		if oid, err := ParseOID(e.OID); err == nil && reservedExtension(oid) {
@@ -462,6 +467,9 @@ func CheckCSR(p Profile, csr *x509.CertificateRequest, days int) (Plan, error) {
 	}
 	if p.RequireCN && csr.Subject.CommonName == "" {
 		return Plan{}, fmt.Errorf("a common name is required")
+	}
+	if err := checkNames(p.NameRules, csr); err != nil {
+		return Plan{}, err
 	}
 	if days == 0 {
 		days = p.DefaultDays
