@@ -113,6 +113,13 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 		t.Errorf("replayed signature: %d", resp.StatusCode)
 	}
 
+	// S-1: a percent-encoded parameter name in front of the signed query used to pass verification
+	// while the handler acted on the forged copy
+	encoded := "SAML%52equest=" + url.QueryEscape(deflateB64(authnXML("_forged"))) + "&" + good
+	if resp, _ := get(encoded); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("encoded parameter name: %d", resp.StatusCode)
+	}
+
 	// POST-binding style: enveloped XML signature
 	doc := etree.NewDocument()
 	_ = doc.ReadFromString(authnXML("_env"))

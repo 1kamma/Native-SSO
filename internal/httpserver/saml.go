@@ -36,6 +36,24 @@ func (h *handler) verifySAMLRequest(r *http.Request, sp domain.SAMLServiceProvid
 	return saml.VerifyEnvelopedSignature(requestXML, cert)
 }
 
+// samlMessage returns the SAML message and RelayState of a request. A redirect-binding (GET) message comes only
+// from the strictly parsed query, the very text the signature was checked over; a POST message only from the
+// body. r.FormValue would merge the two and, with an encoded or repeated parameter name, hand back a different
+// copy from the one that was verified.
+func samlMessage(r *http.Request, name string) (message, relay string, err error) {
+	if r.Method == http.MethodPost {
+		if err = r.ParseForm(); err != nil {
+			return "", "", err
+		}
+		return r.PostFormValue(name), r.PostFormValue("RelayState"), nil
+	}
+	params, err := saml.RedirectParams(r.URL.RawQuery)
+	if err != nil {
+		return "", "", err
+	}
+	return params[name], params["RelayState"], nil
+}
+
 // samlSLO handles a service provider's LogoutRequest: it ends the user's
 // NativeSSO session and answers with a signed LogoutResponse. It does not yet
 // notify the user's other service providers.
@@ -43,11 +61,12 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 	if !h.samlEnabled(w, r) {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
+	encodedRequest, relayState, formErr := samlMessage(r, "SAMLRequest")
+	if formErr != nil {
+		http.Error(w, "invalid request: "+formErr.Error(), http.StatusBadRequest)
 		return
 	}
-	req, requestXML, err := saml.DecodeLogoutRequest(r.FormValue("SAMLRequest"))
+	req, requestXML, err := saml.DecodeLogoutRequest(encodedRequest)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -84,7 +103,7 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
-	target, err := identity.LogoutResponseURL(h.config.Issuer+"/saml/metadata", sp.SLOURL, req.ID, r.FormValue("RelayState"), success, time.Now())
+	target, err := identity.LogoutResponseURL(h.config.Issuer+"/saml/metadata", sp.SLOURL, req.ID, relayState, success, time.Now())
 	if err != nil {
 		h.internalError(w, err)
 		return
@@ -212,11 +231,11 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	if !h.samlEnabled(w, r) {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
+	encoded, relay, formErr := samlMessage(r, "SAMLRequest")
+	if formErr != nil {
+		http.Error(w, "invalid request: "+formErr.Error(), http.StatusBadRequest)
 		return
 	}
-	encoded, relay := r.FormValue("SAMLRequest"), r.FormValue("RelayState")
 	if encoded == "" || len(relay) > 512 {
 		http.Error(w, "SAMLRequest is required", http.StatusBadRequest)
 		return
