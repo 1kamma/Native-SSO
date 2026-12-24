@@ -516,9 +516,9 @@ func (s *Store) RotateSession(ctx context.Context, token string) (string, string
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT `+hashParam+`,auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
-		{`INSERT INTO session_sources(session_hash,source) SELECT `+hashParam+`,source FROM session_sources WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
-		{`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT `+hashParam+`,idle_reset_at FROM session_idle WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT ` + hashParam + `,auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`INSERT INTO session_sources(session_hash,source) SELECT ` + hashParam + `,source FROM session_sources WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT ` + hashParam + `,idle_reset_at FROM session_idle WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
 		{`UPDATE proxy_session_origin SET idp_session_hash=$1 WHERE idp_session_hash=$2`, []any{newHash[:], oldHash[:]}},
 		{`DELETE FROM sessions WHERE token_hash=$1`, []any{oldHash[:]}},
 	} {

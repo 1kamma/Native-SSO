@@ -298,7 +298,8 @@ type Backend interface {
 	PasskeyCredential(context.Context, string) (domain.PasskeyCredential, error)
 	PasskeyLoginUser(context.Context, string) (domain.User, []domain.PasskeyCredential, error)
 	CreateDiscoverablePasskeyChallenge(context.Context, string, time.Duration) (string, error)
-	ConsumeDiscoverablePasskeyChallenge(context.Context, string) (string, error)
+	VerifyDiscoverablePasskeyChallenge(context.Context, string) (string, error)
+	UseDiscoverablePasskeyChallenge(context.Context, string) error
 	PasskeyUserByID(context.Context, string) (domain.User, error)
 	UpdatePasskeyUse(context.Context, string, string, uint32, string) error
 	DeletePasskeyCredential(context.Context, string, string, string) error
