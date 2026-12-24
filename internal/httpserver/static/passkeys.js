@@ -42,7 +42,12 @@ function serializeCredential(credential) {
 
 async function postForm(path, fields) {
   const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/x-www-form-urlencoded"}, body: new URLSearchParams(fields), credentials: "same-origin"});
-  if (!response.ok) throw new Error((await response.text()).trim() || "The passkey operation failed.");
+  if (!response.ok) {
+    const error = new Error((await response.text()).trim() || "The passkey operation failed.");
+    error.status = response.status;
+    error.retryAfter = parseInt(response.headers.get("Retry-After") || "", 10) || 0;
+    throw error;
+  }
   return response.json();
 }
 
@@ -115,19 +120,23 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     let autofill = null;
+    let failures = 0;
     const startAutofill = () => {
       autofill = new AbortController();
-      let finishing = false;
       const run = async () => {
         try { await signIn(true, autofill.signal); }
         catch (error) {
           if (error && error.name === "AbortError") return;
           if (error && error.name === "NotAllowedError") return; // dismissed or nothing to offer
           showPasskeyError(error);
-          finishing = true;
+          // The challenge lasts five minutes: after a failed attempt offer the passkeys again with a fresh one, but
+          // never in a tight loop. Back off (and honour Retry-After), and give up after a few failures: the button
+          // still works. Retrying a refused request (429) at once only keeps it refused.
+          failures++;
+          if (failures >= 3 || (error && error.status === 403)) return;
+          const wait = Math.max(error && error.retryAfter ? error.retryAfter * 1000 : 0, 2000 * 2 ** failures);
+          setTimeout(startAutofill, wait);
         }
-        // The challenge lasts five minutes: after a failed attempt offer the passkeys again with a fresh one.
-        if (finishing) setTimeout(startAutofill, 1000);
       };
       run();
     };
