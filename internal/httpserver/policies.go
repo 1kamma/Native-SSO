@@ -159,6 +159,9 @@ func (h *handler) stepUpTOTP(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
+	if !h.rotateSessionCookie(w, r, token) {
+		return
+	}
 	if next == "" {
 		next = "/"
 	}
@@ -248,10 +251,25 @@ func (h *handler) finishStepUpPasskey(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
+	if !h.rotateSessionCookie(w, r, token) {
+		return
+	}
 	if next == "" {
 		next = "/"
 	}
 	writeJSONValue(w, http.StatusOK, map[string]string{"redirect": next})
+}
+
+// rotateSessionCookie replaces the session's token and CSRF token after its assurance was raised and sets the new
+// cookie. It reports false after answering an error.
+func (h *handler) rotateSessionCookie(w http.ResponseWriter, r *http.Request, token string) bool {
+	newToken, _, err := h.backend.RotateSession(r.Context(), token)
+	if err != nil {
+		h.internalError(w, err)
+		return false
+	}
+	h.setCookie(w, "nativesso_session", newToken, h.sessionLifetime(r.Context()), true)
+	return true
 }
 
 func (h *handler) renderStepUpError(w http.ResponseWriter, r *http.Request, session domain.Session, next, problem string) {

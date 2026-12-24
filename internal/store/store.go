@@ -92,7 +92,14 @@ func restrictSQLiteFiles(url string) {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
-	if path == "" || path == ":memory:" || strings.HasPrefix(path, "//") {
+	// "file:///abs/path" is the URL form of an absolute path (an empty authority); with a host it is not a local file.
+	if strings.HasPrefix(path, "//") {
+		path = strings.TrimPrefix(path, "//")
+		if !strings.HasPrefix(path, "/") {
+			return
+		}
+	}
+	if path == "" || path == ":memory:" {
 		return
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -463,6 +470,49 @@ func (s *Store) MarkSessionMFA(ctx context.Context, token, method, remote string
 		_ = s.Audit(ctx, session.User.ID, "auth.step_up", remote, map[string]any{"method": method})
 	}
 	return err
+}
+
+// RotateSession gives a session a new token and CSRF token, keeping everything else (user, expiry, assurance,
+// sign-in source, idle clock, the application sessions it approved). It is used when a session's assurance is
+// raised (step-up), so a session identifier or CSRF token that leaked before the user proved a second factor
+// does not carry the raised assurance with it.
+func (s *Store) RotateSession(ctx context.Context, token string) (string, string, error) {
+	newToken, err := randomToken(32)
+	if err != nil {
+		return "", "", err
+	}
+	csrf, err := randomToken(32)
+	if err != nil {
+		return "", "", err
+	}
+	oldHash, newHash := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(newToken))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, s.query(`INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) SELECT $1,user_id,$2,expires_at,created_at FROM sessions WHERE token_hash=$3 AND expires_at>CURRENT_TIMESTAMP`), newHash[:], csrf, oldHash[:])
+	if err != nil {
+		return "", "", err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return "", "", fmt.Errorf("session expired")
+	}
+	for _, statement := range []string{
+		`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT $1,auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`,
+		`INSERT INTO session_sources(session_hash,source) SELECT $1,source FROM session_sources WHERE session_hash=$2`,
+		`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT $1,idle_reset_at FROM session_idle WHERE session_hash=$2`,
+		`UPDATE proxy_session_origin SET idp_session_hash=$1 WHERE idp_session_hash=$2`,
+		`DELETE FROM sessions WHERE token_hash=$2`,
+	} {
+		if _, err = tx.ExecContext(ctx, s.query(statement), newHash[:], oldHash[:]); err != nil {
+			return "", "", err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return "", "", err
+	}
+	return newToken, csrf, nil
 }
 
 func (s *Store) DeleteSession(ctx context.Context, token string) error {

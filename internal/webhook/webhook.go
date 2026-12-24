@@ -7,9 +7,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"time"
 
 	"nativesso/internal/safehttp"
@@ -28,7 +30,7 @@ var client = safehttp.New(10 * time.Second)
 func Send(ctx context.Context, url, secret string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redact(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "NativeSSO-Webhook")
@@ -37,7 +39,7 @@ func Send(ctx context.Context, url, secret string, body []byte) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return redact(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -45,4 +47,18 @@ func Send(ctx context.Context, url, secret string, body []byte) error {
 		return fmt.Errorf("receiver answered %s", resp.Status)
 	}
 	return nil
+}
+
+// redact removes the URL from a transport error. Chat webhook URLs are credentials, and the error text ends up in
+// logs and in the delivery record.
+func redact(err error) error {
+	var urlErr *neturl.Error
+	if errors.As(err, &urlErr) {
+		host := ""
+		if u, perr := neturl.Parse(urlErr.URL); perr == nil {
+			host = u.Scheme + "://" + u.Host
+		}
+		return fmt.Errorf("webhook delivery to %s failed: %v", host, urlErr.Err)
+	}
+	return err
 }

@@ -792,6 +792,19 @@ func (s *Store) GenerateCRL(ctx context.Context, caID string) ([]byte, error) {
 
 // OCSP answers a request for certificates issued by caID.
 func (s *Store) OCSP(ctx context.Context, caID string, request []byte) ([]byte, error) {
+	// Turn away malformed requests and requests for other CAs before touching the CA's key (a decryption, or a call
+	// to an external signing service, for every anonymous request).
+	row, err := s.loadCARow(ctx, caID)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := pki.ParseCertPEM(row.CertPEM)
+	if err != nil {
+		return nil, err
+	}
+	if early, perr := pki.PrecheckOCSP(cert, request); perr != nil || early != nil {
+		return early, perr
+	}
 	ca, _, err := s.signerCA(ctx, caID)
 	if err != nil {
 		return nil, err

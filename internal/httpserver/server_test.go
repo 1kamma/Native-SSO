@@ -465,8 +465,9 @@ func (fakeBackend) RevokeOtherSessions(context.Context, string, string, string) 
 func (fakeBackend) ListUserActivity(context.Context, string, int) ([]domain.AuditEvent, error) {
 	return nil, nil
 }
-func (fakeBackend) NotifyAccountChange(context.Context, string, string, string) {}
-func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error    { return nil }
+func (fakeBackend) RotateSession(context.Context, string) (string, string, error) { return "", "", nil }
+func (fakeBackend) NotifyAccountChange(context.Context, string, string, string)   {}
+func (fakeBackend) SetMFAAlways(context.Context, string, bool, string) error      { return nil }
 func (fakeBackend) App(context.Context, string, string) (domain.AppRef, error) {
 	return domain.AppRef{}, nil
 }

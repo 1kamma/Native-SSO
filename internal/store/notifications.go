@@ -55,6 +55,9 @@ func (s *Store) ListNotificationRules(ctx context.Context) ([]NotificationRule, 
 		if err = rows.Scan(&r.ID, &r.Name, &r.EventPattern, &r.Channel, &r.Target, &r.HasSecret, &r.Active, &r.CreatedAt); err != nil {
 			return nil, err
 		}
+		if r.Channel == "webhook" {
+			r.Target = redactWebhookTarget(s.openTarget("Webhook rule target:"+r.ID, r.Target))
+		}
 		rules = append(rules, r)
 	}
 	return rules, rows.Err()
@@ -91,7 +94,14 @@ func (s *Store) CreateNotificationRule(ctx context.Context, actorID, name, patte
 	if secret, err = s.sealSecret("Webhook rule:"+id, secret); err != nil {
 		return err
 	}
-	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO notification_rules(id,name,event_pattern,channel,target,secret) VALUES($1,$2,$3,$4,$5,$6)`), id, name, pattern, channel, target, secret); err != nil {
+	// Chat webhook URLs (Slack, Teams, Discord) are credentials: whoever has the URL can post. Store them sealed.
+	storedTarget := target
+	if channel == "webhook" {
+		if storedTarget, err = s.sealSecret("Webhook rule target:"+id, target); err != nil {
+			return err
+		}
+	}
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO notification_rules(id,name,event_pattern,channel,target,secret) VALUES($1,$2,$3,$4,$5,$6)`), id, name, pattern, channel, storedTarget, secret); err != nil {
 		return err
 	}
 	return s.Audit(ctx, actorID, "notification_rule.created", remote, map[string]any{"rule_id": id, "pattern": pattern, "channel": channel})
@@ -117,6 +127,27 @@ func (s *Store) DeleteNotificationRule(ctx context.Context, actorID, id, remote 
 		return fmt.Errorf("rule not found")
 	}
 	return s.Audit(ctx, actorID, "notification_rule.deleted", remote, map[string]any{"rule_id": id})
+}
+
+// openTarget returns a stored webhook URL: sealed values are decrypted, older plain ones are returned as they are.
+func (s *Store) openTarget(purpose, stored string) string {
+	if !strings.HasPrefix(stored, sealedPrefix) {
+		return stored
+	}
+	plain, err := s.openSecret(purpose, stored)
+	if err != nil {
+		return ""
+	}
+	return plain
+}
+
+// redactWebhookTarget shows where a webhook goes without showing the secret part of its URL.
+func redactWebhookTarget(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(webhook)"
+	}
+	return u.Scheme + "://" + u.Host + "/…"
 }
 
 // dispatchNotifications queues a message for each matching rule. It never
@@ -148,6 +179,12 @@ func (s *Store) dispatchNotifications(ctx context.Context, actorID, event string
 		switch r.channel {
 		case "email":
 			text := fmt.Sprintf("NativeSSO recorded the event %q at %s.\n\n%s\n", event, occurred.UTC().Format(time.RFC1123), body)
+			if sealed, sealErr := s.sealSecret("Recovery email:"+id, text); sealErr == nil {
+				text = sealed
+			} else {
+				slog.Error("notification email could not be sealed", "rule", r.id)
+				continue
+			}
 			_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO email_outbox(id,to_address,subject,body) VALUES($1,$2,$3,$4)`), id, r.target, "NativeSSO event: "+event, text)
 		case "webhook":
 			secret, e := s.openSecret("Webhook rule:"+r.id, r.secret)
@@ -158,7 +195,16 @@ func (s *Store) dispatchNotifications(ctx context.Context, actorID, event string
 				slog.Error("webhook secret unavailable", "rule", r.id)
 				continue
 			}
-			_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO webhook_outbox(id,url,body,secret) VALUES($1,$2,$3,$4)`), id, r.target, string(body), secret)
+			target := s.openTarget("Webhook rule target:"+r.id, r.target)
+			if target == "" {
+				slog.Error("webhook target unavailable", "rule", r.id)
+				continue
+			}
+			if target, e = s.sealSecret("Webhook delivery url:"+id, target); e != nil {
+				slog.Error("webhook target could not be sealed", "rule", r.id)
+				continue
+			}
+			_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO webhook_outbox(id,url,body,secret) VALUES($1,$2,$3,$4)`), id, target, string(body), secret)
 		}
 		if err != nil {
 			slog.Error("notification enqueue failed", "rule", r.id)
@@ -203,6 +249,10 @@ func (s *Store) ClaimDueWebhook(ctx context.Context, owner string, lease time.Du
 		}
 		if w.Secret, err = s.openSecret("Webhook delivery:"+w.ID, w.Secret); err != nil {
 			return OutboxWebhook{}, err
+		}
+		w.URL = s.openTarget("Webhook delivery url:"+w.ID, w.URL)
+		if w.URL == "" {
+			return OutboxWebhook{}, fmt.Errorf("the webhook target cannot be read")
 		}
 		return w, nil
 	}

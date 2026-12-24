@@ -20,9 +20,9 @@ import (
 	"nativesso/internal/brand"
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
-	"nativesso/internal/ratelimit"
 	"nativesso/internal/ldapsource"
 	"nativesso/internal/pgp"
+	"nativesso/internal/ratelimit"
 	"nativesso/internal/saml"
 	"nativesso/internal/socialoidc"
 	"nativesso/internal/store"
@@ -39,6 +39,7 @@ type Backend interface {
 	CreateSession(context.Context, string, time.Duration, string) (string, string, error)
 	CreateAssuredSession(context.Context, string, time.Duration, string, string) (string, string, error)
 	Session(context.Context, string) (domain.Session, error)
+	RotateSession(ctx context.Context, token string) (string, string, error)
 	MarkSessionMFA(context.Context, string, string, string) error
 	DeleteSession(context.Context, string) error
 	ListUsers(context.Context) ([]domain.User, error)

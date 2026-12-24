@@ -165,7 +165,7 @@ func TestMixedSecretMigrationAndRollback(t *testing.T) {
 	if _, err = s.db.ExecContext(ctx, s.query("UPDATE pki_cas SET key_data=$1"), previous); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.RotateEncryptionKey(ctx, next); err != nil || n != 10 {
+	if n, err := s.RotateEncryptionKey(ctx, next); err != nil || n != 12 { // the webhook rule target and the queued delivery URL are sealed too
 		t.Fatalf("mixed rotation: %d %v", n, err)
 	}
 	if s.CheckEncryptionKey(ctx) == nil {

@@ -7,7 +7,9 @@ import "context"
 type key struct{}
 
 // With returns ctx carrying the client's "host:port" (or bare host) address.
-func With(ctx context.Context, remote string) context.Context { return context.WithValue(ctx, key{}, remote) }
+func With(ctx context.Context, remote string) context.Context {
+	return context.WithValue(ctx, key{}, remote)
+}
 
 // From returns the address recorded by With, or "".
 func From(ctx context.Context) string {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -163,5 +164,48 @@ func TestReusedAuthorizationCodeRevokesItsTokens(t *testing.T) {
 	}
 	if _, _, err = database.UserByAccessToken(ctx, access); err == nil {
 		t.Error("the access token issued from a replayed code still works")
+	}
+}
+
+// C-5: the owner-only permission is applied to a file: URL with an empty authority too.
+func TestSQLiteFileURLFormsAreRestricted(t *testing.T) {
+	dir := t.TempDir()
+	for name, url := range map[string]string{"plain": "file:" + dir + "/a.db", "authority": "file://" + dir + "/b.db", "query": "file:" + dir + "/c.db?cache=shared"} {
+		path := dir + "/" + map[string]string{"plain": "a.db", "authority": "b.db", "query": "c.db"}[name]
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		restrictSQLiteFiles(url)
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v %v", name, info.Mode().Perm(), err)
+		}
+	}
+}
+
+// A-15: raising a session's assurance gives it a new token and CSRF token.
+func TestRotateSessionKeepsTheSessionAndRetiresTheOldToken(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "rotate-session")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	old, oldCSRF, err := database.CreateSession(ctx, admin.ID, time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = database.MarkSessionMFA(ctx, old, "totp", ""); err != nil {
+		t.Fatal(err)
+	}
+	next, csrf, err := database.RotateSession(ctx, old)
+	if err != nil || next == old || csrf == oldCSRF {
+		t.Fatalf("rotate: %v", err)
+	}
+	if _, err = database.Session(ctx, old); err == nil {
+		t.Error("the old token still works")
+	}
+	session, err := database.Session(ctx, next)
+	if err != nil || session.User.ID != admin.ID || session.MFAAt == nil || session.CSRFToken != csrf {
+		t.Fatalf("the rotated session lost its state: %+v %v", session, err)
+	}
+	if _, _, err = database.RotateSession(ctx, old); err == nil {
+		t.Error("an already rotated token was rotated again")
 	}
 }

@@ -4,15 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"regexp"
 	"time"
 
 	"nativesso/internal/domain"
 )
 
-// SAML message recording keeps at most this many messages, none older than a day.
+// SAML message recording keeps at most this many messages, none older than four hours.
 const (
 	samlDebugKeep   = 500
-	samlDebugMaxAge = 24 * time.Hour
+	samlDebugMaxAge = 4 * time.Hour
 	samlDebugMaxXML = 256 * 1024
 )
 
@@ -58,6 +59,7 @@ func (s *Store) RecordSAMLDebug(ctx context.Context, m domain.SAMLDebugMessage) 
 	if len(m.XML) > samlDebugMaxXML {
 		m.XML = m.XML[:samlDebugMaxXML]
 	}
+	m.XML = redactSAMLSignatures(m.XML)
 	clip := func(v string, n int) string {
 		if len(v) > n {
 			return v[:n]
@@ -99,4 +101,14 @@ func (s *Store) ClearSAMLDebug(ctx context.Context, actorID, remote string) erro
 		return err
 	}
 	return s.Audit(ctx, actorID, "saml.debug_cleared", remote, map[string]any{})
+}
+
+var signatureValue = regexp.MustCompile(`(?s)(<(?:[A-Za-z0-9_]+:)?(?:SignatureValue|DigestValue)\b[^>]*>)[^<]*(</)`)
+
+// redactSAMLSignatures blanks the signature and digest values in a recorded message. A recorded assertion with
+// its signature intact could be replayed to a service provider that does not track assertion IDs, and the log is
+// kept in the database and in backups; without the values the structure, issuer, audience, conditions and
+// attributes are all still there to debug with.
+func redactSAMLSignatures(xml string) string {
+	return signatureValue.ReplaceAllString(xml, "${1}[redacted]${2}")
 }
