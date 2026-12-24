@@ -645,3 +645,17 @@ CREATE TABLE IF NOT EXISTS oidc_client_scopes (
     client_id TEXT PRIMARY KEY REFERENCES oidc_clients(id) ON DELETE CASCADE, scopes TEXT NOT NULL
 );
 INSERT INTO nativesso_schema(version) VALUES (61) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS app_scim_targets (
+    app_kind TEXT NOT NULL, app_id TEXT NOT NULL, base_url TEXT NOT NULL, token TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT false, remove_action TEXT NOT NULL DEFAULT 'deactivate',
+    last_sync_at timestamptz, last_status TEXT NOT NULL DEFAULT '', updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (app_kind, app_id)
+);
+CREATE TABLE IF NOT EXISTS app_scim_links (
+    app_kind TEXT NOT NULL, app_id TEXT NOT NULL, resource TEXT NOT NULL, local_id TEXT NOT NULL,
+    remote_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'active', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
+    next_attempt_at timestamptz, PRIMARY KEY (app_kind, app_id, resource, local_id)
+);
+INSERT INTO scheduled_tasks(name,description,interval_minutes,enabled,param) VALUES ('app-provisioning','Provision users and groups into applications through SCIM (retention is unused)',5,true,1) ON CONFLICT (name) DO NOTHING;
+INSERT INTO nativesso_schema(version) VALUES (62) ON CONFLICT (version) DO NOTHING;
