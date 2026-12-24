@@ -279,6 +279,20 @@ func actorUserID(ctx context.Context) string {
 	return ""
 }
 
+// requireDirectoryDataRight guards claim and attribute mappings that release organisation data (administrator
+// status, group names, directory attributes and DNs) into an application's tokens. Someone who may edit one
+// application (applications.write on it) could otherwise read that data for anybody who signs in, without holding
+// users.read. Mapping the user's own id, name, email or a constant needs nothing more.
+func (s *Store) requireDirectoryDataRight(ctx context.Context, source string) error {
+	switch source {
+	case "is_admin", "groups", "ldap_attribute", "ldap_attribute_all", "ldap_dn":
+		if err := s.requireCoversPermissions(ctx, []string{"users.read"}); err != nil {
+			return fmt.Errorf("mapping %q releases directory data: it needs the users.read permission", source)
+		}
+	}
+	return nil
+}
+
 // requireAdminActor refuses unless the actor is an administrator.
 func (s *Store) requireAdminActor(ctx context.Context) error {
 	have, _, trusted, err := s.actorRights(ctx)

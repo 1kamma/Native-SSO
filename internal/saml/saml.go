@@ -37,6 +37,9 @@ const (
 type AuthnRequest struct {
 	ID, Issuer, ACSURL    string
 	ForceAuthn, IsPassive bool
+	// Destination is the endpoint the request names; IssueInstant is zero when absent or malformed.
+	Destination  string
+	IssueInstant time.Time
 }
 
 // DecodeRequest decodes the SAMLRequest parameter. The HTTP-Redirect binding
@@ -62,7 +65,8 @@ func DecodeRequest(encoded string) (AuthnRequest, error) {
 	if root == nil || root.Tag != "AuthnRequest" || root.NamespaceURI() != nsProtocol {
 		return AuthnRequest{}, fmt.Errorf("SAMLRequest must be an AuthnRequest")
 	}
-	req := AuthnRequest{ID: root.SelectAttrValue("ID", ""), ACSURL: root.SelectAttrValue("AssertionConsumerServiceURL", ""), ForceAuthn: root.SelectAttrValue("ForceAuthn", "") == "true", IsPassive: root.SelectAttrValue("IsPassive", "") == "true"}
+	req := AuthnRequest{ID: root.SelectAttrValue("ID", ""), ACSURL: root.SelectAttrValue("AssertionConsumerServiceURL", ""), ForceAuthn: root.SelectAttrValue("ForceAuthn", "") == "true", IsPassive: root.SelectAttrValue("IsPassive", "") == "true",
+		Destination: root.SelectAttrValue("Destination", ""), IssueInstant: parseInstant(root.SelectAttrValue("IssueInstant", ""))}
 	if issuer := root.FindElement("./Issuer"); issuer != nil {
 		req.Issuer = issuer.Text()
 	}

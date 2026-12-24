@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/beevik/etree"
 	dsig "github.com/russellhaering/goxmldsig"
@@ -24,7 +25,7 @@ const spEntity = "https://sp.example.com/metadata"
 const spACS = "https://sp.example.com/acs"
 
 func authnRequest(id, issuer, acs string, deflate bool) string {
-	xmlDoc := `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="2026-12-14T10:00:00Z"`
+	xmlDoc := `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="` + id + `" Version="2.0" IssueInstant="` + time.Now().UTC().Format(time.RFC3339) + `"`
 	if acs != "" {
 		xmlDoc += ` AssertionConsumerServiceURL="` + acs + `"`
 	}

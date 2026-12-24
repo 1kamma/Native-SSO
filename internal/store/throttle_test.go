@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"testing"
 	"time"
@@ -126,5 +128,40 @@ func TestRevokeOthersEndsTokensAndEmailChangeEndsResetLinks(t *testing.T) {
 	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM password_reset_tokens`).Scan(&links)
 	if links != 0 {
 		t.Error("a reset link survived an email change")
+	}
+}
+
+// S-8: presenting an already redeemed authorization code revokes the tokens it produced.
+func TestReusedAuthorizationCodeRevokesItsTokens(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "code-reuse")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	client, _, err := database.CreateOIDCClient(ctx, admin.ID, "Example", []string{"https://client.example/callback"}, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	digest := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
+	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid offline_access", "n", challenge, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, _, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = database.UserByAccessToken(ctx, access); err != nil {
+		t.Fatalf("precondition: the token should work: %v", err)
+	}
+	if _, err = database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier); err == nil {
+		t.Fatal("the code was accepted twice")
+	}
+	if _, _, err = database.UserByAccessToken(ctx, access); err == nil {
+		t.Error("the access token issued from a replayed code still works")
 	}
 }

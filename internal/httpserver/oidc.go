@@ -144,11 +144,9 @@ func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 			reply("login_required", "re-authentication is required")
 			return
 		}
-		// Force a fresh login by ending the current session; prompt=login is dropped so it cannot loop.
-		if cookie, err := r.Cookie("nativesso_session"); err == nil {
-			_ = h.backend.DeleteSession(r.Context(), cookie.Value)
-		}
-		h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+		// Ask for a fresh sign-in, but leave the current session alone until one succeeds: ending it here would let any
+		// page sign the user out with a GET (prompt=login or max_age=0 on a public client). The new sign-in replaces
+		// the session (startSession); prompt=login is dropped so it cannot loop.
 		next := *r.URL
 		query := next.Query()
 		query.Del("prompt")
@@ -390,7 +388,7 @@ func (h *handler) writeTokenSet(w http.ResponseWriter, r *http.Request, clientID
 	if !authTime.IsZero() {
 		extra["auth_time"] = authTime.Unix()
 	}
-	idToken, err := protocol.SignIDToken(key, kid, h.config.Issuer, clientID, nonce, user, time.Now().UTC(), extra)
+	idToken, err := protocol.SignIDTokenForScope(key, kid, h.config.Issuer, clientID, nonce, user, time.Now().UTC(), extra, scope)
 	if err != nil {
 		h.internalError(w, err)
 		return
@@ -417,7 +415,11 @@ func (h *handler) userinfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims := map[string]any{}
-	if clientID, err := h.backend.AccessTokenClient(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))); err == nil {
+	if clientID, err := h.backend.AccessTokenClient(r.Context(), strings.TrimSpace(strings.TrimPrefix(value, "Bearer "))); err != nil {
+		// Without knowing which application the token belongs to, its access cannot be checked: fail closed.
+		oauthError(w, http.StatusUnauthorized, "invalid_token", "token is invalid or expired")
+		return
+	} else {
 		// Removing a user's access to the application also stops its tokens from reading the profile.
 		if !h.tokenAccessAllowed(r, user.ID, clientID) {
 			oauthError(w, http.StatusUnauthorized, "invalid_token", "the user no longer has access to this application")

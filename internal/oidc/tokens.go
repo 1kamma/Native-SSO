@@ -20,6 +20,12 @@ var rawURL = base64.RawURLEncoding
 
 // SignIDToken signs with the key's own algorithm: RS256, ES256/ES384/ES512 or EdDSA.
 func SignIDToken(key crypto.Signer, kid, issuer, audience, nonce string, user domain.User, now time.Time, extra map[string]any) (string, error) {
+	return SignIDTokenForScope(key, kid, issuer, audience, nonce, user, now, extra, "openid profile email")
+}
+
+// SignIDTokenForScope is SignIDToken limited to the claims the granted scope allows: preferred_username and name
+// need "profile", email needs "email". A client that asked only for "openid" learns the subject and nothing else.
+func SignIDTokenForScope(key crypto.Signer, kid, issuer, audience, nonce string, user domain.User, now time.Time, extra map[string]any, scope string) (string, error) {
 	alg, err := keys.For(key.Public())
 	if err != nil {
 		return "", err
@@ -31,9 +37,11 @@ func SignIDToken(key crypto.Signer, kid, issuer, audience, nonce string, user do
 	claims := map[string]any{
 		"iss": issuer, "sub": user.ID, "aud": audience,
 		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
-		"preferred_username": user.Username, "name": user.DisplayName,
 	}
-	if user.Email != "" {
+	if ContainsScope(scope, "profile") {
+		claims["preferred_username"], claims["name"] = user.Username, user.DisplayName
+	}
+	if user.Email != "" && ContainsScope(scope, "email") {
 		claims["email"] = user.Email
 		claims["email_verified"] = false
 	}

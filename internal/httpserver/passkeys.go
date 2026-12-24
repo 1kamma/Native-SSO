@@ -201,7 +201,7 @@ func (h *handler) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
-	h.setCookie(w, "nativesso_session", token, h.sessionLifetime(r.Context()), true)
+	h.startSession(w, r, token, h.sessionLifetime(r.Context()))
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}

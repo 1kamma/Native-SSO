@@ -133,3 +133,27 @@ func TestSavedSecretIsNotReusedForAnotherDestination(t *testing.T) {
 		t.Errorf("a new destination with a new secret was refused: %d", resp.StatusCode)
 	}
 }
+
+// S-6: a claim mapping that releases directory data needs users.read, not just applications.write.
+func TestDirectoryClaimMappingsNeedUsersRead(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "app", "app@example.com", "app", "app original password", "")
+	grant(t, f, "app", "applications.read", "applications.write")
+	u := f.asUser("app", "app original password")
+	_, pg := u.page("/account/security")
+	csrf := u.hidden(pg, "csrf")
+	form := func(source string) url.Values {
+		return url.Values{"csrf": {csrf}, "client_id": {f.clientID}, "claim": {"roles"}, "source": {source}, "value": {""}}
+	}
+	for _, source := range []string{"groups", "is_admin", "ldap_attribute"} {
+		resp, body := u.postForm("/admin/applications/claims", form(source), false)
+		if resp.StatusCode == http.StatusSeeOther {
+			t.Errorf("%s mapping allowed without users.read: %d %s", source, resp.StatusCode, body)
+		}
+	}
+	if resp, _ := u.postForm("/admin/applications/claims", form("email"), false); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("an email mapping should still be allowed: %d", resp.StatusCode)
+	}
+}

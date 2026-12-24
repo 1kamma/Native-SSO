@@ -24,6 +24,17 @@ const (
 // LogoutRequest is the part of a SAML LogoutRequest the IdP acts on.
 type LogoutRequest struct {
 	ID, Issuer, NameID, SessionIndex string
+	Destination                      string
+	IssueInstant, NotOnOrAfter       time.Time
+}
+
+// parseInstant reads an xs:dateTime; it returns the zero time for an absent or malformed value.
+func parseInstant(value string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // inflateOrRaw decodes the SAMLRequest parameter of either binding.
@@ -71,7 +82,8 @@ func DecodeLogoutRequest(encoded string) (LogoutRequest, []byte, error) {
 	if root == nil || root.Tag != "LogoutRequest" || root.NamespaceURI() != nsProtocol {
 		return LogoutRequest{}, nil, fmt.Errorf("message must be a LogoutRequest")
 	}
-	req := LogoutRequest{ID: root.SelectAttrValue("ID", "")}
+	req := LogoutRequest{ID: root.SelectAttrValue("ID", ""), Destination: root.SelectAttrValue("Destination", ""),
+		IssueInstant: parseInstant(root.SelectAttrValue("IssueInstant", "")), NotOnOrAfter: parseInstant(root.SelectAttrValue("NotOnOrAfter", ""))}
 	if e := root.FindElement("./Issuer"); e != nil {
 		req.Issuer = strings.TrimSpace(e.Text())
 	}

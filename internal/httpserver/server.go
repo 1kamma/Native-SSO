@@ -332,6 +332,7 @@ type handler struct {
 	templates         *template.Template
 	mux               *http.ServeMux
 	limiter           *ratelimit.Limiter
+	samlIDs           idCache
 	crlMu             sync.Mutex
 	crlCache          map[string]crlCacheEntry
 }
@@ -837,11 +838,21 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domai
 		h.internalError(w, err)
 		return
 	}
-	h.setCookie(w, "nativesso_session", token, lt, true)
+	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// startSession sets the new session cookie and ends the session the browser presented, if any. Signing in again
+// (including a re-authentication an application asked for) replaces the session instead of leaving the old one
+// valid, and a session id fixed by someone else is never carried into the new sign-in.
+func (h *handler) startSession(w http.ResponseWriter, r *http.Request, token string, lifetime time.Duration) {
+	if cookie, err := r.Cookie("nativesso_session"); err == nil && cookie.Value != token {
+		_ = h.backend.DeleteSession(r.Context(), cookie.Value)
+	}
+	h.setCookie(w, "nativesso_session", token, lifetime, true)
 }
 
 func (h *handler) loginMFAGet(w http.ResponseWriter, r *http.Request) {
@@ -885,7 +896,7 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
-	h.setCookie(w, "nativesso_session", token, lt, true)
+	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}

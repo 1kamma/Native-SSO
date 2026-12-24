@@ -501,6 +501,9 @@ func validSAMLAttributeName(name string) bool {
 // given attribute name. Once a provider has any mapping, only mapped
 // attributes are sent; with none, the default set is sent.
 func (s *Store) SetSAMLAttributeMapping(ctx context.Context, actorID, spID, attribute, source, value, remote string) error {
+	if err := s.requireDirectoryDataRight(ctx, source); err != nil {
+		return err
+	}
 	attribute, value = strings.TrimSpace(attribute), strings.TrimSpace(value)
 	if !validSAMLAttributeName(attribute) {
 		return fmt.Errorf("attribute name must be 1-256 characters without spaces or quotes")

@@ -80,6 +80,20 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if sp.SigningCertPEM != "" {
+		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/slo", time.Now()); err != nil {
+			http.Error(w, "request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !req.NotOnOrAfter.IsZero() && time.Now().After(req.NotOnOrAfter.Add(samlClockSkew)) {
+			http.Error(w, "request: it has expired (NotOnOrAfter)", http.StatusBadRequest)
+			return
+		}
+		if !h.samlIDs.consume("slo|"+sp.EntityID+"|"+req.ID, time.Now()) {
+			http.Error(w, "request: this LogoutRequest was already used", http.StatusBadRequest)
+			return
+		}
+	}
 	success := true
 	signed := sp.SigningCertPEM != ""
 	if !signed {
@@ -255,6 +269,13 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "request signature: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if sp.SigningCertPEM != "" {
+		// A signed request is only as good as it is fresh: without this check one captured request would work forever.
+		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/sso", time.Now()); err != nil {
+			http.Error(w, "request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	// The response goes to the ACS URL the request names, if it is registered, or to the default one.
 	// A request that names no ACS URL gets the first registered one that is not a pattern.
 	acsURL := ""
@@ -288,10 +309,7 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "re-authentication required", http.StatusForbidden)
 			return
 		}
-		if cookie, cookieErr := r.Cookie("nativesso_session"); cookieErr == nil {
-			_ = h.backend.DeleteSession(r.Context(), cookie.Value)
-		}
-		h.setCookie(w, "nativesso_session", "", -time.Hour, true)
+		// The current session stays until a fresh sign-in replaces it (see startSession): a GET must not sign anyone out.
 		ok = false
 	}
 	if !ok {
@@ -334,6 +352,12 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		nameID, format = user.Email, saml.NameIDEmail
+	}
+	// Only now (an assertion is about to be issued) is the request used up: the sign-in redirect legitimately
+	// presents the same signed request twice, before and after the user signs in.
+	if sp.SigningCertPEM != "" && !h.samlIDs.consume("sso|"+sp.EntityID+"|"+req.ID, time.Now()) {
+		http.Error(w, "this AuthnRequest was already used; start the sign-in again from the application", http.StatusBadRequest)
+		return
 	}
 	index := make([]byte, 16)
 	_, _ = rand.Read(index)
@@ -565,7 +589,9 @@ func acsRegistered(registered []string, requested string) bool {
 func unsafeACSPath(rest string) bool {
 	path, _, _ := strings.Cut(rest, "?")
 	lower := strings.ToLower(path)
-	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
+	// ";" starts a path parameter that Tomcat and Spring drop ("/a/..;/b" is "/a/../b" to them), and "%25" allows
+	// double encoding ("%252e" is "%2e" after one decoding): neither is matched by the wildcard.
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%25") || strings.Contains(path, ";") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
 		return true
 	}
 	for _, seg := range strings.Split(path, "/") {

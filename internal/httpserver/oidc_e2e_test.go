@@ -259,11 +259,6 @@ func TestOIDCAuthorizationCodeFlowEndToEnd(t *testing.T) {
 		t.Fatalf("userinfo %d %v", uresp.StatusCode, info)
 	}
 
-	// authorization codes are single use
-	if resp, _ = f.exchange(code); resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("code reuse status %d", resp.StatusCode)
-	}
-
 	// refresh rotation: old token must stop working
 	refresh := tokens["refresh_token"].(string)
 	resp, body = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, true)
@@ -278,6 +273,15 @@ func TestOIDCAuthorizationCodeFlowEndToEnd(t *testing.T) {
 	resp, _ = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, true)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("rotated refresh token reusable: %d", resp.StatusCode)
+	}
+	// authorization codes are single use, and presenting a used one revokes what it produced (RFC 6749 4.1.2)
+	if resp, _ = f.exchange(code); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("code reuse status %d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest("GET", f.issuer+"/oauth2/userinfo", nil)
+	req.Header.Set("Authorization", "Bearer "+tokens["access_token"].(string))
+	if uresp, _ = f.do(req); uresp.StatusCode == http.StatusOK {
+		t.Error("the access token from a replayed code still works")
 	}
 }
 
@@ -399,16 +403,25 @@ func TestOIDCPromptNoneAndMaxAge(t *testing.T) {
 		t.Fatalf("signed-in prompt=none: %v", loc)
 	}
 
-	// prompt=login ends the session and sends the user to sign in again, without the prompt in next
+	// prompt=login sends the user to sign in again, without the prompt in next. The session is not ended by that
+	// GET (any page could otherwise sign the user out); a successful sign-in replaces it.
 	params = f.authorizeParams("openid")
 	params.Set("prompt", "login")
 	resp, loc := f.authorizeRedirect(params)
 	if resp.StatusCode != http.StatusSeeOther || loc.Path != "/login" || strings.Contains(loc.Query().Get("next"), "prompt") {
 		t.Fatalf("prompt=login: %d %v", resp.StatusCode, loc)
 	}
-	// the old session is gone
-	if _, loc = f.authorizeRedirect(f.authorizeParams("openid")); loc.Path != "/login" {
-		t.Fatalf("session survived prompt=login: %v", loc)
+	// the session is still there until the user signs in again
+	if _, loc = f.authorizeRedirect(f.authorizeParams("openid")); loc.Path == "/login" {
+		t.Fatalf("prompt=login ended the session with a GET: %v", loc)
+	}
+	oldCookie := sessionCookieValue(f)
+	f.login()
+	if sessionCookieValue(f) == oldCookie {
+		t.Fatal("signing in again kept the old session token")
+	}
+	if _, err := f.db.Session(context.Background(), oldCookie); err == nil {
+		t.Fatal("the old session is still valid after the user signed in again")
 	}
 
 	// max_age=0 with a session older than a second forces re-authentication
@@ -615,4 +628,14 @@ func TestProductionAdminStepUp(t *testing.T) {
 	if resp, _ = f.postForm("/setup", url.Values{}, false); resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatal("web bootstrap still available", resp.StatusCode)
 	}
+}
+
+func sessionCookieValue(f *oidcFixture) string {
+	u, _ := url.Parse(f.issuer)
+	for _, c := range f.http.Jar.Cookies(u) {
+		if c.Name == "nativesso_session" {
+			return c.Value
+		}
+	}
+	return ""
 }
