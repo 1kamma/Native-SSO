@@ -179,6 +179,10 @@ at most 24 hours (the latest 500) and *Delete all* removes them at once. Startin
 are audited (`saml.debug_*`). Responses carry signed assertions and users' attributes, so record only
 while you investigate.
 
+**OIDC scope allow-list.** Each OIDC application has the list of scopes it may be granted (*Applications*, *Scopes this application may ask for*). A new application starts with `openid profile email`; `groups` (group names in tokens) and `offline_access` (30-day refresh tokens) are ticked explicitly. A request for another scope fails with `invalid_scope`, and a refresh does not carry forward a scope that was withdrawn. Applications created before this release have no list and may ask for every scope; saving a list brings them under it.
+
+**Trusting a SAML source's email.** A SAML source's email addresses count as verified only when *Trust the provider's email addresses as verified* is ticked. Without it the allowed-domain check fails and the address is not stored on a new account, so automatic account creation needs it on, and it cannot be switched off while creation is on. Sources that existed before this release keep it on; new sources start with it off.
+
 ### SCIM 2.0 provider (`/scim/v2`) — `scim` enabled by `NATIVESSO_SCIM_ENABLED=true`
 Point an identity provider (Azure AD, Okta, …) at `https://<issuer>/scim/v2` with a service-account
 token whose role has `users.read/write` and `groups.read/write`. Users and groups: list, get, create,

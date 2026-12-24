@@ -253,6 +253,11 @@ func (h *handler) validAuthorizationRequest(r *http.Request) (domain.OIDCClient,
 	if err != nil {
 		return fail("invalid_scope", err.Error())
 	}
+	for _, requested := range strings.Fields(scope) {
+		if !client.ScopeAllowed(requested) {
+			return fail("invalid_scope", "this application is not allowed the scope "+requested)
+		}
+	}
 	params["scope"] = scope
 	return client, params, nil
 }
@@ -327,6 +332,15 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 			_ = h.backend.RevokeOIDCToken(r.Context(), access, client.ID, "access_token")
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "the user no longer has access to this application")
 			return
+		}
+		// A scope withdrawn from the client since the token was issued is not carried forward by a refresh.
+		for _, granted := range strings.Fields(grant.Scope) {
+			if !client.ScopeAllowed(granted) {
+				_ = h.backend.RevokeOIDCToken(r.Context(), refresh, client.ID, "refresh_token")
+				_ = h.backend.RevokeOIDCToken(r.Context(), access, client.ID, "access_token")
+				oauthError(w, http.StatusBadRequest, "invalid_scope", "this application is no longer allowed the scope "+granted)
+				return
+			}
 		}
 		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, "", access, refresh, grant.AuthTime)
 	default:
@@ -562,6 +576,8 @@ func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
 		err = h.backend.DeleteOIDCClient(r.Context(), session.User.ID, id, r.RemoteAddr)
 	case "pkce":
 		err = h.backend.SetOIDCClientPKCEOptional(r.Context(), session.User.ID, id, r.FormValue("require_pkce") != "true", r.RemoteAddr)
+	case "scopes":
+		err = h.backend.SetOIDCClientScopes(r.Context(), session.User.ID, id, r.Form["scope"], r.RemoteAddr)
 	case "consent":
 		err = h.backend.SetOIDCClientSkipConsent(r.Context(), session.User.ID, id, r.FormValue("skip_consent") == "true", r.RemoteAddr)
 	default:

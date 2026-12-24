@@ -60,6 +60,10 @@ func configuredFixture(t *testing.T, strongAdmin bool, wrap func(Backend) Backen
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the test application may ask for every scope (new clients get only openid profile email by default)
+	if err = database.SetOIDCClientScopes(ctx, admin.ID, client.ID, []string{"profile", "email", "groups", "offline_access"}, ""); err != nil {
+		t.Fatal(err)
+	}
 	f.clientID, f.secret, f.db = client.ID, secret, database
 	f.publishTestApp("oidc")
 	var handler http.Handler
@@ -273,6 +277,17 @@ func TestOIDCAuthorizationCodeFlowEndToEnd(t *testing.T) {
 	resp, _ = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}, true)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("rotated refresh token reusable: %d", resp.StatusCode)
+	}
+	// S-5: a scope withdrawn from the client is not carried forward by a refresh
+	adminUser, _ := f.db.UserByUsername(context.Background(), "admin")
+	if err := f.db.SetOIDCClientScopes(context.Background(), adminUser.ID, f.clientID, []string{"profile", "email"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if resp, body = f.postForm("/oauth2/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshed["refresh_token"].(string)}}, true); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "invalid_scope") {
+		t.Errorf("a refresh kept a withdrawn scope: %d %s", resp.StatusCode, body)
+	}
+	if err := f.db.SetOIDCClientScopes(context.Background(), adminUser.ID, f.clientID, []string{"profile", "email", "groups", "offline_access"}, ""); err != nil {
+		t.Fatal(err)
 	}
 	// authorization codes are single use, and presenting a used one revokes what it produced (RFC 6749 4.1.2)
 	if resp, _ = f.exchange(code); resp.StatusCode != http.StatusBadRequest {
@@ -638,4 +653,75 @@ func sessionCookieValue(f *oidcFixture) string {
 		}
 	}
 	return ""
+}
+
+// S-5: a client may be granted only the scopes it is allowed; new clients get the basic ones, older ones are unrestricted.
+func TestOIDCClientScopeAllowList(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.login()
+	asked := func(scope string) (string, string) {
+		params := f.authorizeParams(scope)
+		_, loc := f.authorizeRedirect(params)
+		return loc.Query().Get("error"), loc.Query().Get("error_description")
+	}
+	// narrow the client to the defaults
+	if err := f.db.SetOIDCClientScopes(ctx, admin.ID, f.clientID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.db.OIDCClient(ctx, f.clientID); err != nil || got.AllowedScopes != "openid" || !got.ScopesRestricted {
+		t.Fatalf("scopes after a narrow save: %+v %v", got, err)
+	}
+	for _, scope := range []string{"openid groups", "openid offline_access", "openid profile"} {
+		if e, desc := asked(scope); e != "invalid_scope" || !strings.Contains(desc, "not allowed") {
+			t.Errorf("%q was not refused: %q %q", scope, e, desc)
+		}
+	}
+	if e, _ := asked("openid"); e == "invalid_scope" {
+		t.Error("openid itself was refused")
+	}
+	if err := f.db.SetOIDCClientScopes(ctx, admin.ID, f.clientID, []string{"profile", "email"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := asked("openid profile email"); e == "invalid_scope" {
+		t.Error("an allowed scope was refused")
+	}
+	if e, _ := asked("openid profile email groups"); e != "invalid_scope" {
+		t.Error("groups was granted without being allowed")
+	}
+	if err := f.db.SetOIDCClientScopes(ctx, admin.ID, f.clientID, []string{"bogus"}, ""); err == nil {
+		t.Error("an unsupported scope was accepted")
+	}
+	// a client created now starts with the basic scopes; one that predates the list (no row) may ask for anything
+	fresh, _, err := f.db.CreateOIDCClient(ctx, admin.ID, "Fresh", []string{"https://client.example/callback"}, true, "")
+	if err != nil || !fresh.ScopesRestricted || fresh.AllowedScopes != "openid profile email" {
+		t.Fatalf("a new client's scopes: %+v %v", fresh, err)
+	}
+	if fresh.ScopeAllowed("offline_access") || !fresh.ScopeAllowed("email") {
+		t.Error("ScopeAllowed disagrees with the default list")
+	}
+	if !(domain.OIDCClient{}).ScopeAllowed("offline_access") {
+		t.Error("a client with no list (older release) must stay unrestricted")
+	}
+}
+
+// S-5: the application page shows the scope list and saving it works; an older client is shown as unrestricted.
+func TestApplicationPageEditsScopes(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	f.login()
+	if _, body := f.page("/admin/applications"); !strings.Contains(body, `name="scope" value="groups"`) || !strings.Contains(body, "Save scopes") {
+		t.Fatal("the scope list is not on the applications page")
+	}
+	resp, body := f.post("/admin/applications/manage", url.Values{"client_id": {f.clientID}, "action": {"scopes"}, "scope": {"profile", "groups"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("save: %d %s", resp.StatusCode, body)
+	}
+	if got, _ := f.db.OIDCClient(ctx, f.clientID); got.AllowedScopes != "openid profile groups" {
+		t.Errorf("stored scopes %q", got.AllowedScopes)
+	}
+	if resp, _ = f.post("/admin/applications/manage", url.Values{"client_id": {f.clientID}, "action": {"scopes"}, "scope": {"nonsense"}}); resp.StatusCode == http.StatusSeeOther {
+		t.Error("an unsupported scope was saved")
+	}
 }
