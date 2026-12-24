@@ -81,7 +81,7 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sp.SigningCertPEM != "" {
-		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/slo", time.Now()); err != nil {
+		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/slo", time.Now(), true); err != nil {
 			http.Error(w, "request: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -271,9 +271,15 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	if sp.SigningCertPEM != "" {
 		// A signed request is only as good as it is fresh: without this check one captured request would work forever.
-		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/sso", time.Now()); err != nil {
+		started := "started|" + sp.EntityID + "|" + req.ID
+		now := time.Now()
+		returning := h.samlIDs.has(started, now, samlLoginWindow) // back from the sign-in page with the same request
+		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/sso", now, !returning); err != nil {
 			http.Error(w, "request: "+err.Error(), http.StatusBadRequest)
 			return
+		}
+		if !returning {
+			h.samlIDs.put(started, now)
 		}
 	}
 	// The response goes to the ACS URL the request names, if it is registered, or to the default one.

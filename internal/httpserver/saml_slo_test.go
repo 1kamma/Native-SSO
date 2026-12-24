@@ -309,3 +309,28 @@ func TestSAMLSigningKeyRotation(t *testing.T) {
 		t.Error("a staged key was activated twice")
 	}
 }
+
+// R-6: a slow sign-in does not make the return leg of a signed request fail, but a stale request is still refused at first sight.
+func TestSignedAuthnRequestSurvivesASlowSignIn(t *testing.T) {
+	var c idCache
+	now := time.Now()
+	if err := checkSignedSAMLRequest(now.Add(-time.Hour), "", "x", now, true); err == nil {
+		t.Fatal("a stale request was accepted at first presentation")
+	}
+	if err := checkSignedSAMLRequest(now.Add(-6*time.Minute), "", "x", now, false); err != nil {
+		t.Fatalf("the return leg was refused: %v", err)
+	}
+	if err := checkSignedSAMLRequest(now, "https://other/saml/sso", "https://idp/saml/sso", now, false); err == nil {
+		t.Fatal("a wrong Destination was accepted on the return leg")
+	}
+	c.put("started|sp|_1", now)
+	if !c.has("started|sp|_1", now.Add(20*time.Minute), samlLoginWindow) {
+		t.Error("the request was forgotten within the sign-in window")
+	}
+	if c.has("started|sp|_1", now.Add(40*time.Minute), samlLoginWindow) {
+		t.Error("the sign-in window never ends")
+	}
+	if c.has("started|sp|_2", now, samlLoginWindow) {
+		t.Error("an unknown request counts as returning")
+	}
+}
