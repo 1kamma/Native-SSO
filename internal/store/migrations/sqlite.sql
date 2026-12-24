@@ -631,3 +631,7 @@ CREATE TABLE IF NOT EXISTS oidc_used_codes (
     code_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL, client_id TEXT NOT NULL, expires_at TIMESTAMP NOT NULL
 );
 INSERT INTO nativesso_schema(version) VALUES (58) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS security_markers (
+    name TEXT PRIMARY KEY, done_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO nativesso_schema(version) VALUES (59) ON CONFLICT (version) DO NOTHING;

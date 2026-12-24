@@ -124,9 +124,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	var recorded int
 	firstWithLDAPStates := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=47").Scan(&recorded) != nil || recorded == 0
-	// Version 56: the placeholder sweep first covered only users that still had a link row; it now covers everyone once.
+	// The full placeholder sweep (A-1) is recorded as done only after it has succeeded (security_markers), so a failure or
+	// a restart part-way means it runs again on the next start. Recording it with the schema version, before the sweep,
+	// would have skipped it for good.
 	var swept int
-	firstFullPlaceholderSweep := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=56").Scan(&swept) != nil || swept == 0
+	firstFullPlaceholderSweep := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM security_markers WHERE name='placeholder_sweep_full'").Scan(&swept) != nil || swept == 0
 	for _, statement := range strings.Split(string(data), ";") {
 		statement = strings.TrimSpace(statement)
 		if statement == "" {
@@ -138,6 +140,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	if err = s.invalidatePlaceholderPasswords(ctx, firstFullPlaceholderSweep); err != nil {
 		return err
+	}
+	if firstFullPlaceholderSweep {
+		if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO security_markers(name) VALUES('placeholder_sweep_full') ON CONFLICT(name) DO NOTHING`)); err != nil {
+			return err
+		}
 	}
 	// Start a bounded transition window for pre-expiry service accounts.
 	now := time.Now().UTC()
