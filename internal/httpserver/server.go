@@ -122,6 +122,15 @@ type Backend interface {
 	CreateSAMLSource(context.Context, string, domain.SAMLSource, string) error
 	ListSAMLSources(context.Context, bool) ([]domain.SAMLSource, error)
 	SAMLSource(context.Context, string) (domain.SAMLSource, error)
+	ListApps(context.Context) ([]domain.AppRef, error)
+	AppSCIMTarget(context.Context, string, string) (domain.AppSCIMTarget, error)
+	ListAppSCIMTargets(context.Context) (map[string]domain.AppSCIMTarget, error)
+	SaveAppSCIMTarget(ctx context.Context, actorID, kind, id, baseURL, token string, enabled bool, removeAction, remote string) error
+	ClearAppSCIMTarget(ctx context.Context, actorID, kind, id, remote string) error
+	TestAppSCIMTarget(context.Context, string, string) (string, error)
+	PreviewAppSCIM(context.Context, string, string) (domain.AppSCIMPlan, error)
+	SyncAppSCIMNow(context.Context, string, string) (domain.AppSCIMPlan, error)
+	AppSCIMFailures(context.Context, string, string) ([]domain.AppSCIMFailure, error)
 	SetSAMLSourceEmailTrusted(context.Context, string, string, bool, string) error
 	SetSAMLSourceActive(context.Context, string, string, bool, string) error
 	DeleteSAMLSource(context.Context, string, string, string) error
@@ -360,6 +369,7 @@ type page struct {
 	Next                          string
 	Authorize                     map[string]string
 	AccessRows                    []accessRow
+	Provisioning                  []provisioningRow
 	AccessDecision                *domain.AccessDecision
 	AccessTestUser, AccessTestApp string
 	DetailUser                    *domain.User
@@ -584,6 +594,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/users/password", h.resetUserPassword)
 	h.mux.HandleFunc("POST /admin/users/profile", h.updateUserProfile)
 	h.registerAccess()
+	h.registerProvisioning()
 	h.mux.HandleFunc("GET /admin/groups", h.groups)
 	h.mux.HandleFunc("POST /admin/groups", h.createGroup)
 	h.mux.HandleFunc("POST /admin/groups/members", h.addGroupMember)

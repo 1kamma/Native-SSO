@@ -183,6 +183,15 @@ while you investigate.
 
 **Trusting a SAML source's email.** A SAML source's email addresses count as verified only when *Trust the provider's email addresses as verified* is ticked. Without it the allowed-domain check fails and the address is not stored on a new account, so automatic account creation needs it on, and it cannot be switched off while creation is on. Sources that existed before this release keep it on; new sources start with it off.
 
+### Provisioning to applications (SCIM) — `/admin/provisioning`
+
+NativeSSO can keep an application's own user list in step with who may use it, by acting as a SCIM 2.0 client of that application. For each OIDC, SAML or proxy application you can see, set the application's **SCIM base URL**, a **bearer token**, whether it is on, and what happens when a user loses access: **deactivate** the account (default) or **delete** it.
+
+* **What is provisioned.** The active users that the application's access model lets in (everyone, or the assigned users and groups, including nested groups) and the groups that contain them, with each user's username, display name and email. No password is ever sent. An account that already exists in the application with the same username is adopted, not duplicated.
+* **When.** The *app-provisioning* scheduled task reconciles every enabled application every five minutes (see *Scheduled tasks*), and **Sync now** does it at once. It compares what the application should hold with what was provisioned before, so any change to access, groups, profiles or disabled users is picked up, and anything that failed is retried automatically: first after a minute, then with growing delays up to six hours. **Sync now** retries immediately. A run gives up after repeated "unreachable" answers and does at most 500 operations.
+* **Safety.** *Preview* shows what the next run would do without contacting the application. A run that would remove most of the accounts at once (more than half, and more than two) is held back and reported: it usually means a wrong access setting. A paused application is never read as "remove everyone". Deactivation is the default so nothing is lost. The URL must pass the outbound-address filter (`NATIVESSO_ALLOW_PRIVATE_EGRESS` for internal applications). The token is stored sealed and is kept only while the address is unchanged. Because it sends user data to an address chosen by the application's administrator, saving settings needs `users.read` as well as write access to the application. Every run and change is in the audit log (`app_scim.*`).
+* **Removing the settings** leaves the accounts already created in the application as they are.
+
 ### SCIM 2.0 provider (`/scim/v2`) — `scim` enabled by `NATIVESSO_SCIM_ENABLED=true`
 Point an identity provider (Azure AD, Okta, …) at `https://<issuer>/scim/v2` with a service-account
 token whose role has `users.read/write` and `groups.read/write`. Users and groups: list, get, create,
