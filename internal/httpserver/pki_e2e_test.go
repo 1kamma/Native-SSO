@@ -237,3 +237,33 @@ func TestPKIWebWorkflowAndPublicEndpoints(t *testing.T) {
 }
 
 func pageOf(f *oidcFixture, path string) string { _, body := f.page(path); return body }
+
+// C-3: the profile form takes name rules and CAs, and the list shows them.
+func TestPKIProfileFormTakesNameRulesAndCAs(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	key := make([]byte, 32)
+	rand.Read(key)
+	f.db.SetEncryptionKey(key)
+	f.db.SetPublicBaseURL(f.issuer)
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	caID, err := f.db.CreateCA(ctx, admin.ID, store.CAParams{Name: "Corp CA", Subject: pki.Subject{CN: "Corp CA"}, ValidityDays: 365, PathLen: 0}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.login()
+	form := func(rules string, cas ...string) url.Values {
+		return url.Values{"name": {"Corp web"}, "default_days": {"30"}, "max_days": {"90"}, "key_usage": {"digitalSignature"}, "ext_key_usage": {"serverAuth"},
+			"san_types": {"dns"}, "key_algos": {"ecdsa"}, "require_san": {"on"}, "name_rules": {rules}, "ca_ids": cas}
+	}
+	if resp, body := f.post("/admin/pki/profile", form("not a rule")); resp.StatusCode == http.StatusSeeOther {
+		t.Fatalf("a malformed rule was saved: %s", body)
+	}
+	if resp, body := f.post("/admin/pki/profile", form("dns:corp.example.com\ncn:*", caID)); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("create: %d %s", resp.StatusCode, body)
+	}
+	_, page := f.page("/admin/pki")
+	if !strings.Contains(page, "dns:corp.example.com") || !strings.Contains(page, "1 CA(s) only") || !strings.Contains(page, `name="name_rules"`) || !strings.Contains(page, `name="ca_ids"`) {
+		t.Error("the page does not show the rules and CA binding")
+	}
+}

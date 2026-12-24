@@ -412,12 +412,50 @@ type profileDef struct {
 	KeyUsage, ExtKeyUsage, AllowedSANTypes, AllowedKeyAlgos []string
 	MaxValidityDays, DefaultDays, MinRSABits                int
 	RequireSAN, RequireCN                                   bool
+	// Profiles stored before these existed have neither: no name limit, any CA.
+	NameRules []string `json:",omitempty"`
+	CAIDs     []string `json:",omitempty"`
+}
+
+// cleanLines trims a list and drops blanks and duplicates.
+func cleanLines(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range in {
+		for _, line := range strings.Split(v, "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" && !seen[strings.ToLower(line)] {
+				seen[strings.ToLower(line)] = true
+				out = append(out, line)
+			}
+		}
+	}
+	return out
+}
+
+// profileAllowsCA refuses a CA that a profile is not bound to. A profile with no CAs may be issued by any.
+func profileAllowsCA(p domain.PKIProfile, caID string) error {
+	if len(p.CAIDs) == 0 {
+		return nil
+	}
+	for _, id := range p.CAIDs {
+		if id == caID {
+			return nil
+		}
+	}
+	return fmt.Errorf("the profile %q may not be issued by that certificate authority", p.Name)
 }
 
 func (s *Store) CreateProfile(ctx context.Context, actorID string, p domain.PKIProfile, remote string) error {
-	core := pki.Profile{Name: p.Name, KeyUsage: p.KeyUsage, ExtKeyUsage: p.ExtKeyUsage, MaxValidityDays: p.MaxValidityDays, DefaultDays: p.DefaultDays, AllowedSANTypes: p.AllowedSANTypes, RequireSAN: p.RequireSAN, RequireCN: p.RequireCN, AllowedKeyAlgos: p.AllowedKeyAlgos, MinRSABits: p.MinRSABits}
+	p.NameRules, p.CAIDs = cleanLines(p.NameRules), cleanLines(p.CAIDs)
+	core := pki.Profile{Name: p.Name, KeyUsage: p.KeyUsage, ExtKeyUsage: p.ExtKeyUsage, MaxValidityDays: p.MaxValidityDays, DefaultDays: p.DefaultDays, AllowedSANTypes: p.AllowedSANTypes, RequireSAN: p.RequireSAN, RequireCN: p.RequireCN, AllowedKeyAlgos: p.AllowedKeyAlgos, MinRSABits: p.MinRSABits, NameRules: p.NameRules}
 	if err := core.Validate(); err != nil {
 		return err
+	}
+	for _, caID := range p.CAIDs {
+		if _, err := s.loadCARow(ctx, caID); err != nil {
+			return fmt.Errorf("the profile names a certificate authority that does not exist")
+		}
 	}
 	exts := map[string]domain.PKIProfileExtension{}
 	for _, e := range p.Extensions {
@@ -434,7 +472,7 @@ func (s *Store) CreateProfile(ctx context.Context, actorID string, p domain.PKIP
 		}
 		exts[d.ID] = e
 	}
-	def, _ := json.Marshal(profileDef{core.KeyUsage, core.ExtKeyUsage, core.AllowedSANTypes, core.AllowedKeyAlgos, core.MaxValidityDays, core.DefaultDays, core.MinRSABits, core.RequireSAN, core.RequireCN})
+	def, _ := json.Marshal(profileDef{KeyUsage: core.KeyUsage, ExtKeyUsage: core.ExtKeyUsage, AllowedSANTypes: core.AllowedSANTypes, AllowedKeyAlgos: core.AllowedKeyAlgos, MaxValidityDays: core.MaxValidityDays, DefaultDays: core.DefaultDays, MinRSABits: core.MinRSABits, RequireSAN: core.RequireSAN, RequireCN: core.RequireCN, NameRules: p.NameRules, CAIDs: p.CAIDs})
 	id, err := randomUUID()
 	if err != nil {
 		return err
@@ -470,6 +508,7 @@ func (s *Store) loadProfile(ctx context.Context, id string) (domain.PKIProfile, 
 	}
 	p.KeyUsage, p.ExtKeyUsage, p.AllowedSANTypes, p.AllowedKeyAlgos = d.KeyUsage, d.ExtKeyUsage, d.AllowedSANTypes, d.AllowedKeyAlgos
 	p.MaxValidityDays, p.DefaultDays, p.MinRSABits, p.RequireSAN, p.RequireCN = d.MaxValidityDays, d.DefaultDays, d.MinRSABits, d.RequireSAN, d.RequireCN
+	p.NameRules, p.CAIDs = d.NameRules, d.CAIDs
 	rows, err := s.db.QueryContext(ctx, s.query(`SELECT e.oid_def_id,o.name,o.oid,CASE WHEN e.value<>'' THEN e.value ELSE o.default_value END,e.critical FROM pki_profile_extensions e JOIN pki_oid_defs o ON o.id=e.oid_def_id WHERE e.profile_id=$1 ORDER BY o.oid`), id)
 	if err != nil {
 		return p, err
@@ -512,7 +551,7 @@ func (s *Store) ListProfiles(ctx context.Context) ([]domain.PKIProfile, error) {
 }
 
 func toPKIProfile(p domain.PKIProfile) pki.Profile {
-	out := pki.Profile{Name: p.Name, KeyUsage: p.KeyUsage, ExtKeyUsage: p.ExtKeyUsage, MaxValidityDays: p.MaxValidityDays, DefaultDays: p.DefaultDays, AllowedSANTypes: p.AllowedSANTypes, RequireSAN: p.RequireSAN, RequireCN: p.RequireCN, AllowedKeyAlgos: p.AllowedKeyAlgos, MinRSABits: p.MinRSABits}
+	out := pki.Profile{Name: p.Name, KeyUsage: p.KeyUsage, ExtKeyUsage: p.ExtKeyUsage, MaxValidityDays: p.MaxValidityDays, DefaultDays: p.DefaultDays, AllowedSANTypes: p.AllowedSANTypes, RequireSAN: p.RequireSAN, RequireCN: p.RequireCN, AllowedKeyAlgos: p.AllowedKeyAlgos, MinRSABits: p.MinRSABits, NameRules: p.NameRules}
 	return out
 }
 
@@ -567,6 +606,9 @@ func (s *Store) SubmitCertRequest(ctx context.Context, requesterID, caID, profil
 	if err != nil {
 		return "", err
 	}
+	if err = profileAllowsCA(prof, caID); err != nil {
+		return "", err
+	}
 	csr, err := parseCSR(csrPEM)
 	if err != nil {
 		return "", fmt.Errorf("invalid CSR: %w", err)
@@ -613,6 +655,9 @@ func (s *Store) ApproveCertRequest(ctx context.Context, approverID, requestID, r
 	prof, err := s.loadProfile(ctx, r.ProfileID)
 	if err != nil {
 		return "", err
+	}
+	if err = profileAllowsCA(prof, r.CAID); err != nil { // a profile bound after the request was made applies to it too
+		return "", fmt.Errorf("the request no longer satisfies its profile: %w", err)
 	}
 	full, err := s.profileWithExtensions(ctx, prof)
 	if err != nil {

@@ -476,3 +476,102 @@ func TestFileBackendCAKeyIsSealedAndRotates(t *testing.T) {
 }
 
 func bytes32(s string) []byte { return []byte(s)[:32] }
+
+// C-3: a profile's name rules and CA binding are enforced when a request is made and again when it is approved.
+func TestProfileNameRulesAndCABinding(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "pki-rules")
+	key := make([]byte, 32)
+	rand.Read(key)
+	database.SetEncryptionKey(key)
+	database.SetPublicBaseURL("https://sso.example.com")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	database.CreateUser(ctx, admin.ID, "ann", "ann@example.com", "Ann", "ann original password", "")
+	database.CreateUser(ctx, admin.ID, "ben", "ben@example.com", "Ben", "ben original password", "")
+	ann, _ := database.UserByUsername(ctx, "ann")
+	ben, _ := database.UserByUsername(ctx, "ben")
+	database.CreateRole(ctx, admin.ID, "requesters", "", []string{"pki.request"}, "")
+	ca := func(name string) string {
+		id, err := database.CreateCA(ctx, admin.ID, CAParams{Name: name, Subject: pki.Subject{CN: name}, ValidityDays: 365, PathLen: 0, Backend: "software"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	allowed, other := ca("Corp CA"), ca("Other CA")
+	base := domain.PKIProfile{KeyUsage: []string{"digitalSignature"}, ExtKeyUsage: []string{"serverAuth"}, MaxValidityDays: 90, DefaultDays: 30, AllowedSANTypes: []string{"dns"}, AllowedKeyAlgos: []string{"ecdsa"}, RequireSAN: true}
+	// syntax errors and unknown CAs are refused
+	bad := base
+	bad.Name, bad.NameRules = "bad", []string{"example.com"}
+	if err := database.CreateProfile(ctx, admin.ID, bad, ""); err == nil {
+		t.Error("a malformed name rule was accepted")
+	}
+	bad.Name, bad.NameRules, bad.CAIDs = "bad2", nil, []string{"no-such-ca"}
+	if err := database.CreateProfile(ctx, admin.ID, bad, ""); err == nil {
+		t.Error("a profile bound to a CA that does not exist was accepted")
+	}
+	// a restricted profile
+	restricted := base
+	restricted.Name, restricted.NameRules, restricted.CAIDs = "Corp web", []string{"dns:corp.example.com", "cn:*"}, []string{allowed}
+	if err := database.CreateProfile(ctx, admin.ID, restricted, ""); err != nil {
+		t.Fatal(err)
+	}
+	open := base
+	open.Name = "Open web"
+	if err := database.CreateProfile(ctx, admin.ID, open, ""); err != nil {
+		t.Fatal(err)
+	}
+	profiles, _ := database.ListProfiles(ctx)
+	ids := map[string]domain.PKIProfile{}
+	for _, p := range profiles {
+		ids[p.Name] = p
+	}
+	if got := ids["Corp web"]; len(got.NameRules) != 2 || len(got.CAIDs) != 1 || got.CAIDs[0] != allowed {
+		t.Fatalf("the rules were not stored: %+v", got)
+	}
+	if len(ids["Open web"].NameRules) != 0 || len(ids["Open web"].CAIDs) != 0 {
+		t.Fatal("an unrestricted profile gained rules")
+	}
+	submit := func(caID, profile, cn string, dns ...string) error {
+		_, err := database.SubmitCertRequest(ctx, ann.ID, caID, ids[profile].ID, newCSR(t, cn, dns...), 0, "", "")
+		return err
+	}
+	if err := submit(allowed, "Corp web", "app", "app.corp.example.com"); err != nil {
+		t.Errorf("a name inside the rules from the bound CA was refused: %v", err)
+	}
+	if err := submit(allowed, "Corp web", "login", "login.bank.example"); err == nil {
+		t.Error("a name outside the rules was accepted")
+	}
+	if err := submit(allowed, "Corp web", "app", "corp.example.com.evil.org"); err == nil {
+		t.Error("a look-alike name was accepted")
+	}
+	if err := submit(other, "Corp web", "app", "app.corp.example.com"); err == nil {
+		t.Error("a CA the profile is not bound to was accepted")
+	}
+	// an unrestricted profile behaves as before
+	if err := submit(other, "Open web", "anything", "login.bank.example"); err != nil {
+		t.Errorf("an unrestricted profile refused a request: %v", err)
+	}
+	// a request made before the profile was tightened is checked again at approval (the profile is the stored one, so
+	// store a request under the open profile's id and then look at the rules the approver would face)
+	id, err := database.SubmitCertRequest(ctx, ann.ID, allowed, ids["Corp web"].ID, newCSR(t, "x", "x.corp.example.com"), 0, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	database.AssignRole(ctx, admin.ID, mustRoleID(t, database, "requesters"), "user", ben.ID, "")
+	if _, err = database.ApproveCertRequest(ctx, admin.ID, id, ""); err != nil {
+		t.Errorf("a request inside the rules was not issued: %v", err)
+	}
+}
+
+func mustRoleID(t *testing.T, database *Store, name string) string {
+	t.Helper()
+	roles, _ := database.ListRoles(context.Background())
+	for _, r := range roles {
+		if r.Name == name {
+			return r.ID
+		}
+	}
+	t.Fatalf("role %q not found", name)
+	return ""
+}

@@ -284,7 +284,7 @@ func (h *handler) pkiCreateProfile(w http.ResponseWriter, r *http.Request) {
 	h.pkiAction(w, r, "pki.admin", "pki.html", "/admin/pki", "Profile created", func(s domain.Session) error {
 		_ = r.ParseForm()
 		p := domain.PKIProfile{Name: r.FormValue("name"), KeyUsage: r.Form["key_usage"], ExtKeyUsage: r.Form["ext_key_usage"], MaxValidityDays: atoi(r.FormValue("max_days")), DefaultDays: atoi(r.FormValue("default_days")),
-			AllowedSANTypes: r.Form["san_types"], RequireSAN: r.FormValue("require_san") == "on", RequireCN: r.FormValue("require_cn") == "on", AllowedKeyAlgos: r.Form["key_algos"], MinRSABits: atoi(r.FormValue("min_rsa"))}
+			AllowedSANTypes: r.Form["san_types"], RequireSAN: r.FormValue("require_san") == "on", RequireCN: r.FormValue("require_cn") == "on", AllowedKeyAlgos: r.Form["key_algos"], MinRSABits: atoi(r.FormValue("min_rsa")), NameRules: strings.Split(r.FormValue("name_rules"), "\n"), CAIDs: r.Form["ca_ids"]}
 		for _, v := range strings.Fields(r.FormValue("custom_eku")) {
 			p.ExtKeyUsage = append(p.ExtKeyUsage, v)
 		}
