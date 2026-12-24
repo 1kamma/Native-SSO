@@ -292,7 +292,13 @@ func (s *Store) AuthenticateInteractive(ctx context.Context, username, rawPasswo
 	if err != nil {
 		password.Verify(s.dummyHash, rawPassword)
 		if errors.Is(err, sql.ErrNoRows) {
+			// A name that is not in canonical form (padding, invisible characters) never reaches an upstream server or
+			// becomes an account: it would be a look-alike of another name.
+			normalized, nameErr := NormalizeUsername(username)
 			sources, sourceErr := s.ActiveJITRADIUSSources(ctx)
+			if nameErr != nil || normalized != username {
+				sourceErr = fmt.Errorf("username not in canonical form")
+			}
 			if sourceErr == nil {
 				for _, source := range sources {
 					out, exErr := radiussource.Exchange(source, username, rawPassword, nil)

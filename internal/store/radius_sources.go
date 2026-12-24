@@ -137,6 +137,10 @@ func (s *Store) ActiveJITRADIUSSources(ctx context.Context) ([]domain.RADIUSSour
 }
 
 func (s *Store) ProvisionRADIUSUser(ctx context.Context, sourceID, username string) (domain.User, error) {
+	username, nameErr := NormalizeUsername(username)
+	if nameErr != nil {
+		return domain.User{}, nameErr
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.User{}, err

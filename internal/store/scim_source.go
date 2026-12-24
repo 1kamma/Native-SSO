@@ -164,6 +164,10 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 	userByExternal := map[string]string{}
 	for _, u := range snap.Users {
 		seenUsers[u.ID] = true
+		if !validSCIMUserName(u.UserName) {
+			skipped++ // not a canonical name: never turned into an account
+			continue
+		}
 		userID := userLinks[u.ID]
 		var clash int
 		if err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users WHERE lower(username)=lower($1) AND id<>$2`), u.UserName, userID).Scan(&clash); err != nil {

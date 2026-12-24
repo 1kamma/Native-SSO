@@ -21,6 +21,27 @@ const (
 
 var attributeName = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9-]{0,63}|[0-9]+(?:\.[0-9]+)+)$`)
 
+// secretAttributes hold credentials or key material. They are never imported: an imported attribute is stored in
+// plain text, shown to anyone who can read users, and can be released to applications.
+var secretAttributes = map[string]bool{
+	"userpassword": true, "unicodepwd": true, "dbcspwd": true, "authpassword": true, "supplementalcredentials": true,
+	"ntpwdhistory": true, "lmpwdhistory": true, "pwdhistory": true, "ms-mcs-admpwd": true, "mslaps-password": true,
+	"mslaps-encryptedpassword": true, "mslaps-encryptedpasswordhistory": true, "msds-managedpassword": true,
+	"msds-managedpasswordpreviouspassword": true, "msds-keycredentiallink": true, "sambantpassword": true,
+	"sambalmpassword": true, "sambapasswordhistory": true, "krbprincipalkey": true, "userpkcs12": true,
+	"ipanthash": true,
+}
+
+// IsSecretAttribute reports whether an attribute (with any ";binary" or other options stripped, in any case)
+// carries credentials and must not be imported.
+func IsSecretAttribute(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if i := strings.Index(name, ";"); i >= 0 {
+		name = name[:i]
+	}
+	return secretAttributes[name]
+}
+
 // ValidAttributeName reports whether name is an LDAP attribute description: a
 // name such as givenName or a numeric OID. "dn" is reserved for the entry's
 // distinguished name, which is always kept.
@@ -36,6 +57,9 @@ func ParseAttributeList(text string) ([]string, error) {
 	for _, name := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\r' || r == '\n' }) {
 		if !ValidAttributeName(name) {
 			return nil, fmt.Errorf("%q is not an LDAP attribute name", name)
+		}
+		if IsSecretAttribute(name) {
+			return nil, fmt.Errorf("%q holds credentials and cannot be imported", name)
 		}
 		if key := strings.ToLower(name); !seen[key] {
 			seen[key] = true

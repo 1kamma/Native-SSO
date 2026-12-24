@@ -62,6 +62,16 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 	if aerr != nil {
 		return aerr
 	}
+	// Entries whose username is not canonical (invisible characters, absurd length) are left out rather than turned
+	// into look-alike accounts.
+	usable := snapshot.Users[:0:0]
+	for _, user := range snapshot.Users {
+		if name, nameErr := NormalizeUsername(user.Username); nameErr == nil {
+			user.Username = name
+			usable = append(usable, user)
+		}
+	}
+	snapshot.Users = usable
 	seenUsers, seenGroups := map[string]bool{}, map[string]bool{}
 	for _, user := range snapshot.Users {
 		key := strings.ToLower(strings.TrimSpace(user.DN))

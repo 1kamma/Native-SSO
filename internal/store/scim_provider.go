@@ -89,7 +89,8 @@ func (s *Store) SCIMListUsers(ctx context.Context, field, value string, start, c
 }
 
 func validSCIMUserName(name string) bool {
-	return name != "" && len(name) <= 200 && !strings.ContainsAny(name, " \t\r\n")
+	normalized, err := NormalizeUsername(name)
+	return err == nil && normalized == name && len(name) <= 200 && !strings.ContainsAny(name, " \t\r\n")
 }
 
 // SCIMCreateUser provisions a user that cannot sign in with a local password.
