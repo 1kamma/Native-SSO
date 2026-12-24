@@ -124,9 +124,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	var recorded int
 	firstWithLDAPStates := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=47").Scan(&recorded) != nil || recorded == 0
-	// Version 56: the placeholder sweep first covered only users that still had a link row; it now covers everyone once.
+	// The full placeholder sweep (A-1) is recorded as done only after it has succeeded (security_markers), so a failure or
+	// a restart part-way means it runs again on the next start. Recording it with the schema version, before the sweep,
+	// would have skipped it for good.
 	var swept int
-	firstFullPlaceholderSweep := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=56").Scan(&swept) != nil || swept == 0
+	firstFullPlaceholderSweep := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM security_markers WHERE name='placeholder_sweep_full'").Scan(&swept) != nil || swept == 0
 	for _, statement := range strings.Split(string(data), ";") {
 		statement = strings.TrimSpace(statement)
 		if statement == "" {
@@ -138,6 +140,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	if err = s.invalidatePlaceholderPasswords(ctx, firstFullPlaceholderSweep); err != nil {
 		return err
+	}
+	if firstFullPlaceholderSweep {
+		if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO security_markers(name) VALUES('placeholder_sweep_full') ON CONFLICT(name) DO NOTHING`)); err != nil {
+			return err
+		}
 	}
 	// Start a bounded transition window for pre-expiry service accounts.
 	now := time.Now().UTC()
@@ -498,14 +505,19 @@ func (s *Store) RotateSession(ctx context.Context, token string) (string, string
 	if n, _ := result.RowsAffected(); n != 1 {
 		return "", "", fmt.Errorf("session expired")
 	}
-	for _, statement := range []string{
-		`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT $1,auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`,
-		`INSERT INTO session_sources(session_hash,source) SELECT $1,source FROM session_sources WHERE session_hash=$2`,
-		`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT $1,idle_reset_at FROM session_idle WHERE session_hash=$2`,
-		`UPDATE proxy_session_origin SET idp_session_hash=$1 WHERE idp_session_hash=$2`,
-		`DELETE FROM sessions WHERE token_hash=$2`,
+	// Each statement gets exactly the arguments it uses (PostgreSQL cannot type a parameter a statement ignores), and
+	// a parameter in a select list is cast so PostgreSQL knows what it is.
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT CAST($1 AS bytea),auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`INSERT INTO session_sources(session_hash,source) SELECT CAST($1 AS bytea),source FROM session_sources WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT CAST($1 AS bytea),idle_reset_at FROM session_idle WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`UPDATE proxy_session_origin SET idp_session_hash=$1 WHERE idp_session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`DELETE FROM sessions WHERE token_hash=$1`, []any{oldHash[:]}},
 	} {
-		if _, err = tx.ExecContext(ctx, s.query(statement), newHash[:], oldHash[:]); err != nil {
+		if _, err = tx.ExecContext(ctx, s.query(statement.sql), statement.args...); err != nil {
 			return "", "", err
 		}
 	}

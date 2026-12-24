@@ -99,6 +99,7 @@ func runServer() error {
 	}
 	defer database.Close()
 	database.SetPublicBaseURL(cfg.Issuer)
+	warnPrivateEgress(ctx, database)
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
 		Handler:           httpserver.New(cfg, database),
@@ -302,7 +303,7 @@ func runLDAP() error {
 	if err != nil {
 		return err
 	}
-	if !cfg.LDAPEnabled {
+	if !roleEnabled("NATIVESSO_LDAP_ENABLED", cfg.LDAPEnabled, "ldap") {
 		slog.Warn("LDAP server is disabled; set NATIVESSO_LDAP_ENABLED=true to enable it. Exiting.")
 		return nil
 	}
@@ -339,7 +340,7 @@ func runRADIUS() error {
 	if err != nil {
 		return err
 	}
-	if !cfg.RADIUSEnabled {
+	if !roleEnabled("NATIVESSO_RADIUS_ENABLED", cfg.RADIUSEnabled, "radius") {
 		slog.Warn("RADIUS server is disabled; set NATIVESSO_RADIUS_ENABLED=true to enable it. Exiting.")
 		return nil
 	}

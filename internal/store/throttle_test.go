@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,7 +120,7 @@ func TestRevokeOthersEndsTokensAndEmailChangeEndsResetLinks(t *testing.T) {
 		t.Error("the current session was ended")
 	}
 	// A-14
-	if _, err = database.db.ExecContext(ctx, `INSERT INTO password_reset_tokens(token_hash,user_id,expires_at) VALUES(x'01',?,?)`, admin.ID, time.Now().Add(time.Hour)); err != nil {
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO password_reset_tokens(token_hash,user_id,expires_at) VALUES($1,$2,$3)`), []byte{1}, admin.ID, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err = database.UpdateUserProfile(ctx, admin.ID, admin.ID, "new-address@example.com", "Admin", ""); err != nil {
@@ -207,5 +208,83 @@ func TestRotateSessionKeepsTheSessionAndRetiresTheOldToken(t *testing.T) {
 	}
 	if _, _, err = database.RotateSession(ctx, old); err == nil {
 		t.Error("an already rotated token was rotated again")
+	}
+}
+
+// R-5: configured destinations that the egress filter now refuses are found, so the server can warn about them.
+func TestPrivateEgressTargetsAreListed(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "egress-targets")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	if err := database.CreateSCIMSource(ctx, admin.ID, "Local", "http://127.0.0.1:9000/scim/v2", "token-token-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateSCIMSource(ctx, admin.ID, "Public", "https://scim.example.com/v2", "token-token-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	got := database.PrivateEgressTargets(ctx)
+	if len(got) != 1 || !strings.Contains(got[0], "Local") {
+		t.Errorf("targets: %v", got)
+	}
+}
+
+// R-7: origins of proxy logins that were never completed are removed with the expired login.
+func TestCleanupRemovesOriginsOfAbandonedProxyLogins(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "proxy-origin-cleanup")
+	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO proxy_login_origin(state_hash,idp_session_hash) VALUES($1,$2)`), []byte{0x0a}, []byte{0x0b}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.runCleanup(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM proxy_login_origin`).Scan(&n)
+	if n != 0 {
+		t.Errorf("%d abandoned origins left", n)
+	}
+}
+
+// R-11: PostgreSQL cannot type a parameter that the statement does not otherwise use (or one used only in
+// "$1=$1"), so every cleanup statement either uses $1 in a typed comparison or has no argument at all.
+func TestCleanupStatementsBindOnlyWhatTheyUse(t *testing.T) {
+	now := time.Now()
+	for _, st := range cleanupStatements(now, now) {
+		hasPlaceholder := strings.Contains(st.sql, "$")
+		switch {
+		case st.arg == nil && hasPlaceholder:
+			t.Errorf("a statement without an argument has a placeholder: %s", st.sql)
+		case st.arg != nil && !strings.Contains(st.sql, "<$1") && !strings.Contains(st.sql, "<=$1"):
+			t.Errorf("an argument is bound but not compared with a column: %s", st.sql)
+		case strings.Contains(st.sql, "$1=$1"):
+			t.Errorf("an untyped self-comparison: %s", st.sql)
+		}
+	}
+}
+
+// R-16: the startup warning lists every destination the egress filter refuses.
+func TestPrivateEgressWarningMatchesTheFilter(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "egress-warning")
+	hosts := map[string]bool{
+		"http://[::ffff:127.0.0.1]:9/scim": true, "http://169.254.169.254/scim": true, "http://0.0.0.0:9/scim": true,
+		"http://[64:ff9b::a00:1]/scim": true, "http://localhost:9/scim": true, "http://10.1.2.3/scim": true, "http://[fe80::1]/scim": true,
+		"https://scim.example.com/scim": false,
+	}
+	i := 0
+	for url := range hosts {
+		i++
+		// inserted directly: the form validation would already refuse most of these, but older rows can hold any of them
+		if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO scim_sources(id,name,base_url,token) VALUES($1,$2,$3,'t')`), "id"+string(rune('a'+i)), "s"+string(rune('a'+i)), url); err != nil {
+			t.Fatalf("%s: %v", url, err)
+		}
+	}
+	got := strings.Join(database.PrivateEgressTargets(ctx), "\n")
+	for url, refused := range hosts {
+		host := strings.TrimPrefix(strings.TrimPrefix(url, "http://"), "https://")
+		host = host[:strings.Index(host, "/")]
+		if refused != strings.Contains(got, host) {
+			t.Errorf("%s: refused=%v but listed=%v\n%s", url, refused, strings.Contains(got, host), got)
+		}
 	}
 }

@@ -81,8 +81,8 @@ func TestStartupClosesPlaceholderAccountsWithNoLinkRow(t *testing.T) {
 	if _, err = database.Authenticate(ctx, "orphan", placeholderPassword); err != nil {
 		t.Fatalf("precondition: %v", err)
 	}
-	// An upgrade from before this version has not recorded schema version 56.
-	if _, err = database.db.ExecContext(ctx, `DELETE FROM nativesso_schema WHERE version=56`); err != nil {
+	// An upgrade from before this version has not recorded the sweep as done.
+	if _, err = database.db.ExecContext(ctx, `DELETE FROM security_markers WHERE name='placeholder_sweep_full'`); err != nil {
 		t.Fatal(err)
 	}
 	if err = database.Migrate(ctx); err != nil {
@@ -94,5 +94,34 @@ func TestStartupClosesPlaceholderAccountsWithNoLinkRow(t *testing.T) {
 	// a normal local account is untouched
 	if _, err = database.Authenticate(ctx, "admin", "correct horse battery staple"); err != nil {
 		t.Fatalf("a local account was closed: %v", err)
+	}
+}
+
+// R-3: the sweep is recorded as done only after it ran, and a missing marker makes the next start run it again.
+func TestPlaceholderSweepMarkerIsWrittenAfterTheSweep(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "placeholder-marker")
+	marked := func() int {
+		var n int
+		database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_markers WHERE name='placeholder_sweep_full'`).Scan(&n)
+		return n
+	}
+	if marked() != 1 {
+		t.Fatal("a completed migration did not record the sweep")
+	}
+	legacy, _ := password.Hash(placeholderPassword)
+	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES('late','late','','Late',$1,true)`), legacy); err != nil {
+		t.Fatal(err)
+	}
+	// the sweep did not complete (marker absent), even though the schema version is current: it must run again
+	database.db.ExecContext(ctx, `DELETE FROM security_markers`)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Authenticate(ctx, "late", placeholderPassword); err == nil {
+		t.Error("an account with the placeholder hash survived because the sweep was skipped")
+	}
+	if marked() != 1 {
+		t.Error("the marker was not written after the sweep")
 	}
 }

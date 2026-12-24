@@ -5,9 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // A-7: cookies planted from a sibling subdomain.
@@ -34,6 +37,17 @@ func unprefixedCookie(name string) bool {
 	return name == "nativesso_idle_hint" || name == "nativesso_saml_state"
 }
 
+// quarantinePrefix is put in front of an unprefixed outpost cookie that arrived over an HTTPS identity provider. Such a
+// cookie is normal for an application served over plain HTTP (it cannot be Secure, so it cannot carry __Host-), and
+// planted by a sibling subdomain for any other application. The request middleware cannot tell which, so it passes the
+// cookie on under this name and the outpost handlers read it only for an application whose address is http://
+// (outpostCookieValue). For an https application it is ignored, as every other unprefixed cookie is.
+const quarantinePrefix = "unsafe_"
+
+func isOutpostCookie(name string) bool {
+	return name == "nativesso_outpost" || name == "nativesso_outpost_state"
+}
+
 func protectedCookie(name string) bool {
 	return strings.HasPrefix(name, "nativesso_") && !unprefixedCookie(name)
 }
@@ -51,6 +65,8 @@ func hostCookies(issuer string, next http.Handler) http.Handler {
 				case strings.HasPrefix(c.Name, hostPrefix+"nativesso_"):
 					c.Name = strings.TrimPrefix(c.Name, hostPrefix)
 					kept = append(kept, c.Name+"="+c.Value)
+				case isOutpostCookie(c.Name):
+					kept = append(kept, quarantinePrefix+c.Name+"="+c.Value)
 				case protectedCookie(c.Name):
 					// An unprefixed session or CSRF cookie can only have been planted: ignore it.
 				default:
@@ -189,4 +205,40 @@ func decoyCredentialID(username string) string {
 	mac := hmac.New(sha256.New, *key)
 	mac.Write([]byte("decoy-credential:" + strings.ToLower(strings.TrimSpace(username))))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// ---- SAML sign-in return marker ----
+
+// samlStartCookie carries "this browser began this request at this time" across the sign-in page. It is signed (so it
+// cannot be forged or moved to another request) and stateless (so it works across nodes and has nothing to prune).
+const samlStartCookie = "nativesso_saml_start"
+
+func samlStartMAC(sp, id string, at int64) string {
+	key := csrfKey.Load()
+	if key == nil {
+		setCSRFKey(nil)
+		key = csrfKey.Load()
+	}
+	mac := hmac.New(sha256.New, *key)
+	fmt.Fprintf(mac, "saml-start\x00%s\x00%s\x00%d", sp, id, at)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// newSAMLStartToken returns "unix.mac" for a request first accepted at the given time.
+func newSAMLStartToken(sp, id string, at time.Time) string {
+	return strconv.FormatInt(at.Unix(), 10) + "." + samlStartMAC(sp, id, at.Unix())
+}
+
+// validSAMLStartToken reports whether token was issued for exactly this request, within window of now.
+func validSAMLStartToken(token, sp, id string, now time.Time, window time.Duration) bool {
+	unix, mac, ok := strings.Cut(token, ".")
+	if !ok {
+		return false
+	}
+	at, err := strconv.ParseInt(unix, 10, 64)
+	if err != nil || !hmac.Equal([]byte(mac), []byte(samlStartMAC(sp, id, at))) {
+		return false
+	}
+	age := now.Sub(time.Unix(at, 0))
+	return age >= -time.Minute && age <= window
 }

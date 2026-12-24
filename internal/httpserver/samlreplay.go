@@ -13,8 +13,12 @@ import (
 // samlClockSkew is how far a request's IssueInstant may be from now.
 const samlClockSkew = 5 * time.Minute
 
-// samlIDTTL is how long a used request ID is remembered; it covers the whole acceptance window.
-const samlIDTTL = 2*samlClockSkew + time.Minute
+// samlLoginWindow is how long after a request was first accepted its sign-in may take (password, second factor,
+// password manager, a phone to find) before the redirect brings the same request back.
+const samlLoginWindow = 30 * time.Minute
+
+// samlIDTTL is how long a used request ID is remembered; it covers the whole sign-in window.
+const samlIDTTL = samlLoginWindow + 5*time.Minute
 
 // idCache remembers consumed request IDs. It is per process: with several nodes a replay is only refused on the
 // node that saw the original, but the freshness window still bounds it.
@@ -49,14 +53,18 @@ func (c *idCache) consume(key string, now time.Time) bool {
 	return true
 }
 
-// checkSignedSAMLRequest applies the freshness and destination rules to a request from a service provider that
-// registered a signing certificate. destination is the endpoint that received it.
-func checkSignedSAMLRequest(issueInstant time.Time, requestDestination, destination string, now time.Time) error {
-	if issueInstant.IsZero() {
-		return fmt.Errorf("the request has no valid IssueInstant")
-	}
-	if d := now.Sub(issueInstant); d > samlClockSkew || d < -samlClockSkew {
-		return fmt.Errorf("the request is not current (IssueInstant %s)", issueInstant.UTC().Format(time.RFC3339))
+// checkSignedSAMLRequest applies the destination rule, and when checkFresh is set the freshness rule, to a request
+// from a service provider that registered a signing certificate. destination is the endpoint that received it.
+// Freshness is measured when the request is first accepted: the return from the sign-in page presents the same
+// request again, and the SP fixed its IssueInstant long before the user finished typing.
+func checkSignedSAMLRequest(issueInstant time.Time, requestDestination, destination string, now time.Time, checkFresh bool) error {
+	if checkFresh {
+		if issueInstant.IsZero() {
+			return fmt.Errorf("the request has no valid IssueInstant")
+		}
+		if d := now.Sub(issueInstant); d > samlClockSkew || d < -samlClockSkew {
+			return fmt.Errorf("the request is not current (IssueInstant %s)", issueInstant.UTC().Format(time.RFC3339))
+		}
 	}
 	if requestDestination != "" && requestDestination != destination {
 		return fmt.Errorf("the request is addressed to %q, not to this endpoint", requestDestination)

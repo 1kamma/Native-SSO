@@ -58,7 +58,7 @@ func TestSCIMSyncNeverDisablesAdministratorsOrMostUsers(t *testing.T) {
 	}
 	// "a" is promoted locally; the upstream now lists nobody
 	a, _ := database.UserByUsername(ctx, "a")
-	if _, err := database.db.ExecContext(ctx, `UPDATE users SET is_admin=1 WHERE id=?`, a.ID); err != nil {
+	if _, err := database.db.ExecContext(ctx, database.query(`UPDATE users SET is_admin=true WHERE id=$1`), a.ID); err != nil {
 		t.Fatal(err)
 	}
 	summary, err := database.SyncSCIMSource(ctx, source, domain.SCIMSnapshot{})

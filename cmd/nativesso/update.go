@@ -103,7 +103,9 @@ func runUpdate(args []string) error {
 		// Settings the new release needs, added with values that keep the installation as it was (best effort).
 		if _, statErr := os.Stat(config.DefaultEnvFile); statErr == nil {
 			if envErr := migrateEnvFile(config.DefaultEnvFile, true); envErr != nil {
-				fmt.Fprintf(os.Stderr, "could not update %s (%v); run: sudo nativesso migrate-env\n", config.DefaultEnvFile, envErr)
+				// The binary is already in place, so fail loudly: restarting the services without the new settings
+				// could leave a role disabled.
+				return fmt.Errorf("the new binary is installed, but %s could not be updated with the settings this release needs (%v); run `sudo nativesso migrate-env` before restarting the services", config.DefaultEnvFile, envErr)
 			}
 		}
 	case "rollback":

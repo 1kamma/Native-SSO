@@ -149,32 +149,14 @@ func (s *Store) runCleanup(ctx context.Context, retentionDays int) (string, erro
 	if err != nil {
 		return "", err
 	}
-	for _, statement := range []struct {
-		sql string
-		arg time.Time
-	}{
-		{`DELETE FROM saml_debug_messages WHERE created_at<$1`, now.Add(-samlDebugMaxAge)},
-		{`DELETE FROM sessions WHERE expires_at<$1`, now},
-		{`DELETE FROM oidc_authorization_codes WHERE expires_at<$1`, now},
-		{`DELETE FROM oidc_access_tokens WHERE expires_at<$1`, now},
-		{`DELETE FROM oidc_refresh_tokens WHERE expires_at<$1`, now},
-		{`DELETE FROM password_reset_tokens WHERE expires_at<$1`, now},
-		{`DELETE FROM social_login_states WHERE expires_at<$1`, now},
-		{`DELETE FROM saml_login_states WHERE expires_at<$1`, now},
-		{`DELETE FROM radius_source_challenges WHERE expires_at<$1`, now},
-		{`DELETE FROM proxy_sessions WHERE expires_at<$1`, now},
-		{`DELETE FROM saml_idp_retired WHERE retired_at<$1`, now.AddDate(0, 0, -31)},
-		{`DELETE FROM login_attempts WHERE occurred_at<$1`, now.AddDate(0, 0, -91)},
-		{`DELETE FROM radius_challenges WHERE expires_at<$1`, now},
-		{`DELETE FROM radius_sessions WHERE status='stopped' AND stopped_at<$1`, old},
-		{`DELETE FROM proxy_logins WHERE expires_at<$1`, now},
-		{`DELETE FROM email_outbox WHERE subject='Reset your NativeSSO password' AND created_at<=$1`, now.Add(-passwordResetLifetime)},
-		{`DELETE FROM email_outbox WHERE status='failed' AND created_at<$1`, old},
-		{`DELETE FROM webhook_outbox WHERE status='failed' AND created_at<$1`, old},
-		{`DELETE FROM email_outbox WHERE status='sent' AND sent_at<$1`, old},
-		{`DELETE FROM webhook_outbox WHERE status='sent' AND sent_at<$1`, old},
-	} {
-		result, err := s.db.ExecContext(ctx, s.query(statement.sql), statement.arg)
+	for _, statement := range cleanupStatements(now, old) {
+		var result sql.Result
+		var err error
+		if statement.arg == nil { // a statement with no placeholder is run with no argument: PostgreSQL cannot type an unused one
+			result, err = s.db.ExecContext(ctx, s.query(statement.sql))
+		} else {
+			result, err = s.db.ExecContext(ctx, s.query(statement.sql), statement.arg)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -191,4 +173,39 @@ func (s *Store) runAuditRetention(ctx context.Context, days int) (string, error)
 	}
 	n, _ := result.RowsAffected()
 	return fmt.Sprintf("removed %d audit events older than %d days", n, days), nil
+}
+
+// cleanupStatement is one DELETE of the cleanup task: arg is bound to $1, or nil when the statement has no placeholder.
+type cleanupStatement struct {
+	sql string
+	arg any
+}
+
+func cleanupStatements(now, old time.Time) []cleanupStatement {
+	return []cleanupStatement{
+		{`DELETE FROM saml_debug_messages WHERE created_at<$1`, now.Add(-samlDebugMaxAge)},
+		{`DELETE FROM sessions WHERE expires_at<$1`, now},
+		{`DELETE FROM oidc_authorization_codes WHERE expires_at<$1`, now},
+		{`DELETE FROM oidc_access_tokens WHERE expires_at<$1`, now},
+		{`DELETE FROM oidc_refresh_tokens WHERE expires_at<$1`, now},
+		{`DELETE FROM password_reset_tokens WHERE expires_at<$1`, now},
+		{`DELETE FROM social_login_states WHERE expires_at<$1`, now},
+		{`DELETE FROM saml_login_states WHERE expires_at<$1`, now},
+		{`DELETE FROM radius_source_challenges WHERE expires_at<$1`, now},
+		{`DELETE FROM proxy_sessions WHERE expires_at<$1`, now},
+		{`DELETE FROM saml_idp_retired WHERE retired_at<$1`, now.AddDate(0, 0, -31)},
+		{`DELETE FROM login_attempts WHERE occurred_at<$1`, now.AddDate(0, 0, -91)},
+		{`DELETE FROM radius_challenges WHERE expires_at<$1`, now},
+		{`DELETE FROM radius_sessions WHERE status='stopped' AND stopped_at<$1`, old},
+		{`DELETE FROM proxy_logins WHERE expires_at<$1`, now},
+		// Origins of proxy logins that were authorized but never completed (closed tab, blocked cookies): their login row
+		// has just been removed, and nothing else would ever remove them.
+		{`DELETE FROM proxy_login_origin WHERE NOT EXISTS (SELECT 1 FROM proxy_logins l WHERE l.state_hash=proxy_login_origin.state_hash)`, nil},
+		{`DELETE FROM oidc_used_codes WHERE expires_at<$1`, now},
+		{`DELETE FROM email_outbox WHERE subject='Reset your NativeSSO password' AND created_at<=$1`, now.Add(-passwordResetLifetime)},
+		{`DELETE FROM email_outbox WHERE status='failed' AND created_at<$1`, old},
+		{`DELETE FROM webhook_outbox WHERE status='failed' AND created_at<$1`, old},
+		{`DELETE FROM email_outbox WHERE status='sent' AND sent_at<$1`, old},
+		{`DELETE FROM webhook_outbox WHERE status='sent' AND sent_at<$1`, old},
+	}
 }

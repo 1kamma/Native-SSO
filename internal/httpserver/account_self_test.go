@@ -217,3 +217,42 @@ func TestAddingFactorsNeedsProof(t *testing.T) {
 		t.Fatal("the right password did not start enrollment")
 	}
 }
+
+// R-1: the security email goes out when a token is created, not when the page is opened.
+func TestAPITokenNoticeIsSentOnCreationOnly(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "tok", "tok@example.com", "Tok", "tok long password", "")
+	u := f.asUser("tok", "tok long password")
+	_, pg := u.page("/account/api")
+	if _, err := f.db.ClaimDueEmail(ctx, "t", time.Minute); err == nil {
+		t.Fatal("opening the page queued a notice")
+	}
+	csrf := u.hidden(pg, "csrf")
+	if resp, _ := u.postForm("/account/api/tokens", url.Values{"csrf": {csrf}, "name": {"ci"}, "lifetime": {"1h"}, "verification": {"tok long password"}}, false); resp.StatusCode >= 400 {
+		t.Fatalf("create: %d", resp.StatusCode)
+	}
+	msg, err := f.db.ClaimDueEmail(ctx, "t", time.Minute)
+	if err != nil || !strings.Contains(msg.Body, "API token was created") {
+		t.Fatalf("no notice after creating a token: %v %q", err, msg.Body)
+	}
+}
+
+// R-10: a user with passkeys and no authenticator is told what is actually needed.
+func TestPasskeyOnlyUserIsToldToUseTheirPasskey(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "pk", "pk@example.com", "Pk", "pk long password", "")
+	pk, _ := f.db.UserByUsername(ctx, "pk")
+	if err := f.db.CreatePasskeyCredential(ctx, pk.ID, domain.PasskeyCredential{ID: "k1", UserID: pk.ID, Name: "k", PublicKey: []byte{0}, Algorithm: -7}, ""); err != nil {
+		t.Fatal(err)
+	}
+	u := f.asUser("pk", "pk long password")
+	_, pg := u.page("/account/security")
+	_, body := u.postForm("/account/security/totp/begin", url.Values{"csrf": {u.hidden(pg, "csrf")}, "verification": {"pk long password"}}, false)
+	if !strings.Contains(body, "Sign in again with your passkey") || strings.Contains(body, "Your current password is required") {
+		t.Errorf("the message does not name the passkey:\n%s", body)
+	}
+}

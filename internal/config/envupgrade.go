@@ -10,7 +10,10 @@ import (
 // Setting is one variable UpgradeEnvFile may add, with the value that keeps the installation working.
 type Setting struct{ Key, Value, Comment string }
 
-// UpgradeSettings decides what to add to an environment file written by an earlier release. A variable the file
+// UpgradeSettings decides what to add to an environment file written by an earlier release. Most values keep the
+// installation as it was; NATIVESSO_ALLOW_PRIVATE_EGRESS=false is the exception: it records the new default, under which
+// calls to localhost are refused where earlier releases allowed them (the server warns at startup about configured
+// targets that are affected). A variable the file
 // already sets (even to a different value) is never touched.
 //
 //	ldapInstalled, radiusInstalled: the systemd unit for that role exists, so the role is running and must stay enabled.
@@ -26,7 +29,7 @@ func UpgradeSettings(ldapInstalled, radiusInstalled, insecureDatabase bool) []Se
 	settings := []Setting{
 		{"NATIVESSO_LDAP_ENABLED", b(ldapInstalled), "The built-in LDAP server starts only when this is true (set from whether its service is installed)."},
 		{"NATIVESSO_RADIUS_ENABLED", b(radiusInstalled), "The built-in RADIUS server starts only when this is true (set from whether its service is installed)."},
-		{"NATIVESSO_ALLOW_PRIVATE_EGRESS", "false", "Outbound calls to webhooks, identity providers, SCIM and signing services may not reach loopback or private networks. Set true if yours are internal."},
+		{"NATIVESSO_ALLOW_PRIVATE_EGRESS", "false", "Outbound calls to webhooks, identity providers, SCIM and signing services may no longer reach loopback or private networks (earlier releases allowed loopback). Set true if any of yours are on localhost or an internal network."},
 	}
 	if insecureDatabase {
 		settings = append(settings, Setting{"NATIVESSO_DATABASE_ALLOW_INSECURE", "true", "ADDED BY UPGRADE: the PostgreSQL connection to another host is not encrypted. Add sslmode=verify-full to NATIVESSO_DATABASE_URL, then set this to false."})

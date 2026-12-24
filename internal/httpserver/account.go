@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,8 +137,12 @@ func (h *handler) beginTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err = h.verifyAccountSecurity(r, session, proof); err != nil {
 		message := "Your current password is required to set up an authenticator."
-		if status.Enabled {
+		switch {
+		case status.Enabled:
 			message = "A current authenticator or recovery code is required to replace MFA."
+		case status.Passkeys > 0:
+			// verifyAccountSecurity asks for a passkey sign-in within the last few minutes, not a password
+			message = "Sign in again with your passkey, then set up the authenticator within " + strconv.Itoa(int(recentMFA.Minutes())) + " minutes."
 		}
 		h.renderAccountSecurityError(w, r, session, message)
 		return
