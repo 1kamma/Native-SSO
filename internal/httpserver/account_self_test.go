@@ -238,3 +238,21 @@ func TestAPITokenNoticeIsSentOnCreationOnly(t *testing.T) {
 		t.Fatalf("no notice after creating a token: %v %q", err, msg.Body)
 	}
 }
+
+// R-10: a user with passkeys and no authenticator is told what is actually needed.
+func TestPasskeyOnlyUserIsToldToUseTheirPasskey(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "pk", "pk@example.com", "Pk", "pk long password", "")
+	pk, _ := f.db.UserByUsername(ctx, "pk")
+	if err := f.db.CreatePasskeyCredential(ctx, pk.ID, domain.PasskeyCredential{ID: "k1", UserID: pk.ID, Name: "k", PublicKey: []byte{0}, Algorithm: -7}, ""); err != nil {
+		t.Fatal(err)
+	}
+	u := f.asUser("pk", "pk long password")
+	_, pg := u.page("/account/security")
+	_, body := u.postForm("/account/security/totp/begin", url.Values{"csrf": {u.hidden(pg, "csrf")}, "verification": {"pk long password"}}, false)
+	if !strings.Contains(body, "Sign in again with your passkey") || strings.Contains(body, "Your current password is required") {
+		t.Errorf("the message does not name the passkey:\n%s", body)
+	}
+}
