@@ -28,13 +28,21 @@ import (
 // hostPrefix is added to site-wide cookies over HTTPS.
 const hostPrefix = "__Host-"
 
-// unprefixedCookie names cookies that stay as they are: the idle hint is read by script, the SAML state cookie is
-// scoped to a path (the __Host- prefix requires Path=/), and the outpost cookies belong to the application's own host,
-// which may be plain HTTP behind an HTTPS identity provider; there they cannot be Secure, so they could never carry
-// the prefix, and dropping them as "planted" would loop the user through sign-in forever. They are single-purpose,
-// bound to one application and to the NativeSSO session that approved them (Z-10).
+// unprefixedCookie names cookies that stay as they are: the idle hint is read by script, and the SAML state
+// cookie is scoped to a path (the __Host- prefix requires Path=/).
 func unprefixedCookie(name string) bool {
-	return name == "nativesso_idle_hint" || name == "nativesso_saml_state" || name == "nativesso_outpost" || name == "nativesso_outpost_state"
+	return name == "nativesso_idle_hint" || name == "nativesso_saml_state"
+}
+
+// quarantinePrefix is put in front of an unprefixed outpost cookie that arrived over an HTTPS identity provider. Such a
+// cookie is normal for an application served over plain HTTP (it cannot be Secure, so it cannot carry __Host-), and
+// planted by a sibling subdomain for any other application. The request middleware cannot tell which, so it passes the
+// cookie on under this name and the outpost handlers read it only for an application whose address is http://
+// (outpostCookieValue). For an https application it is ignored, as every other unprefixed cookie is.
+const quarantinePrefix = "unsafe_"
+
+func isOutpostCookie(name string) bool {
+	return name == "nativesso_outpost" || name == "nativesso_outpost_state"
 }
 
 func protectedCookie(name string) bool {
@@ -54,6 +62,8 @@ func hostCookies(issuer string, next http.Handler) http.Handler {
 				case strings.HasPrefix(c.Name, hostPrefix+"nativesso_"):
 					c.Name = strings.TrimPrefix(c.Name, hostPrefix)
 					kept = append(kept, c.Name+"="+c.Value)
+				case isOutpostCookie(c.Name):
+					kept = append(kept, quarantinePrefix+c.Name+"="+c.Value)
 				case protectedCookie(c.Name):
 					// An unprefixed session or CSRF cookie can only have been planted: ignore it.
 				default:

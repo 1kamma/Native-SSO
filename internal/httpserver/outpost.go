@@ -120,13 +120,28 @@ func stripIdentityHeaders(header http.Header) {
 	}
 }
 
+// outpostCookieValue reads an outpost cookie. Over an HTTPS identity provider only a cookie that arrived with the
+// __Host- prefix is trusted for an https application; an application served over plain HTTP cannot use the prefix, so
+// for it the unprefixed cookie (passed on under quarantinePrefix by hostCookies) is the genuine one. For an https
+// application a plain cookie is ignored: it could have been planted from a sibling subdomain (login fixation).
+func (h *handler) outpostCookieValue(r *http.Request, app domain.ProxyApp, name string) (string, bool) {
+	if strings.HasPrefix(h.config.Issuer, "https://") && strings.HasPrefix(strings.ToLower(app.ExternalURL), "http://") {
+		name = quarantinePrefix + name
+	}
+	cookie, err := r.Cookie(name)
+	if err != nil {
+		return "", false
+	}
+	return cookie.Value, true
+}
+
 // proxySession returns the signed-in user of an application request, or false.
 func (h *handler) proxySession(r *http.Request, app domain.ProxyApp) (domain.User, bool) {
-	cookie, err := r.Cookie(outpostCookie)
-	if err != nil {
+	value, found := h.outpostCookieValue(r, app, outpostCookie)
+	if !found {
 		return domain.User{}, false
 	}
-	user, err := h.backend.ProxySessionUser(r.Context(), cookie.Value, app.ID)
+	user, err := h.backend.ProxySessionUser(r.Context(), value, app.ID)
 	if err != nil {
 		return domain.User{}, false
 	}
@@ -276,8 +291,8 @@ func (h *handler) outpostCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, code := r.URL.Query().Get("state"), r.URL.Query().Get("code")
-	cookie, err := r.Cookie(outpostStateCookie)
-	if state == "" || code == "" || err != nil || cookie.Value != state {
+	cookieState, found := h.outpostCookieValue(r, app, outpostStateCookie)
+	if state == "" || code == "" || !found || cookieState != state {
 		http.Error(w, "invalid sign-in state", http.StatusBadRequest)
 		return
 	}
@@ -305,8 +320,8 @@ func (h *handler) outpostSignOut(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if cookie, err := r.Cookie(outpostCookie); err == nil {
-		_ = h.backend.DeleteProxySession(r.Context(), cookie.Value)
+	if value, found := h.outpostCookieValue(r, app, outpostCookie); found {
+		_ = h.backend.DeleteProxySession(r.Context(), value)
 	}
 	h.outpostCookie(w, app, outpostCookie, "", -time.Hour)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -371,7 +386,7 @@ func (h *handler) serveProxy(w http.ResponseWriter, r *http.Request, app domain.
 			cookies := pr.In.Cookies()
 			pr.Out.Header.Del("Cookie")
 			for _, c := range cookies {
-				if c.Name != outpostCookie && c.Name != outpostStateCookie {
+				if c.Name != outpostCookie && c.Name != outpostStateCookie && c.Name != quarantinePrefix+outpostCookie && c.Name != quarantinePrefix+outpostStateCookie {
 					pr.Out.AddCookie(c)
 				}
 			}

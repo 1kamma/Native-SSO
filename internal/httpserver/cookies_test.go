@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"nativesso/internal/config"
+	"nativesso/internal/domain"
 )
 
 // A-7 (1): over HTTPS the site-wide cookies are sent as __Host-<name>, handlers keep seeing the plain names,
@@ -43,14 +44,6 @@ func TestHostCookiePrefix(t *testing.T) {
 		names = append(names, name)
 	}
 	want := []string{"__Host-nativesso_session", "nativesso_idle_hint", "nativesso_saml_state", "nativesso_other"}
-	// R-8: outpost cookies of an application on plain HTTP survive (they are not Secure, so never prefixed)
-	req2 := httptest.NewRequest("GET", "https://sso.example.com/", nil)
-	req2.Header.Add("Cookie", "nativesso_outpost=app-session; nativesso_outpost_state=s")
-	seen = nil
-	handler.ServeHTTP(httptest.NewRecorder(), req2)
-	if got := strings.Join(seen, ","); !strings.Contains(got, "nativesso_outpost=app-session") || !strings.Contains(got, "nativesso_outpost_state=s") {
-		t.Errorf("outpost cookies were dropped: %s", got)
-	}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("Set-Cookie names %v, want %v", names, want)
 	}
@@ -84,5 +77,49 @@ func TestAnonymousCSRFTokensAreSigned(t *testing.T) {
 	form.AddCookie(&http.Cookie{Name: "nativesso_login_csrf", Value: random})
 	if validDoubleSubmit(form, "nativesso_login_csrf") {
 		t.Error("an attacker-chosen token that matches in cookie and form was accepted")
+	}
+}
+
+// R-8 / R-13: outpost cookies. For an http:// application behind an https identity provider the plain cookie is the
+// genuine one and must work (no sign-in loop); for an https application a plain cookie could have been planted from a
+// sibling subdomain and must be ignored, while the __Host- one is trusted.
+func TestOutpostCookiesFollowTheApplicationScheme(t *testing.T) {
+	h := &handler{config: config.Config{Issuer: "https://sso.example.com"}}
+	var seen *http.Request
+	chain := hostCookies("https://sso.example.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r }))
+	through := func(cookie string) *http.Request {
+		req := httptest.NewRequest("GET", "https://app.example.com/", nil)
+		req.Header.Add("Cookie", cookie)
+		chain.ServeHTTP(httptest.NewRecorder(), req)
+		return seen
+	}
+	httpApp := domain.ProxyApp{ExternalURL: "http://app.internal"}
+	httpsApp := domain.ProxyApp{ExternalURL: "https://app.example.com"}
+
+	r := through("nativesso_outpost=plain-session; nativesso_outpost_state=plain-state")
+	if v, ok := h.outpostCookieValue(r, httpApp, outpostCookie); !ok || v != "plain-session" {
+		t.Errorf("an http application lost its session cookie: %q %v", v, ok)
+	}
+	if v, ok := h.outpostCookieValue(r, httpApp, outpostStateCookie); !ok || v != "plain-state" {
+		t.Errorf("an http application lost its state cookie: %q %v", v, ok)
+	}
+	if v, ok := h.outpostCookieValue(r, httpsApp, outpostCookie); ok {
+		t.Errorf("a planted plain cookie was trusted for an https application: %q", v)
+	}
+	if v, ok := h.outpostCookieValue(r, httpsApp, outpostStateCookie); ok {
+		t.Errorf("a planted plain state cookie was trusted for an https application: %q", v)
+	}
+
+	r = through("__Host-nativesso_outpost=real-session; __Host-nativesso_outpost_state=real-state")
+	if v, ok := h.outpostCookieValue(r, httpsApp, outpostCookie); !ok || v != "real-session" {
+		t.Errorf("an https application lost its prefixed session cookie: %q %v", v, ok)
+	}
+	if v, ok := h.outpostCookieValue(r, httpsApp, outpostStateCookie); !ok || v != "real-state" {
+		t.Errorf("an https application lost its prefixed state cookie: %q %v", v, ok)
+	}
+	// planting a value next to the real one must not replace it
+	r = through("nativesso_outpost=attacker; __Host-nativesso_outpost=real-session")
+	if v, _ := h.outpostCookieValue(r, httpsApp, outpostCookie); v != "real-session" {
+		t.Errorf("a planted cookie displaced the real one: %q", v)
 	}
 }
