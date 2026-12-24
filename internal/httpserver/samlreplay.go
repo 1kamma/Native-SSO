@@ -17,7 +17,7 @@ const samlClockSkew = 5 * time.Minute
 // password manager, a phone to find) before the redirect brings the same request back.
 const samlLoginWindow = 30 * time.Minute
 
-// samlIDTTL is how long a request ID is remembered; it covers the whole sign-in window.
+// samlIDTTL is how long a used request ID is remembered; it covers the whole sign-in window.
 const samlIDTTL = samlLoginWindow + 5*time.Minute
 
 // idCache remembers consumed request IDs. It is per process: with several nodes a replay is only refused on the
@@ -51,25 +51,6 @@ func (c *idCache) consume(key string, now time.Time) bool {
 	}
 	c.seen[key] = now
 	return true
-}
-
-// has reports whether key was recorded within ttl; put records it.
-func (c *idCache) has(key string, now time.Time, ttl time.Duration) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	at, ok := c.seen[key]
-	return ok && now.Sub(at) <= ttl
-}
-
-func (c *idCache) put(key string, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.seen == nil {
-		c.seen = map[string]time.Time{}
-	}
-	if len(c.seen) < maxRememberedIDs {
-		c.seen[key] = now
-	}
 }
 
 // checkSignedSAMLRequest applies the destination rule, and when checkFresh is set the freshness rule, to a request

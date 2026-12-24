@@ -107,6 +107,20 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	if resp, body := get(signedQuery("SAMLRequest", deflateB64(stale), "r", rsaKey)); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "not current") {
 		t.Errorf("stale signed AuthnRequest: %d %s", resp.StatusCode, body)
 	}
+	// R-14: the same stale request is accepted on the return leg only from the browser that holds the signed marker for
+	// exactly this request (a captured request presented elsewhere has no marker and must be fresh)
+	staleQuery := signedQuery("SAMLRequest", deflateB64(stale), "r", rsaKey)
+	withMarker := func(id string) (*http.Response, string) {
+		req, _ := http.NewRequest("GET", f.issuer+"/saml/sso?"+staleQuery, nil)
+		req.AddCookie(&http.Cookie{Name: samlStartCookie, Value: newSAMLStartToken(spEntity, id, time.Now().Add(-20*time.Minute))})
+		return f.do(req)
+	}
+	if resp, body := withMarker("_other"); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "not current") {
+		t.Errorf("a marker for another request was honoured: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := withMarker("_stale"); resp.StatusCode != http.StatusOK || !strings.Contains(body, "SAMLResponse") {
+		t.Errorf("the return leg of a slow sign-in was refused: %d %s", resp.StatusCode, body)
+	}
 	// tampered RelayState, wrong key
 	tampered := strings.Replace(good, "relay-1", "relay-2", 1)
 	if resp, _ := get(tampered); resp.StatusCode != http.StatusBadRequest {
@@ -312,7 +326,6 @@ func TestSAMLSigningKeyRotation(t *testing.T) {
 
 // R-6: a slow sign-in does not make the return leg of a signed request fail, but a stale request is still refused at first sight.
 func TestSignedAuthnRequestSurvivesASlowSignIn(t *testing.T) {
-	var c idCache
 	now := time.Now()
 	if err := checkSignedSAMLRequest(now.Add(-time.Hour), "", "x", now, true); err == nil {
 		t.Fatal("a stale request was accepted at first presentation")
@@ -323,14 +336,17 @@ func TestSignedAuthnRequestSurvivesASlowSignIn(t *testing.T) {
 	if err := checkSignedSAMLRequest(now, "https://other/saml/sso", "https://idp/saml/sso", now, false); err == nil {
 		t.Fatal("a wrong Destination was accepted on the return leg")
 	}
-	c.put("started|sp|_1", now)
-	if !c.has("started|sp|_1", now.Add(20*time.Minute), samlLoginWindow) {
-		t.Error("the request was forgotten within the sign-in window")
+	token := newSAMLStartToken("sp", "_1", now)
+	if !validSAMLStartToken(token, "sp", "_1", now.Add(20*time.Minute), samlLoginWindow) {
+		t.Error("the marker was refused within the sign-in window")
 	}
-	if c.has("started|sp|_1", now.Add(40*time.Minute), samlLoginWindow) {
+	if validSAMLStartToken(token, "sp", "_1", now.Add(40*time.Minute), samlLoginWindow) {
 		t.Error("the sign-in window never ends")
 	}
-	if c.has("started|sp|_2", now, samlLoginWindow) {
-		t.Error("an unknown request counts as returning")
+	if validSAMLStartToken(token, "sp", "_2", now, samlLoginWindow) || validSAMLStartToken(token, "other", "_1", now, samlLoginWindow) {
+		t.Error("a marker issued for one request works for another")
+	}
+	if validSAMLStartToken("1.AAAA", "sp", "_1", now, samlLoginWindow) || validSAMLStartToken("", "sp", "_1", now, samlLoginWindow) {
+		t.Error("a forged marker was accepted")
 	}
 }

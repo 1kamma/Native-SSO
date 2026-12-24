@@ -5,9 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // A-7: cookies planted from a sibling subdomain.
@@ -202,4 +205,40 @@ func decoyCredentialID(username string) string {
 	mac := hmac.New(sha256.New, *key)
 	mac.Write([]byte("decoy-credential:" + strings.ToLower(strings.TrimSpace(username))))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// ---- SAML sign-in return marker ----
+
+// samlStartCookie carries "this browser began this request at this time" across the sign-in page. It is signed (so it
+// cannot be forged or moved to another request) and stateless (so it works across nodes and has nothing to prune).
+const samlStartCookie = "nativesso_saml_start"
+
+func samlStartMAC(sp, id string, at int64) string {
+	key := csrfKey.Load()
+	if key == nil {
+		setCSRFKey(nil)
+		key = csrfKey.Load()
+	}
+	mac := hmac.New(sha256.New, *key)
+	fmt.Fprintf(mac, "saml-start\x00%s\x00%s\x00%d", sp, id, at)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// newSAMLStartToken returns "unix.mac" for a request first accepted at the given time.
+func newSAMLStartToken(sp, id string, at time.Time) string {
+	return strconv.FormatInt(at.Unix(), 10) + "." + samlStartMAC(sp, id, at.Unix())
+}
+
+// validSAMLStartToken reports whether token was issued for exactly this request, within window of now.
+func validSAMLStartToken(token, sp, id string, now time.Time, window time.Duration) bool {
+	unix, mac, ok := strings.Cut(token, ".")
+	if !ok {
+		return false
+	}
+	at, err := strconv.ParseInt(unix, 10, 64)
+	if err != nil || !hmac.Equal([]byte(mac), []byte(samlStartMAC(sp, id, at))) {
+		return false
+	}
+	age := now.Sub(time.Unix(at, 0))
+	return age >= -time.Minute && age <= window
 }

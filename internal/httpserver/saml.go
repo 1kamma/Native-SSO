@@ -271,15 +271,19 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	if sp.SigningCertPEM != "" {
 		// A signed request is only as good as it is fresh: without this check one captured request would work forever.
-		started := "started|" + sp.EntityID + "|" + req.ID
 		now := time.Now()
-		returning := h.samlIDs.has(started, now, samlLoginWindow) // back from the sign-in page with the same request
+		// Back from the sign-in page with the same request? Only this browser, which was given a signed marker when
+		// the request was first accepted, counts as returning; a captured request presented elsewhere must be fresh.
+		returning := false
+		if c, cerr := r.Cookie(samlStartCookie); cerr == nil {
+			returning = validSAMLStartToken(c.Value, sp.EntityID, req.ID, now, samlLoginWindow)
+		}
 		if err = checkSignedSAMLRequest(req.IssueInstant, req.Destination, h.config.Issuer+"/saml/sso", now, !returning); err != nil {
 			http.Error(w, "request: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 		if !returning {
-			h.samlIDs.put(started, now)
+			h.setCookie(w, samlStartCookie, newSAMLStartToken(sp.EntityID, req.ID, now), samlLoginWindow, true)
 		}
 	}
 	// The response goes to the ACS URL the request names, if it is registered, or to the default one.
