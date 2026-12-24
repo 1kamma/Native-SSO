@@ -111,7 +111,11 @@ func TestAlwaysRequireMFAPreference(t *testing.T) {
 	if resp, _ := set("default", "not my password"); resp.StatusCode == http.StatusSeeOther {
 		t.Error("relaxed without verification")
 	}
-	if resp, _ := set("default", "ravi long password"); resp.StatusCode != http.StatusSeeOther {
+	// A-3: for an account with an authenticator the password is not proof; a recovery code is
+	if resp, _ := set("default", "ravi long password"); resp.StatusCode == http.StatusSeeOther {
+		t.Fatal("the password alone relaxed the requirement of an account with an authenticator")
+	}
+	if resp, _ := set("default", recovery[1]); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("relax: %d", resp.StatusCode)
 	}
 	if status, _ := f.db.MFAStatus(ctx, ravi.ID); status.Always {
@@ -189,4 +193,27 @@ func mustUser(t *testing.T, f *oidcFixture, name string) string {
 		t.Fatal(err)
 	}
 	return u.ID
+}
+
+// A-2: attaching an authenticator, or linking an outside identity, needs proof even
+// before any second factor exists, so a borrowed session cannot add permanent credentials.
+func TestAddingFactorsNeedsProof(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "tia", "tia@example.com", "Tia", "tia long password", "")
+	f.db.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	tia := f.asUser("tia", "tia long password")
+	_, pg := tia.page("/account/security")
+	csrf := tia.hidden(pg, "csrf")
+	resp, body := tia.postForm("/account/security/totp/begin", url.Values{"csrf": {csrf}, "verification": {"wrong password!!"}}, false)
+	if strings.Contains(body, "Provisioning URI") {
+		t.Fatalf("an authenticator was started without proof: %d", resp.StatusCode)
+	}
+	if _, body = tia.postForm("/account/security/totp/begin", url.Values{"csrf": {csrf}}, false); strings.Contains(body, "Provisioning URI") {
+		t.Fatal("an authenticator was started with no proof at all")
+	}
+	if _, body = tia.postForm("/account/security/totp/begin", url.Values{"csrf": {csrf}, "verification": {"tia long password"}}, false); !strings.Contains(body, "Provisioning URI") {
+		t.Fatal("the right password did not start enrollment")
+	}
 }

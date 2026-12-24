@@ -35,6 +35,7 @@ func (h *handler) apiAccess(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?next=/account/api", http.StatusSeeOther)
 		return
 	}
+	h.notify(r, session.User.ID, "A personal API token was created for your account.")
 	data, err := h.apiAccessPage(r, session)
 	if err != nil {
 		h.internalError(w, err)

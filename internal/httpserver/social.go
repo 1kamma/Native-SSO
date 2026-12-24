@@ -65,6 +65,11 @@ func (h *handler) socialLink(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	// Linking an outside identity is a permanent way to sign in as this user: ask for proof first.
+	if err := h.verifyAccountSecurity(r, session, r.FormValue("verification")); err != nil {
+		h.renderAccountSecurityError(w, r, session, "Your current password, authenticator code, or recent passkey sign-in is required to link an account.")
+		return
+	}
 	h.beginSocial(w, r, r.FormValue("source_id"), session.User.ID, "", "/account/security")
 }
 
@@ -137,6 +142,7 @@ func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 			h.renderAccountSecurityError(w, r, session, err.Error())
 			return
 		}
+		h.notify(r, session.User.ID, "An external sign-in identity was linked to your account.")
 		http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 		return
 	}

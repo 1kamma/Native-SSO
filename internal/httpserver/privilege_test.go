@@ -19,10 +19,10 @@ func TestDelegatedPermissionsCannotEscalate(t *testing.T) {
 	}
 	id := func(n string) string { u, _ := f.db.UserByUsername(ctx, n); return u.ID }
 	grant(t, f, "sam", "service-accounts.read", "service-accounts.write") // Z-1
-	grant(t, f, "una", "users.read", "users.write")                        // Z-5, Z-7
-	grant(t, f, "rol", "roles.manage", "users.read")                       // a delegated holder of more rights than una
-	grant(t, f, "gwy", "groups.read", "groups.write")                      // Z-6
-	grant(t, f, "app", "applications.read", "applications.write")          // Z-4
+	grant(t, f, "una", "users.read", "users.write")                       // Z-5, Z-7
+	grant(t, f, "rol", "roles.manage", "users.read")                      // a delegated holder of more rights than una
+	grant(t, f, "gwy", "groups.read", "groups.write")                     // Z-6
+	grant(t, f, "app", "applications.read", "applications.write")         // Z-4
 
 	post := func(who, path string, v url.Values) (*http.Response, string) {
 		u := f.asUser(who, who+" original password")
@@ -70,10 +70,18 @@ func TestDelegatedPermissionsCannotEscalate(t *testing.T) {
 	f.db.CreateGroup(ctx, admin.ID, "Role holders", "", "")
 	groups, _ := f.db.ListGroups(ctx)
 	var gid string
-	for _, g := range groups { if g.Name == "Role holders" { gid = g.ID } }
+	for _, g := range groups {
+		if g.Name == "Role holders" {
+			gid = g.ID
+		}
+	}
 	f.db.CreateRole(ctx, admin.ID, "managers", "", []string{"roles.manage"}, "")
 	roles, _ := f.db.ListRoles(ctx)
-	for _, r := range roles { if r.Name == "managers" { f.db.AssignRole(ctx, admin.ID, r.ID, "group", gid, "") } }
+	for _, r := range roles {
+		if r.Name == "managers" {
+			f.db.AssignRole(ctx, admin.ID, r.ID, "group", gid, "")
+		}
+	}
 	resp, body = post("gwy", "/admin/groups/members", url.Values{"group_id": {gid}, "user_id": {id("gwy")}})
 	refused("joining a group that grants roles.manage", resp, body)
 

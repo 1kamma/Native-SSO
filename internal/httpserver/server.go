@@ -189,6 +189,7 @@ type Backend interface {
 	UpdateOwnDisplayName(context.Context, string, string, string) error
 	ChangeOwnPassword(context.Context, string, string, string, string, string) error
 	SetMFAAlways(context.Context, string, bool, string) error
+	NotifyAccountChange(ctx context.Context, userID, what, remote string)
 	ListUserSessions(context.Context, string, string) ([]domain.UserSession, error)
 	RevokeUserSession(context.Context, string, string, string, string) error
 	RevokeOtherSessions(context.Context, string, string, string) (int, error)

@@ -23,6 +23,13 @@ func (h *handler) accountSecurity(w http.ResponseWriter, r *http.Request) {
 	h.render(w, "account_security.html", data)
 }
 
+// notify emails the user that a sign-in related setting changed, when email is available.
+func (h *handler) notify(r *http.Request, userID, what string) {
+	if h.emailEnabled(r.Context()) {
+		h.backend.NotifyAccountChange(r.Context(), userID, what, r.RemoteAddr)
+	}
+}
+
 func (h *handler) updateOwnProfile(w http.ResponseWriter, r *http.Request) {
 	session, ok := currentSession(r)
 	if !ok || !validSessionCSRF(r, session) {
@@ -53,6 +60,7 @@ func (h *handler) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
 		h.renderAccountSecurityError(w, r, session, err.Error())
 		return
 	}
+	h.notify(r, session.User.ID, "Your password was changed and every session was signed out.")
 	h.setCookie(w, "nativesso_session", "", -time.Hour, true)
 	h.flash(w, "Password changed. Please sign in again.")
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -120,11 +128,19 @@ func (h *handler) beginTOTP(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
-	if status.Enabled {
-		if err = h.secondFactor(r, session.User.ID, strings.TrimSpace(r.FormValue("current_code"))); err != nil {
-			h.renderAccountSecurityError(w, r, session, "A current authenticator or recovery code is required to replace MFA.")
-			return
+	// Starting (or replacing) an authenticator needs proof even when none is enrolled yet: a borrowed session
+	// must not be able to attach its own authenticator and lock the owner out.
+	proof := r.FormValue("verification")
+	if proof == "" {
+		proof = r.FormValue("current_code")
+	}
+	if err = h.verifyAccountSecurity(r, session, proof); err != nil {
+		message := "Your current password is required to set up an authenticator."
+		if status.Enabled {
+			message = "A current authenticator or recovery code is required to replace MFA."
 		}
+		h.renderAccountSecurityError(w, r, session, message)
+		return
 	}
 	secret, err := h.backend.BeginTOTPEnrollment(r.Context(), session.User.ID, r.RemoteAddr)
 	if err != nil {
@@ -152,6 +168,7 @@ func (h *handler) activateTOTP(w http.ResponseWriter, r *http.Request) {
 		h.renderAccountSecurityError(w, r, session, err.Error())
 		return
 	}
+	h.notify(r, session.User.ID, "An authenticator application was set up for your account.")
 	data, err := h.accountSecurityPage(r, session)
 	if err != nil {
 		h.internalError(w, err)

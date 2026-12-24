@@ -191,7 +191,7 @@ func TestSocialSignInWithoutAutoCreationAndAccountLinking(t *testing.T) {
 	if resp, _ := p.start("/account/security/social/link", url.Values{"source_id": {p.source.ID}, "csrf": {"wrong"}}); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("bad CSRF: %d", resp.StatusCode)
 	}
-	resp, authURL := p.start("/account/security/social/link", url.Values{"source_id": {p.source.ID}, "csrf": {p.local.hidden(page, "csrf")}})
+	resp, authURL := p.start("/account/security/social/link", url.Values{"source_id": {p.source.ID}, "csrf": {p.local.hidden(page, "csrf")}, "verification": {"correct horse battery staple"}})
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("link start: %d", resp.StatusCode)
 	}

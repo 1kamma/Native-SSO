@@ -81,6 +81,7 @@ func (h *handler) finishPasskeyRegistration(w http.ResponseWriter, r *http.Reque
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.notify(r, session.User.ID, "A passkey was added to your account.")
 	if err = h.backend.DeletePasskeyChallenge(r.Context(), challenge); err != nil {
 		h.internalError(w, err)
 		return
@@ -218,22 +219,34 @@ func (h *handler) deletePasskey(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/account/security", http.StatusSeeOther)
 }
 
+// recentMFA is how long a passkey or authenticator sign-in counts as proof for security changes.
+const recentMFA = 10 * time.Minute
+
+// verifyAccountSecurity asks for proof before a change that lets someone sign in as the user (a new factor, a
+// linked identity, an API token) or that relaxes a requirement. What counts as proof depends on what the account
+// protects itself with, and a password never stands in for a second factor:
+//   - an enrolled authenticator: a current authenticator or recovery code;
+//   - passkeys only: a passkey sign-in within the last few minutes;
+//   - neither: the current password.
+//
+// Otherwise a phished password plus a borrowed session would be enough to add a permanent credential.
 func (h *handler) verifyAccountSecurity(r *http.Request, session domain.Session, verification string) error {
 	status, err := h.backend.MFAStatus(r.Context(), session.User.ID)
 	if err != nil {
 		return err
 	}
+	verification = strings.TrimSpace(verification)
 	if status.Enabled {
-		if err = h.secondFactor(r, session.User.ID, strings.TrimSpace(verification)); err == nil {
+		return h.secondFactor(r, session.User.ID, verification)
+	}
+	if status.Passkeys > 0 {
+		if session.MFAAt != nil && time.Since(*session.MFAAt) <= recentMFA {
 			return nil
 		}
-	}
-	if !h.credentialAllowed(r, session.User.Username) {
-		return fmt.Errorf("verification unavailable")
+		return fmt.Errorf("sign in again with your passkey, then retry")
 	}
 	authenticated, err := h.backend.Authenticate(r.Context(), session.User.Username, verification)
 	if err != nil {
-		h.credentialFailure(r, session.User.Username)
 		return err
 	}
 	if authenticated.ID != session.User.ID {

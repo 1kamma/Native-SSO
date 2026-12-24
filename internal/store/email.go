@@ -31,10 +31,9 @@ func (s *Store) EnqueueEmail(ctx context.Context, to, subject, body string) (str
 	if err != nil {
 		return "", err
 	}
-	if subject == "Reset your NativeSSO password" {
-		if body, err = s.sealSecret("Recovery email:"+id, body); err != nil {
-			return "", err
-		}
+	// every queued body is sealed at rest, not only recovery links: notifications name accounts and addresses
+	if body, err = s.sealSecret("Recovery email:"+id, body); err != nil {
+		return "", err
 	}
 	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO email_outbox(id,to_address,subject,body) VALUES($1,$2,$3,$4)`), id, to, subject, body)
 	return id, err
@@ -72,7 +71,7 @@ func (s *Store) ClaimDueEmail(ctx context.Context, owner string, lease time.Dura
 		if err = s.db.QueryRowContext(ctx, s.query(`SELECT id,to_address,subject,body,attempts FROM email_outbox WHERE id=$1`), id).Scan(&m.ID, &m.To, &m.Subject, &m.Body, &m.Attempts); err != nil {
 			return OutboxEmail{}, err
 		}
-		if m.Subject == "Reset your NativeSSO password" {
+		if strings.HasPrefix(m.Body, sealedPrefix) { // messages queued before every body was sealed are plain text
 			if m.Body, err = s.openSecret("Recovery email:"+m.ID, m.Body); err != nil {
 				return OutboxEmail{}, err
 			}
@@ -133,4 +132,20 @@ func checkDelivery(result sql.Result, err error) error {
 		return fmt.Errorf("delivery lease lost before completion")
 	}
 	return nil
+}
+
+// NotifyAccountChange tells a user by email that something about how their
+// account signs in changed (a passkey, authenticator, linked identity, API token
+// or password), so a borrowed session leaves a trace the owner will see. It is
+// best effort: a user with no address, or a queue failure, never blocks the change.
+func (s *Store) NotifyAccountChange(ctx context.Context, userID, what, remote string) {
+	var email, username string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT email,username FROM users WHERE id=$1 AND active=true`), userID).Scan(&email, &username); err != nil || strings.TrimSpace(email) == "" {
+		return
+	}
+	body := fmt.Sprintf("This is a security notice for the NativeSSO account %q.\n\n%s\n\nIf this was you, no action is needed. If it was not, sign in, change your password and remove anything you do not recognize, then tell an administrator.\n", username, what)
+	if remote != "" {
+		body += "\nRequest from: " + remote + "\n"
+	}
+	_, _ = s.EnqueueEmail(ctx, email, "Security change on your NativeSSO account", body)
 }

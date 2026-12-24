@@ -14,7 +14,8 @@ import (
 func (h *handler) enforceAuthenticationPolicies(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		policyContext := ""
-		if strings.HasPrefix(r.URL.Path, "/admin") {
+		// Personal API tokens carry the user's administrative permissions, so minting one is held to the admin policy too.
+		if strings.HasPrefix(r.URL.Path, "/admin") || strings.HasPrefix(r.URL.Path, "/account/api") {
 			policyContext = "admin"
 		} else if r.URL.Path == "/oauth2/authorize" {
 			policyContext = "oidc"
