@@ -43,6 +43,14 @@ func TestHostCookiePrefix(t *testing.T) {
 		names = append(names, name)
 	}
 	want := []string{"__Host-nativesso_session", "nativesso_idle_hint", "nativesso_saml_state", "nativesso_other"}
+	// R-8: outpost cookies of an application on plain HTTP survive (they are not Secure, so never prefixed)
+	req2 := httptest.NewRequest("GET", "https://sso.example.com/", nil)
+	req2.Header.Add("Cookie", "nativesso_outpost=app-session; nativesso_outpost_state=s")
+	seen = nil
+	handler.ServeHTTP(httptest.NewRecorder(), req2)
+	if got := strings.Join(seen, ","); !strings.Contains(got, "nativesso_outpost=app-session") || !strings.Contains(got, "nativesso_outpost_state=s") {
+		t.Errorf("outpost cookies were dropped: %s", got)
+	}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("Set-Cookie names %v, want %v", names, want)
 	}

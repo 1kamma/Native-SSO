@@ -28,10 +28,13 @@ import (
 // hostPrefix is added to site-wide cookies over HTTPS.
 const hostPrefix = "__Host-"
 
-// unprefixedCookie names cookies that stay as they are: the idle hint is read by script, and the SAML state
-// cookie is scoped to a path (the __Host- prefix requires Path=/).
+// unprefixedCookie names cookies that stay as they are: the idle hint is read by script, the SAML state cookie is
+// scoped to a path (the __Host- prefix requires Path=/), and the outpost cookies belong to the application's own host,
+// which may be plain HTTP behind an HTTPS identity provider; there they cannot be Secure, so they could never carry
+// the prefix, and dropping them as "planted" would loop the user through sign-in forever. They are single-purpose,
+// bound to one application and to the NativeSSO session that approved them (Z-10).
 func unprefixedCookie(name string) bool {
-	return name == "nativesso_idle_hint" || name == "nativesso_saml_state"
+	return name == "nativesso_idle_hint" || name == "nativesso_saml_state" || name == "nativesso_outpost" || name == "nativesso_outpost_state"
 }
 
 func protectedCookie(name string) bool {
