@@ -400,3 +400,17 @@ func TestOutpostSessionEndsWithTheIdentityProviderSession(t *testing.T) {
 		t.Error("the application session survived the identity provider sign-out")
 	}
 }
+
+// C-8: when the proxy appends to a client-supplied X-Forwarded-Host, the proxy's own (last) value counts.
+func TestForwardedHostTakesTheProxysValue(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r = r.WithContext(context.WithValue(r.Context(), trustedPeerKey{}, true))
+	r.Header.Set("X-Forwarded-Host", "attacker.example.com, app.example.com")
+	if got := forwardedHost(r); got != "app.example.com" {
+		t.Errorf("forwardedHost = %q", got)
+	}
+	r.Header.Set("X-Forwarded-Host", "app.example.com")
+	if got := forwardedHost(r); got != "app.example.com" {
+		t.Errorf("forwardedHost = %q", got)
+	}
+}

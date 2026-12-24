@@ -39,6 +39,10 @@ Run at least `server` and `worker`. `ldap` and `radius` are optional.
 | `NATIVESSO_OIDC_ENABLED` | Enable the (experimental) OIDC provider | `false` |
 | `NATIVESSO_SAML_ENABLED` | Enable the SAML IdP and sources | `false` |
 | `NATIVESSO_SCIM_ENABLED` | Enable the SCIM provider | `false` |
+| `NATIVESSO_ALLOW_PRIVATE_EGRESS` | Let webhooks, identity providers, SCIM sources and signing services reach loopback and private networks (link-local/metadata stay blocked) | `false` |
+| `NATIVESSO_HTTP_EGRESS_CIDRS` | Comma-separated prefixes: outbound calls, and LDAP/RADIUS/SMTP connections, may reach only these | unset |
+| `NATIVESSO_PKI_KEY_DIR` | Directory where new file-backend CA keys may be written; unset disables the file backend for new CAs | unset |
+| `NATIVESSO_DATABASE_ALLOW_INSECURE` | Accept an unencrypted PostgreSQL connection to another host (otherwise `sslmode` must be `require`, `verify-ca` or `verify-full`) | `false` |
 | `NATIVESSO_LDAP_ENABLED` | Allow `nativesso ldap` (the built-in LDAP server) to start; when `false` it logs a message and exits with status 0 | `false` |
 | `NATIVESSO_RADIUS_ENABLED` | Allow `nativesso radius` (the built-in RADIUS server) to start; same behaviour | `false` |
 | `NATIVESSO_SMTP_HOST/PORT/TLS/USERNAME/PASSWORD/FROM` | Outgoing email (`TLS`: `starttls`, `tls`, `none`=loopback only) | disabled |

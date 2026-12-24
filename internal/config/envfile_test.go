@@ -35,3 +35,28 @@ func TestLoadEnvFile(t *testing.T) {
 		t.Error("a missing file must be an error")
 	}
 }
+
+// C-9: only NATIVESSO_* names are loaded, and a file others can write is refused.
+func TestEnvFileIgnoresForeignNamesAndRefusesWritableFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "n.env")
+	if err := os.WriteFile(path, []byte("LD_PRELOAD=/tmp/evil.so\nPGSSLKEY=/tmp/k\nNATIVESSO_TEST_F=ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Unsetenv("NATIVESSO_TEST_F")
+	os.Unsetenv("LD_PRELOAD")
+	os.Unsetenv("PGSSLKEY")
+	t.Cleanup(func() { os.Unsetenv("NATIVESSO_TEST_F") })
+	n, err := LoadEnvFile(path)
+	if err != nil || n != 1 || os.Getenv("NATIVESSO_TEST_F") != "ok" {
+		t.Fatalf("loaded %d: %v", n, err)
+	}
+	if os.Getenv("LD_PRELOAD") != "" || os.Getenv("PGSSLKEY") != "" {
+		t.Error("a foreign variable was set from the file")
+	}
+	if err = os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = LoadEnvFile(path); err == nil {
+		t.Error("a world-writable file was loaded")
+	}
+}

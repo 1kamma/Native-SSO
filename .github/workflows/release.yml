@@ -5,7 +5,26 @@ on:
 permissions:
   contents: read
 jobs:
+  # The dependency, asset and swagger checks run npm, whose packages execute code. They run in their own job and hand
+  # nothing on (no artifact, no output, no cache): a compromised package cannot reach the job that builds the binary.
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.12
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check tracked dependencies and assets
+        run: bash tools/check-release.sh
   build:
+    needs: check
     strategy:
       matrix:
         arch: [amd64, arm64]
@@ -28,16 +47,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      # No build cache and no Node here: nothing but the repository's own sources and the pinned modules is built.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: 1.26.12
-          cache: true
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Check tracked dependencies and assets
-        run: bash tools/check-release.sh
+          cache: false
       - name: Validate stable release tag
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
@@ -53,20 +67,44 @@ jobs:
           GOOS: linux
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: 0
+          GOFLAGS: -mod=readonly
+          GOPROXY: https://proxy.golang.org
+          GOTOOLCHAIN: local
         run: |
+          # The tree must be exactly what was tagged and tested: nothing earlier in the job may have changed it.
+          test -z "$(git status --porcelain)" || { git status --porcelain >&2; echo "the working tree is not clean before the build" >&2; exit 1; }
           mkdir -p dist
-          go build -mod=readonly -trimpath -buildvcs=true \
+          go build -trimpath -buildvcs=true \
             -ldflags "-s -w -X nativesso/internal/version.Version=${GITHUB_REF_NAME}" \
             -o "dist/nativesso-linux-${GOARCH}" ./cmd/nativesso
-          "$(go env GOPATH)/bin/govulncheck" -mode=binary "dist/nativesso-linux-${GOARCH}"
           cd dist
           sha256sum "nativesso-linux-${GOARCH}" > "nativesso-linux-${GOARCH}.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nativesso-linux-${{ matrix.arch }}
           path: dist/*
-  publish:
+  # The binaries are scanned in a job of their own, with a pinned scanner, after they are built.
+  vulncheck:
     needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.12
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: nativesso-linux-*
+          path: dist
+          merge-multiple: true
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - run: |
+          for binary in dist/nativesso-linux-*; do
+            case "$binary" in *.sha256) continue ;; esac
+            "$(go env GOPATH)/bin/govulncheck" -mode=binary "$binary"
+          done
+  publish:
+    needs: [check, build, vulncheck]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -69,7 +69,10 @@ func forwardedHost(r *http.Request) string {
 		return r.Host
 	}
 	if v := r.Header.Get("X-Forwarded-Host"); v != "" {
-		return strings.TrimSpace(strings.Split(v, ",")[0])
+		// A proxy that appends to a header the client already sent leaves the client's value first; the last element
+		// is the one the trusted proxy itself added.
+		parts := strings.Split(v, ",")
+		return strings.TrimSpace(parts[len(parts)-1])
 	}
 	// ingress-nginx and some others describe the original request in X-Original-URL instead
 	if v := r.Header.Get("X-Original-Url"); v != "" {

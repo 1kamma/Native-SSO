@@ -8,7 +8,7 @@ import (
 )
 
 func TestRejectsPublicHTTPIssuer(t *testing.T) {
-	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://test")
+	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("NATIVESSO_ISSUER", "http://sso.example.com")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected insecure public issuer to fail")
@@ -29,7 +29,7 @@ func TestEncryptionKeyValidation(t *testing.T) {
 }
 
 func TestAcceptsHTTPSIssuer(t *testing.T) {
-	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://test")
+	t.Setenv("NATIVESSO_DATABASE_URL", "postgres://localhost/test")
 	t.Setenv("NATIVESSO_ISSUER", "https://sso.example.com/")
 	cfg, err := Load()
 	if err != nil {
@@ -105,5 +105,32 @@ func TestLDAPAndRADIUSServersAreOffByDefault(t *testing.T) {
 	t.Setenv("NATIVESSO_LDAP_ENABLED", "maybe")
 	if _, err = Load(); err == nil {
 		t.Fatal("invalid value accepted")
+	}
+}
+
+// C-6: a PostgreSQL connection to another host must be encrypted.
+func TestValidateDatabaseTLS(t *testing.T) {
+	ok := []string{
+		"postgres://u:p@localhost/db", "postgres://u:p@127.0.0.1:5432/db?sslmode=disable", "postgres://u:p@[::1]/db",
+		"postgres://u:p@/db?host=/var/run/postgresql", "host=/var/run/postgresql dbname=x",
+		"postgres://u:p@db.example.com/db?sslmode=verify-full", "postgres://u:p@db.example.com/db?sslmode=require",
+		"host=db.example.com dbname=x sslmode=verify-ca",
+	}
+	for _, dsn := range ok {
+		if err := ValidateDatabaseTLS(dsn, ""); err != nil {
+			t.Errorf("%q refused: %v", dsn, err)
+		}
+	}
+	bad := []string{
+		"postgres://u:p@db.example.com/db", "postgres://u:p@db.example.com/db?sslmode=disable", "postgres://u:p@10.0.0.5/db?sslmode=prefer",
+		"host=db.example.com dbname=x", "host=db.example.com sslmode=allow",
+	}
+	for _, dsn := range bad {
+		if err := ValidateDatabaseTLS(dsn, ""); err == nil {
+			t.Errorf("%q accepted", dsn)
+		}
+	}
+	if err := ValidateDatabaseTLS("postgres://u:p@db.example.com/db", "true"); err != nil {
+		t.Errorf("the explicit override was ignored: %v", err)
 	}
 }
