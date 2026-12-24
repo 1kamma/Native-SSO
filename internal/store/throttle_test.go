@@ -244,3 +244,20 @@ func TestCleanupRemovesOriginsOfAbandonedProxyLogins(t *testing.T) {
 		t.Errorf("%d abandoned origins left", n)
 	}
 }
+
+// R-11: PostgreSQL cannot type a parameter that the statement does not otherwise use (or one used only in
+// "$1=$1"), so every cleanup statement either uses $1 in a typed comparison or has no argument at all.
+func TestCleanupStatementsBindOnlyWhatTheyUse(t *testing.T) {
+	now := time.Now()
+	for _, st := range cleanupStatements(now, now) {
+		hasPlaceholder := strings.Contains(st.sql, "$")
+		switch {
+		case st.arg == nil && hasPlaceholder:
+			t.Errorf("a statement without an argument has a placeholder: %s", st.sql)
+		case st.arg != nil && !strings.Contains(st.sql, "<$1") && !strings.Contains(st.sql, "<=$1"):
+			t.Errorf("an argument is bound but not compared with a column: %s", st.sql)
+		case strings.Contains(st.sql, "$1=$1"):
+			t.Errorf("an untyped self-comparison: %s", st.sql)
+		}
+	}
+}
