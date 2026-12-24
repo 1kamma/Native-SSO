@@ -2,10 +2,11 @@ package store
 
 import (
 	"context"
-	"net"
 	"net/netip"
 	"net/url"
 	"strings"
+
+	"nativesso/internal/safehttp"
 )
 
 // PrivateEgressTargets lists configured outbound destinations (webhook rules, SCIM sources, social identity providers,
@@ -22,11 +23,7 @@ func (s *Store) PrivateEgressTargets(ctx context.Context) []string {
 		host := strings.ToLower(u.Hostname())
 		private := host == "localhost" || strings.HasSuffix(host, ".localhost")
 		if addr, perr := netip.ParseAddr(host); perr == nil {
-			private = addr.IsLoopback() || addr.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(addr)
-		} else if !private {
-			if ip := net.ParseIP(host); ip != nil {
-				private = ip.IsLoopback() || ip.IsPrivate()
-			}
+			private = safehttp.RefusedWithoutPrivateEgress(addr)
 		}
 		if private {
 			found = append(found, kind+" "+name+" ("+u.Scheme+"://"+u.Host+")")

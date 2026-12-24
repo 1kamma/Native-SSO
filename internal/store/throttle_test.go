@@ -261,3 +261,30 @@ func TestCleanupStatementsBindOnlyWhatTheyUse(t *testing.T) {
 		}
 	}
 }
+
+// R-16: the startup warning lists every destination the egress filter refuses.
+func TestPrivateEgressWarningMatchesTheFilter(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "egress-warning")
+	hosts := map[string]bool{
+		"http://[::ffff:127.0.0.1]:9/scim": true, "http://169.254.169.254/scim": true, "http://0.0.0.0:9/scim": true,
+		"http://[64:ff9b::a00:1]/scim": true, "http://localhost:9/scim": true, "http://10.1.2.3/scim": true, "http://[fe80::1]/scim": true,
+		"https://scim.example.com/scim": false,
+	}
+	i := 0
+	for url := range hosts {
+		i++
+		// inserted directly: the form validation would already refuse most of these, but older rows can hold any of them
+		if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO scim_sources(id,name,base_url,token) VALUES($1,$2,$3,'t')`), "id"+string(rune('a'+i)), "s"+string(rune('a'+i)), url); err != nil {
+			t.Fatalf("%s: %v", url, err)
+		}
+	}
+	got := strings.Join(database.PrivateEgressTargets(ctx), "\n")
+	for url, refused := range hosts {
+		host := strings.TrimPrefix(strings.TrimPrefix(url, "http://"), "https://")
+		host = host[:strings.Index(host, "/")]
+		if refused != strings.Contains(got, host) {
+			t.Errorf("%s: refused=%v but listed=%v\n%s", url, refused, strings.Contains(got, host), got)
+		}
+	}
+}

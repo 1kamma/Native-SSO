@@ -47,6 +47,10 @@ func blocked(ip netip.Addr, allowPrivate bool) bool {
 	return ip.IsPrivate() || ip.IsLoopback() || cgnat.Contains(ip)
 }
 
+// RefusedWithoutPrivateEgress reports whether a call to addr is refused when NATIVESSO_ALLOW_PRIVATE_EGRESS is not set:
+// loopback, private and shared addresses, those the filter never allows, and IPv6 forms that embed one of them.
+func RefusedWithoutPrivateEgress(addr netip.Addr) bool { return blocked(addr, false) }
+
 var (
 	nat64  = netip.MustParsePrefix("64:ff9b::/96")
 	sixTo4 = netip.MustParsePrefix("2002::/16")
