@@ -926,3 +926,19 @@ func TestLoginPageReusesExistingCSRFToken(t *testing.T) {
 		t.Fatal("malformed cookie value was reused")
 	}
 }
+
+// The passkey script is fixed often and sits behind a CDN that caches static files for hours: it must be
+// revalidated, and every page must ask for it under the build's version.
+func TestPasskeyScriptIsNotCachedAndPagesVersionIt(t *testing.T) {
+	h := New(config.Config{Issuer: "https://sso.example.com"}, fakeBackend{})
+	script := httptest.NewRecorder()
+	h.ServeHTTP(script, httptest.NewRequest(http.MethodGet, "/static/passkeys.js", nil))
+	if script.Code != http.StatusOK || script.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("script: status %d, Cache-Control %q", script.Code, script.Header().Get("Cache-Control"))
+	}
+	login := httptest.NewRecorder()
+	h.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/login", nil))
+	if !strings.Contains(login.Body.String(), `src="/static/passkeys.js?v=`) {
+		t.Fatalf("the login page does not version the passkey script: %s", login.Body.String())
+	}
+}
