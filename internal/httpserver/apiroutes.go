@@ -79,7 +79,7 @@ var apiRoutes = []apiRoute{
 		writeObject(w, http.StatusCreated, map[string]any{"username": username})
 	}},
 	{Method: "PATCH", Path: "/users/{id}", Permission: "users.write", Tag: "Users", Summary: "Update a user's email, display name, password or active state", Body: []apiField{
-		{"email", "string", "New email address", false}, {"display_name", "string", "New display name", false}, {"password", "string", "New password (ends the user's sessions)", false}, {"active", "boolean", "Enable or disable the account", false}}, Run: func(h *handler, w http.ResponseWriter, r *http.Request, actor string) {
+		{"email", "string", "New email address", false}, {"display_name", "string", "New display name", false}, {"password", "string", "New password (ends the user's sessions)", false}, {"active", "boolean", "Enable or disable the account", false}, {"email_verified", "boolean", "Mark the (current) email address verified or not. Changing the address always clears it", false}}, Run: func(h *handler, w http.ResponseWriter, r *http.Request, actor string) {
 		id := r.PathValue("id")
 		u, err := h.apiMutableUser(r, id)
 		if err != nil {
@@ -112,6 +112,12 @@ var apiRoutes = []apiRoute{
 		}
 		if active, has := apiBool(b, "active"); has {
 			if err = h.backend.SetUserActive(r.Context(), actor, id, active, r.RemoteAddr); err != nil {
+				h.apiErr(w, err)
+				return
+			}
+		}
+		if verified, has := apiBool(b, "email_verified"); has {
+			if err = h.backend.SetUserEmailVerified(r.Context(), actor, id, verified, r.RemoteAddr); err != nil {
 				h.apiErr(w, err)
 				return
 			}

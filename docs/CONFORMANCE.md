@@ -28,7 +28,7 @@ HTTPS endpoint it can reach, so it is run by hand:
 
 ## Known gaps to expect
 
-* `email_verified` is always `false` (there is no email-verification flow).
+* `email_verified` is stored per user: it is `true` only for an address an administrator marked verified (or a trusted social/SAML source vouched for at sign-up), and `false` again as soon as the address changes.
 * Consent is never remembered, so `prompt=none` for a signed-in user returns
   `consent_required`.
 * No `claims` parameter, request objects, `acr` handling, dynamic registration, or

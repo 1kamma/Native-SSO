@@ -337,6 +337,12 @@ func (s *Store) SocialSignIn(ctx context.Context, src domain.SocialSource, c soc
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO social_identities(source_id,subject,user_id,email,provisioned) VALUES($1,$2,$3,$4,true)`), src.ID, c.Subject, id, c.Email); err != nil {
 		return domain.User{}, err
 	}
+	// c.Email is blank unless the provider verified it (above).
+	if c.Email != "" {
+		if err = s.recordVerifiedEmail(ctx, tx, id, c.Email, "source:"+src.ID); err != nil {
+			return domain.User{}, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return domain.User{}, err
 	}

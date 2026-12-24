@@ -239,8 +239,8 @@ func (s *Store) ConsumeAuthorizationCode(ctx context.Context, code, clientID, re
 	}
 	defer tx.Rollback()
 	var grant domain.AuthorizationGrant
-	err = tx.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,c.client_id,c.redirect_uri,c.scope,c.nonce,c.code_challenge,c.expires_at FROM oidc_authorization_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=$1`), digest[:]).
-		Scan(&grant.User.ID, &grant.User.Username, &grant.User.Email, &grant.User.DisplayName, &grant.User.IsAdmin, &grant.User.Active, &grant.User.CreatedAt, &grant.ClientID, &grant.RedirectURI, &grant.Scope, &grant.Nonce, &grant.CodeChallenge, &grant.ExpiresAt)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,`+emailVerifiedSQL("u")+`,c.client_id,c.redirect_uri,c.scope,c.nonce,c.code_challenge,c.expires_at FROM oidc_authorization_codes c JOIN users u ON u.id=c.user_id WHERE c.code_hash=$1`), digest[:]).
+		Scan(&grant.User.ID, &grant.User.Username, &grant.User.Email, &grant.User.DisplayName, &grant.User.IsAdmin, &grant.User.Active, &grant.User.CreatedAt, &grant.User.EmailVerified, &grant.ClientID, &grant.RedirectURI, &grant.Scope, &grant.Nonce, &grant.CodeChallenge, &grant.ExpiresAt)
 	if err == sql.ErrNoRows {
 		// RFC 6749 4.1.2: a code presented twice means someone else may hold what the first redemption issued, so
 		// the tokens that came from it are revoked. (The transaction is closed first: it holds the only connection
@@ -345,8 +345,8 @@ func (s *Store) RotateRefreshToken(ctx context.Context, token, clientID string) 
 	}
 	defer tx.Rollback()
 	var grant domain.RefreshGrant
-	err = tx.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,t.client_id,t.scope,t.expires_at FROM oidc_refresh_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1`), digest[:]).
-		Scan(&grant.User.ID, &grant.User.Username, &grant.User.Email, &grant.User.DisplayName, &grant.User.IsAdmin, &grant.User.Active, &grant.User.CreatedAt, &grant.ClientID, &grant.Scope, &grant.ExpiresAt)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,`+emailVerifiedSQL("u")+`,t.client_id,t.scope,t.expires_at FROM oidc_refresh_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1`), digest[:]).
+		Scan(&grant.User.ID, &grant.User.Username, &grant.User.Email, &grant.User.DisplayName, &grant.User.IsAdmin, &grant.User.Active, &grant.User.CreatedAt, &grant.User.EmailVerified, &grant.ClientID, &grant.Scope, &grant.ExpiresAt)
 	if err != nil || grant.ClientID != clientID || !grant.ExpiresAt.After(time.Now().UTC()) || !grant.User.Active {
 		return domain.RefreshGrant{}, "", "", fmt.Errorf("invalid refresh token")
 	}
@@ -440,8 +440,8 @@ func (s *Store) UserByAccessToken(ctx context.Context, token string) (domain.Use
 	digest := sha256.Sum256([]byte(token))
 	var user domain.User
 	var scope string
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,t.scope FROM oidc_access_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1 AND t.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
-		Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &scope)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,`+emailVerifiedSQL("u")+`,t.scope FROM oidc_access_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=$1 AND t.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
+		Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &user.EmailVerified, &scope)
 	return user, scope, err
 }
 

@@ -440,11 +440,14 @@ func (fakeBackend) CreateNotificationRule(context.Context, string, string, strin
 func (fakeBackend) SetNotificationRuleActive(context.Context, string, string, bool, string) error {
 	return nil
 }
-func (fakeBackend) DeleteNotificationRule(context.Context, string, string, string) error  { return nil }
-func (fakeBackend) RequestPasswordReset(context.Context, string, string, string) error    { return nil }
-func (fakeBackend) PasswordResetTokenValid(context.Context, string) bool                  { return false }
-func (fakeBackend) ResetPasswordWithToken(context.Context, string, string, string) error  { return nil }
-func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) error     { return nil }
+func (fakeBackend) DeleteNotificationRule(context.Context, string, string, string) error { return nil }
+func (fakeBackend) RequestPasswordReset(context.Context, string, string, string) error   { return nil }
+func (fakeBackend) PasswordResetTokenValid(context.Context, string) bool                 { return false }
+func (fakeBackend) ResetPasswordWithToken(context.Context, string, string, string) error { return nil }
+func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) error    { return nil }
+func (fakeBackend) SetUserEmailVerified(context.Context, string, string, bool, string) error {
+	return nil
+}
 func (fakeBackend) SetUserPassword(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) UpdateUserProfile(context.Context, string, string, string, string, string) error {
 	return nil

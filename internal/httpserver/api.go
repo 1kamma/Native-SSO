@@ -237,7 +237,7 @@ func apiList(w http.ResponseWriter, r *http.Request, total int, items func(from,
 }
 
 func apiUser(u domain.User) map[string]any {
-	return map[string]any{"id": u.ID, "username": u.Username, "email": u.Email, "display_name": u.DisplayName, "active": u.Active, "admin": u.IsAdmin || u.AdminViaGroup, "created_at": u.CreatedAt}
+	return map[string]any{"id": u.ID, "username": u.Username, "email": u.Email, "email_verified": u.EmailVerified, "display_name": u.DisplayName, "active": u.Active, "admin": u.IsAdmin || u.AdminViaGroup, "created_at": u.CreatedAt}
 }
 
 func (h *handler) apiFindUser(r *http.Request, id string) (domain.User, error) {

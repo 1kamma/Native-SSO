@@ -6,13 +6,16 @@ import (
 )
 
 type User struct {
-	ID          string
-	Username    string
-	Email       string
-	DisplayName string
-	IsAdmin     bool
-	Active      bool
-	CreatedAt   time.Time
+	ID       string
+	Username string
+	Email    string
+	// EmailVerified is true while the stored address is one an administrator (or a source the
+	// administrator trusts) confirmed. It is false again as soon as the address changes.
+	EmailVerified bool
+	DisplayName   string
+	IsAdmin       bool
+	Active        bool
+	CreatedAt     time.Time
 	// AdminViaGroup is true when the user is an administrator only through
 	// membership of a group designated as administrators. Filled by ListUsers.
 	AdminViaGroup bool
