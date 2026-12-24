@@ -168,6 +168,10 @@ func (s *Store) runCleanup(ctx context.Context, retentionDays int) (string, erro
 		{`DELETE FROM radius_challenges WHERE expires_at<$1`, now},
 		{`DELETE FROM radius_sessions WHERE status='stopped' AND stopped_at<$1`, old},
 		{`DELETE FROM proxy_logins WHERE expires_at<$1`, now},
+		// Origins of proxy logins that were authorized but never completed (closed tab, blocked cookies): their login row
+		// has just been removed, and nothing else would ever remove them.
+		{`DELETE FROM proxy_login_origin WHERE state_hash NOT IN (SELECT state_hash FROM proxy_logins) AND $1=$1`, now},
+		{`DELETE FROM oidc_used_codes WHERE expires_at<$1`, now},
 		{`DELETE FROM email_outbox WHERE subject='Reset your NativeSSO password' AND created_at<=$1`, now.Add(-passwordResetLifetime)},
 		{`DELETE FROM email_outbox WHERE status='failed' AND created_at<$1`, old},
 		{`DELETE FROM webhook_outbox WHERE status='failed' AND created_at<$1`, old},

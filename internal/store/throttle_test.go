@@ -227,3 +227,20 @@ func TestPrivateEgressTargetsAreListed(t *testing.T) {
 		t.Errorf("targets: %v", got)
 	}
 }
+
+// R-7: origins of proxy logins that were never completed are removed with the expired login.
+func TestCleanupRemovesOriginsOfAbandonedProxyLogins(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "proxy-origin-cleanup")
+	if _, err := database.db.ExecContext(ctx, `INSERT INTO proxy_login_origin(state_hash,idp_session_hash) VALUES(x'0a',x'0b')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.runCleanup(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM proxy_login_origin`).Scan(&n)
+	if n != 0 {
+		t.Errorf("%d abandoned origins left", n)
+	}
+}
