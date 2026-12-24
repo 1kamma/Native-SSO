@@ -20,6 +20,7 @@ import (
 	"nativesso/internal/brand"
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
+	"nativesso/internal/ratelimit"
 	"nativesso/internal/ldapsource"
 	"nativesso/internal/pgp"
 	"nativesso/internal/saml"
@@ -330,7 +331,7 @@ type handler struct {
 	backend           Backend
 	templates         *template.Template
 	mux               *http.ServeMux
-	limiter           *rateLimiter
+	limiter           *ratelimit.Limiter
 	crlMu             sync.Mutex
 	crlCache          map[string]crlCacheEntry
 }
@@ -469,7 +470,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
 		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
-		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: newRateLimiter(),
+		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: ratelimit.New(),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)

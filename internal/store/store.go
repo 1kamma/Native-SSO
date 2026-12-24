@@ -265,12 +265,13 @@ func (s *Store) CreateInitialAdmin(ctx context.Context, username, email, display
 func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) (domain.User, error) {
 	// Non-web callers (LDAP, RADIUS, account re-verification) share one failure
 	// budget per username, so guessing there cannot bypass the web lockout.
-	if blocked, berr := s.serviceLoginBlocked(ctx, username); berr != nil || blocked {
+	remote := remoteFrom(ctx)
+	if blocked, berr := s.serviceLoginBlocked(ctx, username, remote); berr != nil || blocked {
 		return domain.User{}, fmt.Errorf("invalid credentials")
 	}
 	user, challenge, err := s.AuthenticateInteractive(ctx, username, rawPassword)
 	if err != nil {
-		_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,ip,success,occurred_at) VALUES($1,'service',false,$2)`), strings.ToLower(strings.TrimSpace(username)), time.Now().UTC())
+		s.recordServiceFailure(ctx, username, remote)
 		return domain.User{}, err
 	}
 	// Non-interactive callers (LDAP and RADIUS server roles, APIs) cannot answer a challenge.

@@ -16,11 +16,12 @@ import (
 	"sync"
 	"time"
 
+	"nativesso/internal/clientaddr"
 	"nativesso/internal/domain"
+	"nativesso/internal/ratelimit"
 )
 
 type Backend interface {
-	LoginBlocked(context.Context, string, string) (time.Duration, error)
 	Authenticate(context.Context, string, string) (domain.User, error)
 	DirectorySnapshot(context.Context) (domain.DirectorySnapshot, error)
 	Audit(context.Context, string, string, string, map[string]any) error
@@ -52,6 +53,8 @@ type Server struct {
 	connTotal   int
 	connPerHost map[string]int
 
+	bindLimiter *ratelimit.Limiter
+
 	snapshotMu      sync.Mutex
 	snapshotAt      time.Time
 	snapshotEntries directoryEntry
@@ -76,7 +79,7 @@ func New(config Config, backend Backend) *Server {
 	if config.SearchResultLimit < 1 {
 		config.SearchResultLimit = 1000
 	}
-	return &Server{config: config, backend: backend}
+	return &Server{config: config, backend: backend, bindLimiter: ratelimit.New()}
 }
 
 func (s *Server) ListenAndServe() error {
@@ -340,9 +343,12 @@ func (s *Server) bind(ctx context.Context, operation element, remote string, sec
 	if !ok {
 		return "", "", 49
 	}
-	if wait, e := s.backend.LoginBlocked(ctx, username, remote); e != nil || wait > 0 {
+	// Counted against the real client address by the store (its own budget for LDAP), and limited in memory before
+	// any password is hashed, so a flood of binds cannot turn into a flood of Argon2 or upstream directory binds.
+	if !s.bindLimiter.Allow("bind|"+ratelimit.ClientKey(remote), 30, 0.5) {
 		return "", "", 49
 	}
+	ctx = clientaddr.With(ctx, remote)
 	user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil {
 		_ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username})
@@ -384,9 +390,12 @@ func (s *Server) saslBind(ctx context.Context, credentials element, remote strin
 	if authzid != "" && !strings.EqualFold(strings.TrimPrefix(authzid, "u:"), username) {
 		return "", "", 49
 	} // no impersonation
-	if wait, e := s.backend.LoginBlocked(ctx, username, remote); e != nil || wait > 0 {
+	// Counted against the real client address by the store (its own budget for LDAP), and limited in memory before
+	// any password is hashed, so a flood of binds cannot turn into a flood of Argon2 or upstream directory binds.
+	if !s.bindLimiter.Allow("bind|"+ratelimit.ClientKey(remote), 30, 0.5) {
 		return "", "", 49
 	}
+	ctx = clientaddr.With(ctx, remote)
 	user, err := s.backend.Authenticate(ctx, username, password)
 	if err != nil {
 		_ = s.backend.Audit(ctx, "", "ldap.bind_failed", remote, map[string]any{"username": username, "mechanism": "PLAIN"})
@@ -788,6 +797,7 @@ func encodeLength(length int) []byte {
 	}
 	return append([]byte{0x80 | byte(4-index)}, buffer[index:]...)
 }
+
 // encodeInteger encodes a BER INTEGER (two's complement, minimal length). It is
 // safe for every int, negative values included.
 func encodeInteger(value int) []byte {

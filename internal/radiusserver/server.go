@@ -14,11 +14,12 @@ import (
 	"sync"
 	"time"
 
+	"nativesso/internal/clientaddr"
 	"nativesso/internal/domain"
+	"nativesso/internal/ratelimit"
 )
 
 type Backend interface {
-	LoginBlocked(context.Context, string, string) (time.Duration, error)
 	Authenticate(context.Context, string, string) (domain.User, error)
 	Audit(context.Context, string, string, string, map[string]any) error
 	MFAStatus(context.Context, string) (domain.MFAStatus, error)
@@ -45,13 +46,14 @@ type runtimeClient struct {
 	network *net.IPNet
 }
 type Server struct {
-	config     Config
-	backend    Backend
-	clients    []runtimeClient
-	mu         sync.Mutex
-	connection net.PacketConn
-	inflight   chan struct{}
-	warned     map[string]time.Time
+	config      Config
+	backend     Backend
+	clients     []runtimeClient
+	mu          sync.Mutex
+	connection  net.PacketConn
+	inflight    chan struct{}
+	warned      map[string]time.Time
+	authLimiter *ratelimit.Limiter
 }
 
 func New(config Config, backend Backend) (*Server, error) {
@@ -75,7 +77,7 @@ func New(config Config, backend Backend) (*Server, error) {
 		}
 		clients = append(clients, runtimeClient{Client: client, network: network})
 	}
-	return &Server{config: config, backend: backend, clients: clients}, nil
+	return &Server{config: config, backend: backend, clients: clients, authLimiter: ratelimit.New()}, nil
 }
 
 func (s *Server) ListenAndServe() error {
@@ -209,12 +211,14 @@ func (s *Server) accept(ctx context.Context, request radiusPacket, remote net.Ad
 // NAS answers it with a new Access-Request carrying the State attribute and the
 // code in User-Password. Each challenge allows one attempt.
 func (s *Server) handleAccessRequest(request radiusPacket, remote net.Addr, secret []byte, client string) {
-	ctx := context.Background()
+	ctx := clientaddr.With(context.Background(), remote.String())
 	if request.username == "" || len(request.encryptedPassword) == 0 {
 		s.writeResponse(request, remote, 3, nil, secret)
 		return
 	}
-	if wait, e := s.backend.LoginBlocked(ctx, request.username, remote.String()); e != nil || wait > 0 {
+	// Per-NAS limit before any password work. A NAS fronts many users, so the allowance is generous; the store
+	// separately counts failures per username and address.
+	if !s.authLimiter.Allow("auth|"+client, 200, 100) {
 		s.writeResponse(request, remote, 3, nil, secret)
 		return
 	}

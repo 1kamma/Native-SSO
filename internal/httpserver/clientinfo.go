@@ -44,7 +44,7 @@ func clientInfo(trusted []netip.Prefix, next http.Handler) http.Handler {
 				meta["client_cert_xfcc"] = xfcc
 			}
 		}
-		next.ServeHTTP(w, r.WithContext(store.WithRequestMeta(r.Context(), meta)))
+		next.ServeHTTP(w, r.WithContext(store.WithRemote(store.WithRequestMeta(r.Context(), meta), r.RemoteAddr)))
 	})
 }
 
