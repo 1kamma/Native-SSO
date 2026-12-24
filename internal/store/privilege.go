@@ -236,6 +236,31 @@ func (s *Store) requireAffectsUser(ctx context.Context, targetID string) error {
 	return nil
 }
 
+// sourceLinksAdministrator reports whether any account linked through table (external_ldap_users or
+// external_radius_users) to the source is an administrator.
+func (s *Store) sourceLinksAdministrator(ctx context.Context, table, sourceID string) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT user_id FROM `+table+` WHERE source_id=$1`), sourceID)
+	if err != nil {
+		return false, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return false, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		if admin, aerr := s.IsEffectiveAdmin(ctx, id); aerr != nil || admin {
+			return admin, aerr
+		}
+	}
+	return false, nil
+}
+
 // requireAdminActor refuses unless the actor is an administrator.
 func (s *Store) requireAdminActor(ctx context.Context) error {
 	have, _, trusted, err := s.actorRights(ctx)

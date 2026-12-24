@@ -550,8 +550,12 @@ func (h *handler) emailSave(w http.ResponseWriter, r *http.Request) {
 		}
 		if settings.Password == "" && settings.Username != "" {
 			// A blank password keeps the saved one, as for the other connector secrets.
+			// It is kept only while it would still go to the same server over the same protection; otherwise the
+			// administrator must type it again (a changed host would otherwise receive the saved SMTP password).
 			if saved, err := h.backend.SMTPSettings(r.Context()); err == nil && saved.Username == settings.Username {
-				settings.Password = saved.Password
+				if sameDestination(saved.Host, settings.Host) && saved.Port == settings.Port && saved.TLSMode == settings.TLSMode {
+					settings.Password = saved.Password
+				}
 			}
 		}
 		if settings.Username == "" {

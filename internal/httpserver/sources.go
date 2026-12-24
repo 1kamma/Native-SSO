@@ -100,6 +100,12 @@ func (h *handler) updateRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	}
 	source.ID = existing.ID
 	if source.Secret == "" {
+		// A saved secret is only reused while the destination is unchanged. Otherwise a delegated administrator could
+		// point the source at a server of their own and have it receive the stored secret.
+		if !sameDestination(existing.Server, source.Server) {
+			h.renderEditRADIUSSourceError(w, session, source, "The server address changed: enter the shared secret again.")
+			return
+		}
 		source.Secret = existing.Secret
 	}
 	if source.Name == "" {
@@ -242,6 +248,11 @@ func (h *handler) updateLDAPSource(w http.ResponseWriter, r *http.Request) {
 	}
 	source.ID = existing.ID
 	if source.BindDN != "" && source.BindPassword == "" {
+		// The saved bind password is only reused while where it is sent, and who it is sent as, are unchanged.
+		if !sameDestination(existing.URL, source.URL) || existing.StartTLS != source.StartTLS || !strings.EqualFold(strings.TrimSpace(existing.BindDN), strings.TrimSpace(source.BindDN)) || existing.CAPEM != source.CAPEM {
+			h.renderEditSourceError(w, session, source, "The server address, TLS settings, CA or bind DN changed: enter the bind password again.")
+			return
+		}
 		source.BindPassword = existing.BindPassword
 	}
 	if source.Name == "" {
@@ -397,6 +408,12 @@ func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	status := "trusted connection; directory synchronization succeeded"
 	_ = h.backend.RecordLDAPSourceInspection(r.Context(), account.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr)
 	writeObject(w, http.StatusOK, map[string]any{"source_id": source.ID, "users": len(snapshot.Users), "groups": len(snapshot.Groups), "status": status})
+}
+
+// sameDestination compares two connector addresses (a URL or host:port) ignoring case and a trailing slash.
+func sameDestination(a, b string) bool {
+	norm := func(v string) string { return strings.TrimRight(strings.ToLower(strings.TrimSpace(v)), "/") }
+	return norm(a) == norm(b)
 }
 
 func serviceHasPermission(permissions []string, name string) bool {
