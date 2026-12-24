@@ -1144,6 +1144,7 @@ func (h *handler) passkeyJS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(data)
 }
 func (h *handler) uiJS(w http.ResponseWriter, r *http.Request) {
