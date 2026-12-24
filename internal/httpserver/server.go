@@ -122,6 +122,7 @@ type Backend interface {
 	CreateSAMLSource(context.Context, string, domain.SAMLSource, string) error
 	ListSAMLSources(context.Context, bool) ([]domain.SAMLSource, error)
 	SAMLSource(context.Context, string) (domain.SAMLSource, error)
+	SetSAMLSourceEmailTrusted(context.Context, string, string, bool, string) error
 	SetSAMLSourceActive(context.Context, string, string, bool, string) error
 	DeleteSAMLSource(context.Context, string, string, string) error
 	SetSAMLLoginRequestID(context.Context, string, string) error
@@ -503,6 +504,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/saml/sources", h.samlSourcesAdmin)
 	h.mux.HandleFunc("POST /admin/saml/sources", h.samlSourceCreate)
 	h.mux.HandleFunc("POST /admin/saml/sources/status", h.samlSourceStatus)
+	h.mux.HandleFunc("POST /admin/saml/sources/email-trust", h.samlSourceEmailTrust)
 	h.mux.HandleFunc("POST /admin/saml/sources/delete", h.samlSourceDelete)
 	h.mux.HandleFunc("GET /login/social/{id}", h.socialStart)
 	h.mux.HandleFunc("POST /account/security/social/link", h.socialLink)

@@ -660,6 +660,9 @@ type PKICertificate struct {
 type SAMLSource struct {
 	ID, Name, IdPEntityID, SSOURL, IdPCertPEM, UsernameAttr, EmailAttr, DisplayAttr, AllowedDomains string
 	AllowCreate, Active                                                                             bool
+	// EmailTrusted: the identity provider's email address counts as verified (for the allowed-domain check and for
+	// the address stored on a new account). Off by default; sources that existed before the setting keep it on.
+	EmailTrusted bool
 }
 
 // SAMLLink ties a local user to a NameID at a SAML source.
