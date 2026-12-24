@@ -370,7 +370,27 @@ func runRADIUS() error {
 	if len(allClients) == 0 && cfg.RADIUSSecret != "" {
 		clients = append(clients, radiusserver.Client{Name: "environment fallback", Network: cfg.RADIUSAllowedNetwork, Secret: cfg.RADIUSSecret, AllowPAP: true, AllowAccounting: true})
 	}
-	server, err := radiusserver.New(radiusserver.Config{ListenAddress: settings.ListenAddress, Clients: clients}, database)
+	// Clients are re-read every few seconds, so disabling or deleting one (a leaked secret, say) takes effect at once
+	// instead of at the next restart. The environment fallback only exists while no client is defined.
+	reload := func(ctx context.Context) ([]radiusserver.Client, error) {
+		active, err := database.ActiveRADIUSClients(ctx)
+		if err != nil {
+			return nil, err
+		}
+		all, err := database.ListRADIUSClients(ctx)
+		if err != nil {
+			return nil, err
+		}
+		list := make([]radiusserver.Client, 0, len(active)+1)
+		for _, client := range active {
+			list = append(list, radiusserver.Client{Name: client.Name, Network: client.Network, Secret: client.Secret, AllowPAP: client.AllowPAP, AllowAccounting: client.AllowAccounting})
+		}
+		if len(all) == 0 && cfg.RADIUSSecret != "" {
+			list = append(list, radiusserver.Client{Name: "environment fallback", Network: cfg.RADIUSAllowedNetwork, Secret: cfg.RADIUSSecret, AllowPAP: true, AllowAccounting: true})
+		}
+		return list, nil
+	}
+	server, err := radiusserver.New(radiusserver.Config{ListenAddress: settings.ListenAddress, Clients: clients, Reload: reload}, database)
 	if err != nil {
 		return err
 	}
