@@ -58,11 +58,9 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 	// Membership of groups that confer administrator rights changes only when an administrator started the
 	// synchronization. A scheduled run, or one started by a delegated user, holds those groups back: whoever controls
 	// the directory entries could otherwise promote themselves just by being listed in the group.
-	adminInitiated := false
-	if rights, _, trusted, rerr := s.actorRights(ctx); rerr != nil {
-		return rerr
-	} else if !trusted {
-		adminInitiated = rights.Admin
+	adminInitiated, aerr := s.syncAdminInitiated(ctx)
+	if aerr != nil {
+		return aerr
 	}
 	seenUsers, seenGroups := map[string]bool{}, map[string]bool{}
 	for _, user := range snapshot.Users {

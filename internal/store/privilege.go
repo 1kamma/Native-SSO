@@ -261,6 +261,24 @@ func (s *Store) sourceLinksAdministrator(ctx context.Context, table, sourceID st
 	return false, nil
 }
 
+// syncAdminInitiated reports whether an administrator started the running synchronization. A scheduled run (no
+// actor) and one started by a delegated user are not: they must not change who holds administrator rights.
+func (s *Store) syncAdminInitiated(ctx context.Context) (bool, error) {
+	rights, _, trusted, err := s.actorRights(ctx)
+	if err != nil || trusted {
+		return false, err
+	}
+	return rights.Admin, nil
+}
+
+// actorUserID is the user behind the request, or "" for the command line, scheduled jobs and service accounts.
+func actorUserID(ctx context.Context) string {
+	if actor, ok := ActorFrom(ctx); ok && !actor.ServiceAccount {
+		return actor.UserID
+	}
+	return ""
+}
+
 // requireAdminActor refuses unless the actor is an administrator.
 func (s *Store) requireAdminActor(ctx context.Context) error {
 	have, _, trusted, err := s.actorRights(ctx)
