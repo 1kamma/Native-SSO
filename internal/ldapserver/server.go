@@ -424,11 +424,12 @@ func (s *Server) bindPermitted(ctx context.Context, userID, remote string) bool 
 
 // bindAllowed is the in-memory limit on binds from one client network, applied before any password work. An
 // application server fronting many users from one address does two binds per login (search, then bind), so the
-// allowance is generous (the same as for a RADIUS client); a flood still cannot reach the hashing. A refusal is
-// audited at most once a minute per client.
+// allowance for a spike is generous (a burst of 150: 75 logins at once) but the sustained rate is modest (10 a second,
+// 600 binds a minute), so one network cannot drive a flood of Argon2 hashes or upstream binds. A refusal is audited
+// at most once a minute per client.
 func (s *Server) bindAllowed(ctx context.Context, remote string) bool {
 	key := ratelimit.ClientKey(remote)
-	if s.bindLimiter.Allow("bind|"+key, 200, 100) {
+	if s.bindLimiter.Allow("bind|"+key, 150, 10) {
 		return true
 	}
 	if s.bindLimiter.Allow("bind-audit|"+key, 1, 1.0/60) {

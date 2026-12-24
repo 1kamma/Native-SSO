@@ -154,14 +154,15 @@ func TestBindLimitIsGenerousButBounded(t *testing.T) {
 			t.Fatalf("bind %d was refused", i)
 		}
 	}
-	refused := 0
+	// the sustained rate is modest: a flood of 1,000 more binds is almost entirely refused
+	allowed := 0
 	for i := 0; i < 1000; i++ {
-		if !s.bindAllowed(context.Background(), "192.0.2.5:1000") {
-			refused++
+		if s.bindAllowed(context.Background(), "192.0.2.5:1000") {
+			allowed++
 		}
 	}
-	if refused == 0 {
-		t.Error("a flood of binds was never refused")
+	if allowed > 20 {
+		t.Errorf("a flood of binds was mostly allowed: %d of 1000", allowed)
 	}
 	if !s.bindAllowed(context.Background(), "192.0.2.6:1") {
 		t.Error("another client was refused")
