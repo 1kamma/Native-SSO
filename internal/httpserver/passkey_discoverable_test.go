@@ -129,6 +129,7 @@ func TestPasskeySignInWithoutUsername(t *testing.T) {
 		if len(o.PublicKey.AllowCredentials) != 0 {
 			t.Error("a sign-in without a username must not restrict the credentials")
 		}
+		requireBase64URLChallenge(t, o.PublicKey.Challenge)
 		return o.PublicKey.Challenge
 	}
 
@@ -218,7 +219,18 @@ func challengeOfNamed(t *testing.T, body string) string {
 	if err := json.Unmarshal([]byte(body), &o); err != nil || o.PublicKey.Challenge == "" {
 		t.Fatalf("options %q: %v", body, err)
 	}
+	requireBase64URLChallenge(t, o.PublicKey.Challenge)
 	return o.PublicKey.Challenge
+}
+
+// requireBase64URLChallenge: the page decodes the challenge as base64url (atob) before handing the bytes to the
+// authenticator, which echoes them in the same encoding. A challenge with any other character, such as the dots of a
+// signed token, cannot be used by a browser at all.
+func requireBase64URLChallenge(t *testing.T, challenge string) {
+	t.Helper()
+	if _, err := base64.RawURLEncoding.DecodeString(challenge); err != nil {
+		t.Fatalf("challenge %q is not base64url, so a browser cannot use it: %v", challenge, err)
+	}
 }
 
 // TestStepUpAsksForThePasskeyWhenItIsTheWayToConfirm covers when the step-up page prompts at once.

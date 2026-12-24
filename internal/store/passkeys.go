@@ -156,21 +156,31 @@ func (s *Store) signDiscoverableChallenge(body string) string {
 }
 
 // CreateDiscoverablePasskeyChallenge starts a sign-in that does not name the user: the passkey itself says who is signing in.
-// Nothing is stored.
+// Nothing is stored. The challenge is the signed token base64url-encoded as a whole: a WebAuthn challenge is bytes that the
+// browser decodes from base64url (and echoes in the same encoding), and the token itself contains dots.
 func (s *Store) CreateDiscoverablePasskeyChallenge(ctx context.Context, next string, lifetime time.Duration) (string, error) {
 	random := make([]byte, 32)
 	if _, err := rand.Read(random); err != nil {
 		return "", err
 	}
 	body := base64.RawURLEncoding.EncodeToString(random) + "." + strconv.FormatInt(time.Now().UTC().Add(lifetime).Unix(), 10) + "." + base64.RawURLEncoding.EncodeToString([]byte(next))
-	return body + "." + s.signDiscoverableChallenge(body), nil
+	return base64.RawURLEncoding.EncodeToString([]byte(body + "." + s.signDiscoverableChallenge(body))), nil
+}
+
+// discoverableChallengeToken returns the signed token inside a challenge, or "" when it is not one.
+func discoverableChallengeToken(challenge string) string {
+	token, err := base64.RawURLEncoding.DecodeString(challenge)
+	if err != nil {
+		return ""
+	}
+	return string(token)
 }
 
 // VerifyDiscoverablePasskeyChallenge checks a challenge from CreateDiscoverablePasskeyChallenge (signature, expiry, not
 // used before) and returns its next path. It changes nothing: call UseDiscoverablePasskeyChallenge once the assertion
 // has been verified.
 func (s *Store) VerifyDiscoverablePasskeyChallenge(ctx context.Context, challenge string) (string, error) {
-	parts := strings.Split(challenge, ".")
+	parts := strings.Split(discoverableChallengeToken(challenge), ".")
 	if len(parts) != 4 {
 		return "", fmt.Errorf("passkey challenge expired")
 	}
@@ -200,7 +210,7 @@ func (s *Store) VerifyDiscoverablePasskeyChallenge(ctx context.Context, challeng
 // UseDiscoverablePasskeyChallenge records a challenge as used after a successful sign-in; a second use fails. Rows exist
 // only for sign-ins that succeeded, so they cannot be created by anonymous requests.
 func (s *Store) UseDiscoverablePasskeyChallenge(ctx context.Context, challenge string) error {
-	parts := strings.Split(challenge, ".")
+	parts := strings.Split(discoverableChallengeToken(challenge), ".")
 	if len(parts) != 4 {
 		return fmt.Errorf("passkey challenge expired")
 	}

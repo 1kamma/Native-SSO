@@ -319,7 +319,11 @@ func TestDiscoverablePasskeyChallenges(t *testing.T) {
 	}
 	// a challenge's page cannot be changed without invalidating it
 	other, _ := database.CreateDiscoverablePasskeyChallenge(ctx, "/a", time.Minute)
-	forged := strings.Replace(other, base64.RawURLEncoding.EncodeToString([]byte("/a")), base64.RawURLEncoding.EncodeToString([]byte("/evil")), 1)
+	token, err := base64.RawURLEncoding.DecodeString(other) // the challenge is the encoded token
+	if err != nil {
+		t.Fatalf("a challenge must be base64url, as a browser decodes it: %v", err)
+	}
+	forged := base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(string(token), base64.RawURLEncoding.EncodeToString([]byte("/a")), base64.RawURLEncoding.EncodeToString([]byte("/evil")), 1)))
 	if _, err = database.VerifyDiscoverablePasskeyChallenge(ctx, forged); err == nil {
 		t.Error("the return path of a challenge was altered")
 	}
