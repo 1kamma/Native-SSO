@@ -217,3 +217,24 @@ func TestAddingFactorsNeedsProof(t *testing.T) {
 		t.Fatal("the right password did not start enrollment")
 	}
 }
+
+// R-1: the security email goes out when a token is created, not when the page is opened.
+func TestAPITokenNoticeIsSentOnCreationOnly(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	f.db.CreateUser(ctx, admin.ID, "tok", "tok@example.com", "Tok", "tok long password", "")
+	u := f.asUser("tok", "tok long password")
+	_, pg := u.page("/account/api")
+	if _, err := f.db.ClaimDueEmail(ctx, "t", time.Minute); err == nil {
+		t.Fatal("opening the page queued a notice")
+	}
+	csrf := u.hidden(pg, "csrf")
+	if resp, _ := u.postForm("/account/api/tokens", url.Values{"csrf": {csrf}, "name": {"ci"}, "lifetime": {"1h"}, "verification": {"tok long password"}}, false); resp.StatusCode >= 400 {
+		t.Fatalf("create: %d", resp.StatusCode)
+	}
+	msg, err := f.db.ClaimDueEmail(ctx, "t", time.Minute)
+	if err != nil || !strings.Contains(msg.Body, "API token was created") {
+		t.Fatalf("no notice after creating a token: %v %q", err, msg.Body)
+	}
+}
