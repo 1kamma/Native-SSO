@@ -120,7 +120,7 @@ func TestRevokeOthersEndsTokensAndEmailChangeEndsResetLinks(t *testing.T) {
 		t.Error("the current session was ended")
 	}
 	// A-14
-	if _, err = database.db.ExecContext(ctx, `INSERT INTO password_reset_tokens(token_hash,user_id,expires_at) VALUES(x'01',?,?)`, admin.ID, time.Now().Add(time.Hour)); err != nil {
+	if _, err = database.db.ExecContext(ctx, database.query(`INSERT INTO password_reset_tokens(token_hash,user_id,expires_at) VALUES($1,$2,$3)`), []byte{1}, admin.ID, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err = database.UpdateUserProfile(ctx, admin.ID, admin.ID, "new-address@example.com", "Admin", ""); err != nil {
@@ -232,7 +232,7 @@ func TestPrivateEgressTargetsAreListed(t *testing.T) {
 func TestCleanupRemovesOriginsOfAbandonedProxyLogins(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t, "proxy-origin-cleanup")
-	if _, err := database.db.ExecContext(ctx, `INSERT INTO proxy_login_origin(state_hash,idp_session_hash) VALUES(x'0a',x'0b')`); err != nil {
+	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO proxy_login_origin(state_hash,idp_session_hash) VALUES($1,$2)`), []byte{0x0a}, []byte{0x0b}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.runCleanup(ctx, 30); err != nil {

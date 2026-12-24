@@ -505,14 +505,19 @@ func (s *Store) RotateSession(ctx context.Context, token string) (string, string
 	if n, _ := result.RowsAffected(); n != 1 {
 		return "", "", fmt.Errorf("session expired")
 	}
-	for _, statement := range []string{
-		`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT $1,auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`,
-		`INSERT INTO session_sources(session_hash,source) SELECT $1,source FROM session_sources WHERE session_hash=$2`,
-		`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT $1,idle_reset_at FROM session_idle WHERE session_hash=$2`,
-		`UPDATE proxy_session_origin SET idp_session_hash=$1 WHERE idp_session_hash=$2`,
-		`DELETE FROM sessions WHERE token_hash=$2`,
+	// Each statement gets exactly the arguments it uses (PostgreSQL cannot type a parameter a statement ignores), and
+	// a parameter in a select list is cast so PostgreSQL knows what it is.
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO session_assurance(session_hash,auth_method,authenticated_at,mfa_at) SELECT CAST($1 AS bytea),auth_method,authenticated_at,mfa_at FROM session_assurance WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`INSERT INTO session_sources(session_hash,source) SELECT CAST($1 AS bytea),source FROM session_sources WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`INSERT INTO session_idle(session_hash,idle_reset_at) SELECT CAST($1 AS bytea),idle_reset_at FROM session_idle WHERE session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`UPDATE proxy_session_origin SET idp_session_hash=$1 WHERE idp_session_hash=$2`, []any{newHash[:], oldHash[:]}},
+		{`DELETE FROM sessions WHERE token_hash=$1`, []any{oldHash[:]}},
 	} {
-		if _, err = tx.ExecContext(ctx, s.query(statement), newHash[:], oldHash[:]); err != nil {
+		if _, err = tx.ExecContext(ctx, s.query(statement.sql), statement.args...); err != nil {
 			return "", "", err
 		}
 	}
