@@ -117,6 +117,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	var recorded int
 	firstWithLDAPStates := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=47").Scan(&recorded) != nil || recorded == 0
+	// Version 56: the placeholder sweep first covered only users that still had a link row; it now covers everyone once.
+	var swept int
+	firstFullPlaceholderSweep := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM nativesso_schema WHERE version=56").Scan(&swept) != nil || swept == 0
 	for _, statement := range strings.Split(string(data), ";") {
 		statement = strings.TrimSpace(statement)
 		if statement == "" {
@@ -126,7 +129,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("migration: %w", err)
 		}
 	}
-	if err = s.invalidatePlaceholderPasswords(ctx); err != nil {
+	if err = s.invalidatePlaceholderPasswords(ctx, firstFullPlaceholderSweep); err != nil {
 		return err
 	}
 	// Start a bounded transition window for pre-expiry service accounts.
@@ -152,8 +155,16 @@ const placeholderPassword = "not-a-real-user-password"
 // versions gave every federated, SCIM and directory-synchronized account that hash, which let anyone sign in to
 // such an account locally. Only accounts that came from an external system are examined, and each is closed once,
 // so after the first start this touches (almost) nothing.
-func (s *Store) invalidatePlaceholderPasswords(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,password_hash FROM users WHERE password_hash<>'!' AND (
+//
+// Link rows are ON DELETE CASCADE from their source, so an account whose source was deleted before the upgrade has no
+// link left and was missed by that test. On the first start with this version (full=true) every account that has a
+// password hash is therefore checked, once.
+func (s *Store) invalidatePlaceholderPasswords(ctx context.Context, full bool) error {
+	scope := ` AND (`
+	if full {
+		scope = ` AND (1=1 OR `
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,password_hash FROM users WHERE password_hash<>'!'`+scope+`
 		id IN (SELECT user_id FROM social_identities WHERE provisioned=`+s.boolLiteral(true)+`)
 		OR id IN (SELECT user_id FROM saml_identities WHERE provisioned=`+s.boolLiteral(true)+`)
 		OR id IN (SELECT user_id FROM external_ldap_users) OR id IN (SELECT user_id FROM external_radius_users)

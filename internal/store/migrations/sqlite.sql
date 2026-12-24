@@ -618,3 +618,4 @@ CREATE TABLE IF NOT EXISTS service_token_lifetime (
  issued_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP
 );
 INSERT INTO nativesso_schema(version) VALUES (55) ON CONFLICT (version) DO NOTHING;
+INSERT INTO nativesso_schema(version) VALUES (56) ON CONFLICT (version) DO NOTHING;
