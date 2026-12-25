@@ -30,7 +30,7 @@
 * A group designated as administrators grants full control to whoever can add members to it: directory or SCIM sources that feed such a group are part of your trusted base.
 * **Behind a reverse proxy**, source-address based controls (throttling, new-location) use headers only from trusted proxy addresses.
 * Automatic social and SAML provisioning requires explicit email domains. Confirm the provider controls those attributes.
-* The `file` CA key backend stores a PEM key on disk (mode 0600); the `software` backend needs the encryption key.
+* The `file` CA key backend stores the key in a file on disk, sealed with the encryption key (mode 0600); the `software` backend keeps it in the database, also sealed.
 * Backups contain secrets; the encryption key must be backed up separately.
 
 ## Not implemented (by design or not yet)
@@ -44,7 +44,7 @@
 | LDAP | Write operations on the LDAP *server*; Kerberos/GSSAPI; incremental change tracking for the LDAP *source*; renaming or deleting directory entries, and moving them between containers (write-back covers profile, password, group membership and creating users and groups) |
 | RADIUS | CHAP, MS-CHAPv2 and EAP (impossible without reversible passwords); proxy routing |
 | Outpost | Per-path policies; several hostnames per app; credential injection; single logout |
-| PKI | Native PKCS#11; ACME/SCEP/EST enrollment; name constraints; certificate templates beyond profiles |
+| PKI | Native PKCS#11; ACME/SCEP/EST enrollment; X.509 name-constraint extensions (profiles do have name rules); certificate templates beyond profiles |
 | Platform | Visual flow/stage designer; Terraform provider; device posture; enterprise connectors; database failover tooling; logos in branding; real multi-tenant data isolation |
 | Verification | Third-party interoperability (Azure AD/Okta, commercial SPs, network devices, proxies) |
 
