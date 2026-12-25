@@ -245,7 +245,8 @@ func (s *Store) UseDiscoverablePasskeyChallenge(ctx context.Context, challenge s
 	if err != nil {
 		return fmt.Errorf("passkey challenge expired")
 	}
-	_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM passkey_discoverable_challenges WHERE expires_at<=$1`), time.Now().UTC())
+	// Replay markers outlive the challenge by a margin, so clock skew between nodes cannot reopen the window.
+	_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM passkey_discoverable_challenges WHERE expires_at<=$1`), time.Now().UTC().Add(-10*time.Minute))
 	digest := sha256.Sum256([]byte(challenge))
 	result, err := s.db.ExecContext(ctx, s.query(`INSERT INTO passkey_discoverable_challenges(challenge_hash,next_path,expires_at) VALUES($1,'',$2) ON CONFLICT DO NOTHING`), digest[:], time.Unix(expires, 0).UTC())
 	if err != nil {
