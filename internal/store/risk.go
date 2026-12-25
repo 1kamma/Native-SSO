@@ -13,11 +13,14 @@ import (
 
 // Login risk controls. They apply to password sign-in on the web interface.
 const (
-	riskWindow          = 15 * time.Minute
-	maxFailuresPerPair  = 5  // one username from one address
-	maxFailuresPerUser  = 20 // one username from anywhere (stops distributed guessing)
-	maxFailuresPerIP    = 40 // one address across usernames (stops spraying)
-	newLocationLookback = 90 * 24 * time.Hour
+	riskWindow         = 15 * time.Minute
+	maxFailuresPerPair = 5  // one username from one address
+	maxFailuresPerUser = 20 // one username from anywhere (stops distributed guessing)
+	maxFailuresPerIP   = 40 // one address across usernames (stops spraying)
+	// maxFailuresPerKnownUser is the per-username limit on a network the user has signed in from. It is higher, so
+	// strangers sending failures for a name cannot easily lock its owner out, but it is not unlimited.
+	maxFailuresPerKnownUser = 100
+	newLocationLookback     = 90 * 24 * time.Hour
 )
 
 // networkKey groups addresses: an IPv4 /24 or an IPv6 /48, so a roaming mobile
@@ -124,9 +127,11 @@ func (s *Store) loginBudgets(ctx context.Context, username, ip string) []attempt
 		{`username=$2 AND ip=$3 AND NOT EXISTS (SELECT 1 FROM login_attempts s WHERE s.success=true AND s.username=login_attempts.username AND s.ip=login_attempts.ip AND s.occurred_at>login_attempts.occurred_at)`, maxFailuresPerPair, []any{username, ip}},
 		{`ip=$2`, maxFailuresPerIP, []any{ip}},
 	}
-	if !s.knownNetwork(ctx, username, ip) {
-		budgets = append(budgets, attemptBudget{`username=$2 AND ip NOT LIKE 'svc:%'`, maxFailuresPerUser, []any{username}})
+	limit := maxFailuresPerUser
+	if s.knownNetwork(ctx, username, ip) {
+		limit = maxFailuresPerKnownUser // still capped: a whole /24 or /48 is not one device (AU-6)
 	}
+	budgets = append(budgets, attemptBudget{`username=$2 AND ip NOT LIKE 'svc:%'`, limit, []any{username}})
 	return budgets
 }
 
