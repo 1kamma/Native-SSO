@@ -212,7 +212,10 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 	if err != nil {
 		return "", err
 	}
-	cert, _ := x509.ParseCertificate(der)
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return "", fmt.Errorf("the generated CA certificate is invalid: %w", err)
+	}
 	var keyPEM []byte
 	if p.Backend != "external" {
 		if keyPEM, err = pki.MarshalKeyPEM(key); err != nil {
@@ -356,6 +359,9 @@ func (s *Store) CreateOIDDef(ctx context.Context, actorID string, d domain.PKIOI
 	if _, err := pki.ParseOID(d.OID); err != nil {
 		return err
 	}
+	if pki.ReservedOID(d.OID) {
+		return fmt.Errorf("extension %s is set by the issuing CA and cannot be defined", d.OID)
+	}
 	known := false
 	for _, t := range pki.ValueTypes {
 		if t == d.ValueType {
@@ -462,6 +468,9 @@ func (s *Store) CreateProfile(ctx context.Context, actorID string, p domain.PKIP
 		var d domain.PKIOIDDef
 		if err := s.db.QueryRowContext(ctx, s.query(`SELECT id,oid,value_type,default_value FROM pki_oid_defs WHERE id=$1`), e.OIDDefID).Scan(&d.ID, &d.OID, &d.ValueType, &d.DefaultValue); err != nil {
 			return fmt.Errorf("unknown extension definition")
+		}
+		if pki.ReservedOID(d.OID) {
+			return fmt.Errorf("extension %s is set by the issuing CA and cannot be overridden", d.OID)
 		}
 		value := e.Value
 		if value == "" {
@@ -675,7 +684,10 @@ func (s *Store) ApproveCertRequest(ctx context.Context, approverID, requestID, r
 	if err != nil {
 		return "", err
 	}
-	cert, _ := x509.ParseCertificate(der)
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return "", fmt.Errorf("the issued certificate is invalid and was discarded: %w", err)
+	}
 	certID, err := randomUUID()
 	if err != nil {
 		return "", err
