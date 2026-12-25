@@ -47,6 +47,24 @@ func TestEncodeIntegerRoundTripsAndIsSafeForAnyValue(t *testing.T) {
 	}
 }
 
+// LD-4: matching stops when the search's time limit has passed.
+func TestSendEntriesStopsAfterTheDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	entries := directoryEntry{"uid=a": attributes{"uid": {"a"}}, "uid=b": attributes{"uid": {"b"}}}
+	filter, err := parseFilter(element{tag: 0x87, value: []byte("uid")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err = sendEntries(ctx, &out, 1, entries, filter, nil, 0); err == nil {
+		t.Fatal("an expired search kept matching")
+	}
+	if out.Len() != 0 {
+		t.Fatal("entries were sent after the deadline")
+	}
+}
+
 func TestFilterLimits(t *testing.T) {
 	present := encodeElement(0x87, []byte("uid"))
 	// a wide AND of (uid=*)
