@@ -75,7 +75,6 @@ func roleEnabled(variable string, configured bool, role string) bool {
 
 func migrateEnvFile(path string, quiet bool) error {
 	// Would the PostgreSQL URL in this file be refused now? Read it without touching this process's environment.
-	insecure := false
 	if data, err := os.ReadFile(path); err == nil {
 		values := map[string]string{}
 		for _, line := range splitLines(string(data)) {
@@ -85,11 +84,11 @@ func migrateEnvFile(path string, quiet bool) error {
 		}
 		if values["NATIVESSO_DATABASE_DRIVER"] == "postgres" || (values["NATIVESSO_DATABASE_DRIVER"] == "" && values["NATIVESSO_DATABASE_URL"] != "") {
 			if _, set := values["NATIVESSO_DATABASE_ALLOW_INSECURE"]; !set && config.ValidateDatabaseTLS(values["NATIVESSO_DATABASE_URL"], "") != nil {
-				insecure = true
+				fmt.Fprintln(os.Stderr, "error: NATIVESSO_DATABASE_URL in "+path+" connects to another host without verified TLS and the server will refuse to start. Add sslmode=verify-full, or set NATIVESSO_DATABASE_ALLOW_INSECURE=true yourself to accept the risk.")
 			}
 		}
 	}
-	added, err := config.UpgradeEnvFile(path, config.UpgradeSettings(installed("ldap"), installed("radius"), insecure))
+	added, err := config.UpgradeEnvFile(path, config.UpgradeSettings(installed("ldap"), installed("radius")))
 	if err != nil {
 		return err
 	}

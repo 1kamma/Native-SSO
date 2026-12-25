@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"net/url"
@@ -196,6 +197,7 @@ func ParseTrustedProxies(list string) ([]netip.Prefix, error) {
 // operator explicitly accepts with NATIVESSO_DATABASE_ALLOW_INSECURE=true.
 func ValidateDatabaseTLS(dsn, allowInsecure string) error {
 	if v := strings.ToLower(strings.TrimSpace(allowInsecure)); v == "true" || v == "1" || v == "yes" {
+		slog.Warn("NATIVESSO_DATABASE_ALLOW_INSECURE is set: the PostgreSQL connection is not required to use verified TLS; a network attacker can read and change all data")
 		return nil
 	}
 	hosts, mode := postgresHostsAndMode(dsn)
@@ -214,10 +216,11 @@ func ValidateDatabaseTLS(dsn, allowInsecure string) error {
 		return nil
 	}
 	switch strings.ToLower(mode) {
-	case "require", "verify-ca", "verify-full":
+	case "verify-ca", "verify-full":
 		return nil
 	}
-	return fmt.Errorf("the PostgreSQL connection to another host is not encrypted: add sslmode=verify-full (or at least require) to NATIVESSO_DATABASE_URL, or set NATIVESSO_DATABASE_ALLOW_INSECURE=true to accept plain text on a network you trust")
+	// sslmode=require encrypts but does not authenticate the server (no certificate or host check).
+	return fmt.Errorf("the PostgreSQL connection to another host is not encrypted and verified: add sslmode=verify-full (or verify-ca) to NATIVESSO_DATABASE_URL, or set NATIVESSO_DATABASE_ALLOW_INSECURE=true to accept plain text on a network you trust")
 }
 
 // postgresHostsAndMode reads the host list and sslmode from a postgres:// URL or a key=value connection string.
