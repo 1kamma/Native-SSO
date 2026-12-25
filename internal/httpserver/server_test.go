@@ -448,6 +448,16 @@ func (fakeBackend) SetUserActive(context.Context, string, string, bool, string) 
 func (fakeBackend) SetUserEmailVerified(context.Context, string, string, bool, string) error {
 	return nil
 }
+func (fakeBackend) ListEmailReviews(context.Context) ([]domain.EmailReview, error) { return nil, nil }
+func (fakeBackend) UserEmailReview(context.Context, string) (domain.EmailReview, error) {
+	return domain.EmailReview{}, nil
+}
+func (fakeBackend) DenyUserEmail(context.Context, string, string, string) error { return nil }
+func (fakeBackend) SendEmailVerification(context.Context, string, string, string, string) error {
+	return nil
+}
+func (fakeBackend) EmailVerificationTokenValid(context.Context, string) string            { return "" }
+func (fakeBackend) ConfirmEmailVerification(context.Context, string, string) error        { return nil }
 func (fakeBackend) SetUserPassword(context.Context, string, string, string, string) error { return nil }
 func (fakeBackend) UpdateUserProfile(context.Context, string, string, string, string, string) error {
 	return nil

@@ -664,3 +664,14 @@ CREATE TABLE IF NOT EXISTS user_verified_emails (
     verified_by text NOT NULL DEFAULT '', verified_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO nativesso_schema(version) VALUES (63) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS user_email_denials (
+    user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, email text NOT NULL,
+    denied_by text NOT NULL DEFAULT '', denied_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    token_hash bytea PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, email text NOT NULL,
+    requested_by text NOT NULL DEFAULT '', expires_at timestamptz NOT NULL, used_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS email_verification_user_idx ON email_verification_tokens(user_id,created_at);
+INSERT INTO nativesso_schema(version) VALUES (64) ON CONFLICT (version) DO NOTHING;

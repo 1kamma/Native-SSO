@@ -248,11 +248,15 @@ func (h *handler) accountSecurityPage(r *http.Request, session domain.Session) (
 	if err != nil {
 		return page{}, err
 	}
+	emailReview, err := h.backend.UserEmailReview(r.Context(), session.User.ID)
+	if err != nil {
+		return page{}, err
+	}
 	adminHome := ""
 	if home := h.adminLanding(r.Context(), session.User.ID); home != selfServicePath {
 		adminHome = home
 	}
-	return page{Title: "My account", User: &session.User, DetailGroups: groups, UserAccess: apps, UserSessions: sessions, AuditEvents: activity, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources, AdminHome: adminHome}, err
+	return page{Title: "My account", User: &session.User, DetailGroups: groups, UserAccess: apps, UserSessions: sessions, AuditEvents: activity, CSRF: session.CSRFToken, MFAStatus: status, Passkeys: passkeys, SocialIdentities: identities, SocialSources: sources, SAMLLinks: samlLinks, SAMLSources: samlSources, AdminHome: adminHome, EmailReview: emailReview, EmailDelivery: h.emailEnabled(r.Context())}, err
 }
 
 func (h *handler) renderAccountSecurityError(w http.ResponseWriter, r *http.Request, session domain.Session, problem string) {

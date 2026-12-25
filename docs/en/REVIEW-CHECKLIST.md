@@ -111,6 +111,7 @@ Database: ☐ PostgreSQL ☐ SQLite   Environment: ☐ staging ☐ production-li
 | ☐ | Check | Expected | Notes |
 | --- | --- | --- | --- |
 | ☐ | **[INTEROP]** Social/OIDC source with your real provider (Google/Microsoft/Keycloak) | Sign-in works; no automatic linking to an existing local account with the same email | |
+| ☐ | Email verification | Under *Email verification*: accept one address, deny another, send a link to a third (real mailbox); open the link, then press *Confirm*; try to accept your own address; change a verified user's address | Accepted and confirmed addresses reach applications as `email_verified=true` (Vaultwarden signs in); opening the link alone verifies nothing; the link works once; a denied address gets no link; your own address is refused; a changed address is *Not verified* again; every step is in the audit log | |
 | ☐ | Domain restriction with an unverified email | Refused | |
 | ☐ | **[INTEROP]** SAML source with your real IdP | Works; tampered/replayed/other-key responses refused | |
 | ☐ | **[INTEROP]** SCIM source from your real SCIM server | Users/groups appear; clashes skipped; removed users disabled | |

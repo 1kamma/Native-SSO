@@ -29,6 +29,27 @@ group is shown as "Administrator via group".
 with whether the user may use it and why: open to all users, assigned directly, or member (directly or
 through a nested group) of an assigned group. Group-granted applications appear here automatically.
 
+### Email verification (`/admin/email-verification`) — `users.read`, `users.write`
+Applications receive `email_verified` with every user's address, and some refuse a sign-in while it is
+`false` (Vaultwarden says *"Email is not verified by the SSO provider"*). This page lists every address
+with its state (*Verified*, *Not verified*, *Link sent* or *Denied*), who decided and when. Per row, or for
+the selected rows:
+
+* **Accept** marks the address verified, recorded under your name.
+* **Deny** rejects it: applications keep receiving `email_verified=false`, outstanding links stop
+  working, and no link can be sent for it.
+* **Send link** emails the user a single-use link, valid for 24 hours. Opening it shows a *Confirm*
+  button (so mail scanners that open links do not use it up); pressing it verifies the address. Needs
+  email delivery (the *Email* page, `/admin/email`). A second link inside 2 minutes is refused.
+* **Reset** returns a verified or denied address to *Not verified*.
+
+A decision belongs to the address: when the address changes, by an administrator or a synchronization,
+it starts over as not verified and outstanding links stop working. Nobody can accept their own address;
+users, administrators included, verify their own with *Verify my email address* on *Account security*.
+Only an administrator can handle an administrator's address. The same buttons are on each user's page.
+Every decision is in the audit log (`user.email_verified`, `user.email_denied`,
+`user.email_unverified`, `user.email_verification_sent`).
+
 ### Groups (`/admin/groups`) — `groups.read`, `groups.write`
 Groups can contain users and other groups (cycles are rejected). Each group lists its members
 and child groups with *remove* buttons. Membership is inherited through nesting everywhere
@@ -237,7 +258,11 @@ Every OIDC and SAML application (`/admin/applications`, under *Manage*) and prox
   A denied OIDC request returns `access_denied` to the application; `prompt=none` with an unmet requirement
   returns `interaction_required`. Denials are audited as `app_access.denied`.
 * **Test access.** Pick a user and an application to see *Allowed* or *Denied* with the reasons, the sign-in
-  requirement, and whether the user has the factor it needs.
+  requirement, and whether the user has the factor it needs. Below the result, **Data sent** lists exactly
+  what the application receives for that user, built the way a real sign-in builds it: the OIDC claims for
+  the scopes it may ask for (or the scopes you type, for example `openid email`), including
+  `email_verified`; the SAML NameID and attributes; or the identity headers of a proxy application. It
+  needs `users.read`, since it shows the user's address, groups and directory attributes.
 * **Delete** an application of any kind (type its name to confirm). Its access settings are removed with it.
 
 Changing an application's access needs the permission that already governs it: `applications.write` (for

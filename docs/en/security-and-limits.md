@@ -37,7 +37,7 @@
 
 | Area | Missing |
 | --- | --- |
-| OIDC | Official conformance run; request objects; implicit/hybrid; dynamic registration; remembered consent; `email_verified` per user (an administrator, or a trusted source at sign-up, confirms the address; any change clears it) |
+| OIDC | Official conformance run; request objects; implicit/hybrid; dynamic registration; remembered consent; `email_verified` per user (an administrator accepts or denies the address, the user confirms it through an emailed link, or a trusted source vouches for it at sign-up; any change clears it) |
 | SAML provider | Encrypted assertions; IdP-initiated variants beyond the basic flow; fan-out logout to other providers |
 | SAML source | IdP-initiated login; signed requests; encrypted assertions; logout |
 | SCIM | Bulk, sort, ETags, compound filters, push (source is pull-only) |

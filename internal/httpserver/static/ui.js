@@ -396,3 +396,18 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 })();
+
+// A header checkbox with data-select-all="<table id>" selects every row checkbox currently shown in that table.
+(function () {
+  document.querySelectorAll('[data-select-all]').forEach(function (all) {
+    var table = document.getElementById(all.dataset.selectAll);
+    if (!table) return;
+    all.addEventListener('change', function () {
+      table.querySelectorAll('tbody input[type=checkbox]').forEach(function (box) {
+        var row = box.closest('tr');
+        if (row && row.offsetParent === null) return;
+        box.checked = all.checked;
+      });
+    });
+  });
+})();

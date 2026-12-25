@@ -197,6 +197,12 @@ type Backend interface {
 	ResetPasswordWithToken(context.Context, string, string, string) error
 	SetUserActive(context.Context, string, string, bool, string) error
 	SetUserEmailVerified(context.Context, string, string, bool, string) error
+	ListEmailReviews(context.Context) ([]domain.EmailReview, error)
+	UserEmailReview(context.Context, string) (domain.EmailReview, error)
+	DenyUserEmail(context.Context, string, string, string) error
+	SendEmailVerification(context.Context, string, string, string, string) error
+	EmailVerificationTokenValid(context.Context, string) string
+	ConfirmEmailVerification(context.Context, string, string) error
 	SetUserPassword(context.Context, string, string, string, string) error
 	UpdateUserProfile(context.Context, string, string, string, string, string) error
 	UpdateOwnDisplayName(context.Context, string, string, string) error
@@ -373,6 +379,8 @@ type page struct {
 	Provisioning                  []provisioningRow
 	AccessDecision                *domain.AccessDecision
 	AccessTestUser, AccessTestApp string
+	AccessTestScope               string
+	ReleasePreview                *releasePreview
 	DetailUser                    *domain.User
 	DetailGroups                  []string
 	DetailDirectory               []domain.DirectoryAttribute
@@ -418,6 +426,10 @@ type page struct {
 	// The signed-in user's temporary API tokens (/account/api).
 	UserAPITokens                                            []domain.UserAPIToken
 	MissingUsers                                             []domain.MissingLDAPUser
+	EmailReviews                                             []domain.EmailReview
+	EmailReview                                              domain.EmailReview
+	EmailDelivery                                            bool
+	EmailConfirmed                                           bool
 	SyncHolds                                                []store.LDAPSyncHold
 	CanManageUsers                                           bool
 	NewAPIToken                                              string
@@ -595,6 +607,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/users/password", h.resetUserPassword)
 	h.mux.HandleFunc("POST /admin/users/profile", h.updateUserProfile)
 	h.mux.HandleFunc("POST /admin/users/email-verified", h.setUserEmailVerified)
+	h.registerEmailReview()
 	h.registerAccess()
 	h.registerProvisioning()
 	h.mux.HandleFunc("GET /admin/groups", h.groups)

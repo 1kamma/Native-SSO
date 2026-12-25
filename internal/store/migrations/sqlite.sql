@@ -663,3 +663,14 @@ CREATE TABLE IF NOT EXISTS user_verified_emails (
     verified_by TEXT NOT NULL DEFAULT '', verified_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO nativesso_schema(version) VALUES (63) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS user_email_denials (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, email TEXT NOT NULL,
+    denied_by TEXT NOT NULL DEFAULT '', denied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    token_hash BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, email TEXT NOT NULL,
+    requested_by TEXT NOT NULL DEFAULT '', expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS email_verification_user_idx ON email_verification_tokens(user_id,created_at);
+INSERT INTO nativesso_schema(version) VALUES (64) ON CONFLICT (version) DO NOTHING;

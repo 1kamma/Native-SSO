@@ -237,7 +237,8 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 			}
 			// Whether someone has enrolled a second factor is account information: it needs users.read, which
 			// administering one application does not include.
-			if mayReadUsers, _ := h.backend.HasPermission(r.Context(), view.session.User.ID, "users.read"); mayReadUsers {
+			mayReadUsers, _ := h.backend.HasPermission(r.Context(), view.session.User.ID, "users.read")
+			if mayReadUsers {
 				if status, statusErr := h.backend.MFAStatus(r.Context(), testUser); statusErr == nil {
 					data.MFAStatus = status
 				}
@@ -246,6 +247,16 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 				if user.ID == testUser {
 					u := user
 					data.DetailUser = &u
+				}
+			}
+			// The released data (email, groups, directory attributes) is account information too.
+			data.AccessTestScope = r.URL.Query().Get("test_scope")
+			if mayReadUsers && data.DetailUser != nil {
+				preview, previewErr := h.previewRelease(r.Context(), *data.DetailUser, kind, id, data.AccessTestScope)
+				if previewErr != nil {
+					data.Error = "Could not build the data the application receives: " + previewErr.Error()
+				} else {
+					data.ReleasePreview = preview
 				}
 			}
 		}
@@ -386,7 +397,12 @@ func (h *handler) userDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	canWrite, _ := h.backend.HasPermission(r.Context(), session.User.ID, "users.write")
-	h.render(w, "user_detail.html", page{Title: target.DisplayName, User: &session.User, CSRF: session.CSRFToken, DetailUser: target, DetailGroups: groups, DetailDirectory: directory, UserAccess: decisions, MFAStatus: status, CanWriteUsers: canWrite})
+	review, err := h.backend.UserEmailReview(r.Context(), target.ID)
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	h.render(w, "user_detail.html", page{Title: target.DisplayName, User: &session.User, CSRF: session.CSRFToken, DetailUser: target, DetailGroups: groups, DetailDirectory: directory, UserAccess: decisions, MFAStatus: status, CanWriteUsers: canWrite, EmailReview: review, EmailDelivery: h.emailEnabled(r.Context())})
 }
 
 // enforceAppAccess checks a signed-in user against an application's access

@@ -809,3 +809,19 @@ type AppSCIMFailure struct {
 	Attempts                       int
 	NextAttempt                    *time.Time
 }
+
+// EmailReview is one user's address as the email verification page shows it.
+type EmailReview struct {
+	UserID      string
+	Username    string
+	DisplayName string
+	Email       string
+	Active      bool
+	IsAdmin     bool
+	// State is "verified", "denied", "link_sent" (a verification link is outstanding) or "unverified".
+	State string
+	// By is who verified or denied the address: an administrator's username, "the user (email link)", or a source.
+	By string
+	// At is when it was verified or denied, or when the outstanding link was sent.
+	At time.Time
+}

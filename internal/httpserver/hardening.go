@@ -20,7 +20,7 @@ type limitClass struct {
 func limitFor(r *http.Request) (limitClass, bool) {
 	p := r.URL.Path
 	switch {
-	case p == "/login/forgot" || p == "/login/reset" || p == "/setup":
+	case p == "/login/forgot" || p == "/login/reset" || p == "/setup" || p == "/verify-email":
 		return limitClass{"recovery", 20, 0.1}, r.Method == http.MethodPost
 	case strings.HasPrefix(p, outpostPrefix+"start"), strings.HasPrefix(p, "/login/social/"), strings.HasPrefix(p, "/login/saml/"):
 		return limitClass{"login-start", 60, 1}, true
