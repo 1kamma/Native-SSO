@@ -425,11 +425,16 @@ func (h *handler) pkiInspectPage(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
+	if !(data.CanManagePKI || data.CanApprovePKI || data.CanRequestPKI || data.PKINote != "") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	h.render(w, "pki_inspect.html", data)
 }
 
 // pkiInspect explains a pasted certificate or chain and checks it against the stored CAs.
 func (h *handler) pkiInspect(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	session, ok := currentSession(r)
 	if !ok || !validSessionCSRF(r, session) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -438,6 +443,10 @@ func (h *handler) pkiInspect(w http.ResponseWriter, r *http.Request) {
 	data, err := h.pkiPage(r, session, "Inspect certificate chain")
 	if err != nil {
 		h.internalError(w, err)
+		return
+	}
+	if !(data.CanManagePKI || data.CanApprovePKI || data.CanRequestPKI || data.PKINote != "") {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	certs, perr := pki.ParseCertsPEM(r.FormValue("pem"))
