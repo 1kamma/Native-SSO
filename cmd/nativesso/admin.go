@@ -21,7 +21,7 @@ commands:
   enable          --username NAME
   disable         --username NAME
   test-email      --to ADDRESS   (queues a message for the worker)
-  rotate-signing-key      publish a new OIDC signing key now
+  rotate-signing-key      publish a new OIDC signing key now [--compromised: also drop every older OIDC key and retired SAML certificate at once]
   protect-secrets         offline migration of legacy secrets
   rotate-encryption-key   re-encrypt secrets under NATIVESSO_NEW_ENCRYPTION_KEY
 
@@ -40,6 +40,7 @@ func runAdmin(args []string) error {
 	email := flags.String("email", "", "email address")
 	display := flags.String("display-name", "", "display name")
 	to := flags.String("to", "", "recipient for test-email")
+	compromised := flags.Bool("compromised", false, "rotate-signing-key: the old keys are compromised; stop publishing them immediately")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -68,7 +69,15 @@ func runAdmin(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("new signing key %s is now active; the previous key stays published for 24 hours\n", kid)
+		if !*compromised {
+			fmt.Printf("new signing key %s is now active; the previous key stays published for 24 hours\n", kid)
+			break
+		}
+		oidcKeys, samlCerts, err := database.PurgeRetiredSigningKeys(ctx, "", "cli")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("new signing key %s is now active; removed %d older OIDC keys and %d retired SAML certificates. Tokens signed with the old keys no longer verify. Stage and activate a new SAML key in the admin UI if the SAML key was compromised.\n", kid, oidcKeys, samlCerts)
 	case "rotate-encryption-key":
 		encoded := strings.TrimSpace(os.Getenv("NATIVESSO_NEW_ENCRYPTION_KEY"))
 		var key []byte
