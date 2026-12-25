@@ -74,6 +74,13 @@ func (s *Store) CreateNotificationRule(ctx context.Context, actorID, name, patte
 	if pattern == "" || len(pattern) > 100 || strings.ContainsAny(pattern, " \t\r\n") || (star >= 0 && star != len(pattern)-1) {
 		return fmt.Errorf("event pattern must be an event name, a prefix ending in *, or *")
 	}
+	// A wildcard rule sends a stream of audit events (failed-login names, addresses, admin actions) to an outside
+	// target, so it needs the right to read the audit log.
+	if star >= 0 {
+		if err := s.requireCoversPermissions(ctx, []string{"audit.read"}); err != nil {
+			return fmt.Errorf("a wildcard event pattern needs the audit.read permission")
+		}
+	}
 	switch channel {
 	case "email":
 		if _, err := mail.ParseAddress(target); err != nil {
