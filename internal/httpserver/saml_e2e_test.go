@@ -123,10 +123,14 @@ func TestSAMLSingleSignOnEndToEnd(t *testing.T) {
 	if _, err = validator.Validate(assertion); err != nil {
 		t.Fatalf("signature invalid: %v\n%s", err, raw)
 	}
-	for _, want := range []string{"admin@example.com", spEntity, "_req123", "staff", "Administrator"} {
+	for _, want := range []string{"admin@example.com", spEntity, "_req123", "Administrator"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("assertion lacks %q", want)
 		}
+	}
+	// FE-8: group names are not part of the default attribute set
+	if strings.Contains(string(raw), "staff") {
+		t.Error("default attributes released group names")
 	}
 	if assertion.FindElement("./Subject/NameID").Text() != "admin@example.com" {
 		t.Error("NameID should be the email address")

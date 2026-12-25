@@ -548,7 +548,7 @@ func samlAttributes(user domain.User, groups []string, directory []domain.Direct
 		add("uid", user.Username)
 		add("displayName", user.DisplayName)
 		add("email", user.Email)
-		add("groups", groups...)
+		// Group names are directory data: they are released only through an explicit mapping, which needs users.read.
 		return attrs, order
 	}
 	for _, m := range mappings {
