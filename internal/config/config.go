@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Config struct {
@@ -200,17 +202,26 @@ func ValidateDatabaseTLS(dsn, allowInsecure string) error {
 		slog.Warn("NATIVESSO_DATABASE_ALLOW_INSECURE is set: the PostgreSQL connection is not required to use verified TLS; a network attacker can read and change all data")
 		return nil
 	}
+	// Prefer the driver's own parser: it accepts spaces around "=", quoting and the PG* environment, which a
+	// hand-rolled split does not (CR-19).
+	if pc, err := pgconn.ParseConfig(dsn); err == nil {
+		entries := append([]*pgconn.FallbackConfig{{Host: pc.Host, TLSConfig: pc.TLSConfig}}, pc.Fallbacks...)
+		for _, e := range entries {
+			if isLocalHost(e.Host) {
+				continue
+			}
+			if e.TLSConfig == nil || (e.TLSConfig.InsecureSkipVerify && e.TLSConfig.VerifyPeerCertificate == nil) {
+				return errInsecureDatabase
+			}
+		}
+		return nil
+	}
 	hosts, mode := postgresHostsAndMode(dsn)
 	remote := false
 	for _, h := range hosts {
-		h = strings.TrimSpace(h)
-		if h == "" || strings.HasPrefix(h, "/") || h == "localhost" {
-			continue
+		if !isLocalHost(h) {
+			remote = true
 		}
-		if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil && ip.IsLoopback() {
-			continue
-		}
-		remote = true
 	}
 	if !remote {
 		return nil
@@ -220,8 +231,19 @@ func ValidateDatabaseTLS(dsn, allowInsecure string) error {
 		return nil
 	}
 	// sslmode=require encrypts but does not authenticate the server (no certificate or host check).
-	return fmt.Errorf("the PostgreSQL connection to another host is not encrypted and verified: add sslmode=verify-full (or verify-ca) to NATIVESSO_DATABASE_URL, or set NATIVESSO_DATABASE_ALLOW_INSECURE=true to accept plain text on a network you trust")
+	return errInsecureDatabase
 }
+
+func isLocalHost(h string) bool {
+	h = strings.TrimSpace(h)
+	if h == "" || strings.HasPrefix(h, "/") || h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+var errInsecureDatabase = fmt.Errorf("the PostgreSQL connection to another host is not encrypted and verified: add sslmode=verify-full (or verify-ca) to NATIVESSO_DATABASE_URL, or set NATIVESSO_DATABASE_ALLOW_INSECURE=true to accept plain text on a network you trust")
 
 // postgresHostsAndMode reads the host list and sslmode from a postgres:// URL or a key=value connection string.
 func postgresHostsAndMode(dsn string) ([]string, string) {
