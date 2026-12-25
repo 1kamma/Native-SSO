@@ -27,6 +27,18 @@ func ProxyHost(external string) (string, error) {
 	return strings.ToLower(u.Host), nil
 }
 
+// sameProxyHost compares two host[:port] values ignoring case, a trailing dot and a default port (80 or 443).
+func sameProxyHost(a, b string) bool {
+	norm := func(v string) string {
+		v = strings.ToLower(strings.TrimSpace(v))
+		for _, port := range []string{":443", ":80"} {
+			v = strings.TrimSuffix(v, port)
+		}
+		return strings.TrimSuffix(v, ".")
+	}
+	return norm(a) == norm(b)
+}
+
 func (s *Store) CreateProxyApp(ctx context.Context, actorID string, app domain.ProxyApp, issuer, remote string) error {
 	app.Name = strings.TrimSpace(app.Name)
 	if app.Name == "" || len(app.Name) > 100 {
@@ -36,8 +48,24 @@ func (s *Store) CreateProxyApp(ctx context.Context, actorID string, app domain.P
 	if err != nil {
 		return err
 	}
-	if iu, perr := url.Parse(issuer); perr == nil && strings.EqualFold(iu.Host, host) {
+	// The proxy forwards every request for its host before the IdP's own routes, so a host the IdP answers on
+	// (its issuer or a brand hostname) would hand logins to the upstream.
+	own := func(v string) bool { return sameProxyHost(v, host) }
+	if iu, perr := url.Parse(issuer); perr == nil && issuer != "" && own(iu.Host) {
 		return fmt.Errorf("the application cannot be served on the NativeSSO host itself")
+	}
+	if rows, qerr := s.db.QueryContext(ctx, `SELECT host FROM brand_profiles WHERE host<>''`); qerr == nil {
+		clash := false
+		for rows.Next() {
+			var brandHost string
+			if rows.Scan(&brandHost) == nil && own(brandHost) {
+				clash = true
+			}
+		}
+		rows.Close()
+		if clash {
+			return fmt.Errorf("the application cannot be served on a NativeSSO brand hostname")
+		}
 	}
 	if app.Mode != "forward" && app.Mode != "proxy" {
 		return fmt.Errorf("mode must be forward or proxy")
