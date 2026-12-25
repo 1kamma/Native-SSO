@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -30,7 +31,11 @@ func (h *handler) withSocial(r *http.Request, p page) page {
 	return h.loginFilter(r, p)
 }
 
-func (h *handler) socialRedirectURI() string { return h.config.Issuer + "/login/social/callback" }
+// socialRedirectBase is the callback prefix; every source has its own redirect URI (base + source ID) so a code
+// sent to the callback of one provider cannot be redeemed as another source's (mix-up attack, FE-2).
+func (h *handler) socialRedirectBase() string { return h.config.Issuer + "/login/social/callback/" }
+
+func (h *handler) socialRedirectURI(sourceID string) string { return h.socialRedirectBase() + sourceID }
 
 // beginSocial starts the authorization-code flow. The state is also set in a
 // cookie so the callback can prove it belongs to this browser.
@@ -52,7 +57,7 @@ func (h *handler) beginSocial(w http.ResponseWriter, r *http.Request, sourceID, 
 		return
 	}
 	h.setCookie(w, socialCookie, state, 10*time.Minute, true)
-	http.Redirect(w, r, socialoidc.AuthURL(md, src.ClientID, h.socialRedirectURI(), src.Scopes, state, nonce, socialoidc.Challenge(verifier)), http.StatusSeeOther)
+	http.Redirect(w, r, socialoidc.AuthURL(md, src.ClientID, h.socialRedirectURI(src.ID), src.Scopes, state, nonce, socialoidc.Challenge(verifier)), http.StatusSeeOther)
 }
 
 func (h *handler) socialStart(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +111,10 @@ func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 		fail("social_failed", err)
 		return
 	}
+	if st.SourceID != r.PathValue("id") {
+		fail("social_failed", fmt.Errorf("callback for source %q carries the state of source %q", r.PathValue("id"), st.SourceID))
+		return
+	}
 	if problem := r.URL.Query().Get("error"); problem != "" || r.URL.Query().Get("code") == "" {
 		fail("social_failed", nil)
 		return
@@ -120,7 +129,7 @@ func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 		fail("social_failed", err)
 		return
 	}
-	idToken, err := socialoidc.Exchange(r.Context(), md, src.ClientID, src.ClientSecret, r.URL.Query().Get("code"), h.socialRedirectURI(), st.CodeVerifier)
+	idToken, err := socialoidc.Exchange(r.Context(), md, src.ClientID, src.ClientSecret, r.URL.Query().Get("code"), h.socialRedirectURI(src.ID), st.CodeVerifier)
 	if err != nil {
 		fail("social_failed", err)
 		return
@@ -169,7 +178,7 @@ func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) socialAdminData(r *http.Request, session domain.Session) (page, error) {
 	sources, err := h.backend.ListSocialSources(r.Context(), false)
-	return page{Title: "Social sources", User: &session.User, CSRF: session.CSRFToken, SocialSources: sources, Redirect: h.socialRedirectURI()}, err
+	return page{Title: "Social sources", User: &session.User, CSRF: session.CSRFToken, SocialSources: sources, Redirect: h.socialRedirectBase()}, err
 }
 
 func (h *handler) socialAdmin(w http.ResponseWriter, r *http.Request) {

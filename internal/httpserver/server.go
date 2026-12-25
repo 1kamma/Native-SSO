@@ -520,7 +520,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/oidc/key/import", h.oidcKeyImport)
 	h.mux.HandleFunc("POST /admin/oidc/key/generate", h.oidcKeyGenerate)
 	h.registerSCIM()
-	h.mux.HandleFunc("GET /login/social/callback", h.socialCallback)
+	h.mux.HandleFunc("GET /login/social/callback/{id}", h.socialCallback)
 	h.mux.HandleFunc("GET /login/saml/{id}", h.samlTrace(h.samlSourceStart))
 	h.mux.HandleFunc("GET /saml/sp/{id}/metadata", h.samlSPMetadata)
 	h.mux.HandleFunc("POST /saml/sp/{id}/acs", h.samlTrace(h.samlSPACS))
