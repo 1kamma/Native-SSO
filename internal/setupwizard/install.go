@@ -3,6 +3,7 @@ package setupwizard
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"nativesso/internal/config"
 	"nativesso/internal/domain"
@@ -46,11 +48,18 @@ func prepareSQLiteDirectory(databaseURL string) error {
 		return nil
 	}
 	directory := filepath.Dir(path)
+	if _, statErr := os.Stat(directory); os.IsNotExist(statErr) {
+		createdDirectories.Store(directory, true)
+	}
 	if err = os.MkdirAll(directory, 0750); err != nil {
 		return fmt.Errorf("create SQLite directory: %w", err)
 	}
 	return nil
 }
+
+// createdDirectories holds the directories this run created itself: only those may be handed to the service user.
+// A DSN such as file:/var/lib/nativesso.db names a shared system directory, which must never be chowned (CR-11).
+var createdDirectories sync.Map
 
 func sqliteFilePath(databaseURL string) (string, error) {
 	if !strings.HasPrefix(databaseURL, "file:") {
@@ -232,6 +241,15 @@ func configureServices(services []string, start bool) error {
 	return nil
 }
 
+// ownsDirectory reports whether the wizard may chown a directory: one it created, or the service's own state directory.
+func ownsDirectory(directory string) bool {
+	if _, ok := createdDirectories.Load(directory); ok {
+		return true
+	}
+	clean := filepath.Clean(directory)
+	return clean == "/var/lib/nativesso" || strings.HasPrefix(clean, "/var/lib/nativesso/")
+}
+
 func chownSQLite(databaseURL, serviceUser string) error {
 	path, err := sqliteFilePath(databaseURL)
 	if err != nil || path == "" || path == ":memory:" {
@@ -249,8 +267,12 @@ func chownSQLite(databaseURL, serviceUser string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Chown(filepath.Dir(path), uid, gid); err != nil {
-		return err
+	if directory := filepath.Dir(path); ownsDirectory(directory) {
+		if err = os.Chown(directory, uid, gid); err != nil {
+			return err
+		}
+	} else {
+		slog.Warn("the SQLite directory already existed and its ownership was not changed; make sure the service user can write there", "directory", directory)
 	}
 	if _, statErr := os.Stat(path); statErr == nil {
 		if err = os.Chown(path, uid, gid); err != nil {
