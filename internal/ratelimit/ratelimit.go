@@ -100,3 +100,16 @@ func ClientKey(remote string) string {
 	}
 	return host
 }
+
+// CoarseKey is the wider bucket for IPv6 clients: the /48 that contains the client's /64. It is empty for IPv4,
+// where ClientKey is already as narrow as the address. A holder of many /64s can rotate ClientKey, but not this.
+func CoarseKey(remote string) string {
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		host = remote
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(48, 128)).String() + "/48"
+	}
+	return ""
+}
