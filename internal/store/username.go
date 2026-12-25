@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"unicode"
@@ -33,4 +35,33 @@ func NormalizeUsername(name string) (string, error) {
 		}
 	}
 	return name, nil
+}
+
+// nameFoldKey is the form in which two user or group names count as the same: compatibility-normalized (so
+// look-alikes such as U+212A KELVIN SIGN become "K") and lower-cased the way the LDAP server's matcher does. The
+// database's own lower() and NOCASE are ASCII-only on SQLite and absent on PostgreSQL UNIQUE, so they are not enough.
+func nameFoldKey(name string) string {
+	return strings.ToLower(norm.NFKC.String(strings.TrimSpace(name)))
+}
+
+// nameTaken reports whether another row of table (users or groups) has a name that folds to the same key.
+func nameTaken(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, table, column, name, excludeID string) (bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, `+column+` FROM `+table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	key := nameFoldKey(name)
+	for rows.Next() {
+		var id, other string
+		if err = rows.Scan(&id, &other); err != nil {
+			return false, err
+		}
+		if id != excludeID && nameFoldKey(other) == key {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }

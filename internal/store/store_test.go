@@ -1192,7 +1192,11 @@ func TestSQLitePasswordRecoveryRules(t *testing.T) {
 	}
 	mk("noemail", "")
 	mk("shared1", "shared@example.com")
-	mk("shared2", "shared@example.com")
+	mk("shared2", "other@example.com")
+	// directory synchronization can still leave two accounts with one address, which recovery must treat as ambiguous
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE users SET email='shared@example.com' WHERE username='shared2'`)); err != nil {
+		t.Fatal(err)
+	}
 	disabled := mk("gone", "gone@example.com")
 	if err = database.SetUserActive(ctx, admin.ID, disabled.ID, false, ""); err != nil {
 		t.Fatal(err)

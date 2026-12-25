@@ -128,6 +128,11 @@ func (s *Store) SCIMCreateUser(ctx context.Context, service string, ch domain.SC
 	if exists > 0 {
 		return domain.SCIMUser{}, fmt.Errorf("%w: userName %q is taken", ErrSCIMConflict, username)
 	}
+	if taken, takenErr := emailTakenByOther(ctx, tx, s, email, id); takenErr != nil {
+		return domain.SCIMUser{}, takenErr
+	} else if taken {
+		return domain.SCIMUser{}, fmt.Errorf("%w: email %q is already used by another account", ErrSCIMConflict, email)
+	}
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO users(id,username,email,display_name,password_hash,active) VALUES($1,$2,$3,$4,$5,$6)`), id, username, email, display, unusablePasswordHash, active); err != nil {
 		return domain.SCIMUser{}, err
 	}

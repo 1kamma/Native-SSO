@@ -68,6 +68,24 @@ func TestReplayedRequestIsRecognised(t *testing.T) {
 	}
 }
 
+// LD-5: a full replay cache evicts old entries instead of dropping every new request.
+func TestFullReplayCacheDoesNotBlockNewRequests(t *testing.T) {
+	server, err := New(Config{Clients: []Client{{Name: "nas", Network: "192.0.2.0/24", Secret: "nas-secret-long-enough-1", AllowPAP: true}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := 0; i < 10000; i++ {
+		server.replays[time.Duration(i).String()] = replayEntry{at: now}
+	}
+	if seen, _ := server.seenRecently("fresh-request"); seen {
+		t.Fatal("a new request was dropped because the cache was full")
+	}
+	if len(server.replays) > 10000 {
+		t.Fatalf("cache grew past its cap: %d", len(server.replays))
+	}
+}
+
 // L-5: spoofed sources cannot flood the log.
 func TestUnknownClientWarningsAreRateLimited(t *testing.T) {
 	server, _ := New(Config{Clients: []Client{{Name: "nas", Network: "192.0.2.0/24", Secret: "nas-secret-long-enough-1", AllowPAP: true}}}, nil)

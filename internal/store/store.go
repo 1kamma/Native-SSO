@@ -584,6 +584,16 @@ func (s *Store) CreateUser(ctx context.Context, actorID, username, email, displa
 	if username == "" || displayName == "" {
 		return fmt.Errorf("username and display name are required")
 	}
+	if taken, takenErr := emailTakenByOther(ctx, s.db, s, email, ""); takenErr != nil {
+		return takenErr
+	} else if taken {
+		return fmt.Errorf("email address %q is already used by another account", email)
+	}
+	if taken, takenErr := nameTaken(ctx, s.db, "users", "username", username, ""); takenErr != nil {
+		return takenErr
+	} else if taken {
+		return fmt.Errorf("a user with a name that looks the same already exists")
+	}
 	hash, err := password.Hash(rawPassword)
 	if err != nil {
 		return err

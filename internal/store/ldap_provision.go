@@ -126,6 +126,11 @@ func (s *Store) CreateLDAPUser(ctx context.Context, actorID, sourceID string, in
 	if taken != 0 {
 		return fmt.Errorf("a user named %q already exists", in.Username)
 	}
+	if emailUsed, takenErr := emailTakenByOther(ctx, s.db, s, in.Email, ""); takenErr != nil {
+		return takenErr
+	} else if emailUsed {
+		return fmt.Errorf("email address %q is already used by another account", in.Email)
+	}
 	dn, err := ldapsource.CreateUser(source, in)
 	if err != nil {
 		return fmt.Errorf("LDAP source %q did not create the user: %w", source.Name, err)

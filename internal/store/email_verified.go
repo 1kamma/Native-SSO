@@ -35,6 +35,13 @@ func (s *Store) SetUserEmailVerified(ctx context.Context, actorID, userID string
 	if verified && email == "" {
 		return fmt.Errorf("the user has no email address")
 	}
+	if verified {
+		if taken, takenErr := emailTakenByOther(ctx, s.db, s, email, userID); takenErr != nil {
+			return takenErr
+		} else if taken {
+			return fmt.Errorf("the email address is already used by another account")
+		}
+	}
 	// Accepting or resetting the address also ends a denial and any outstanding verification link.
 	for _, q := range []string{`DELETE FROM user_email_denials WHERE user_id=$1`, `DELETE FROM email_verification_tokens WHERE user_id=$1`} {
 		if _, err := s.db.ExecContext(ctx, s.query(q), userID); err != nil {

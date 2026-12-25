@@ -164,7 +164,15 @@ func (s *Server) seenRecently(key string) (seen bool, response []byte) {
 			}
 		}
 		if len(s.replays) >= 10000 {
-			return true, nil // under flood: refuse to track more, drop the unseen request
+			// Under flood: evict the oldest entry instead of refusing traffic, so a full cache never blocks sign-ins.
+			var oldestKey string
+			var oldest time.Time
+			for k, e := range s.replays {
+				if oldestKey == "" || e.at.Before(oldest) {
+					oldestKey, oldest = k, e.at
+				}
+			}
+			delete(s.replays, oldestKey)
 		}
 	}
 	if entry, ok := s.replays[key]; ok && now.Sub(entry.at) <= replayWindow {
@@ -264,6 +272,10 @@ func (s *Server) handle(packet []byte, remote net.Addr) {
 	}
 	// A retransmission is answered from the cache and a replay is not processed again (accounting records, audit
 	// events and password checks would otherwise repeat).
+	// Accounting requests are authenticated before they are remembered, so forged packets cannot fill the cache.
+	if request.code == 4 && (!client.AllowAccounting || !validAccountingRequest(packet, secret)) {
+		return
+	}
 	if request.code == 1 || request.code == 4 {
 		if seen, cached := s.seenRecently(replayKey(remote, request)); seen {
 			if cached != nil {
