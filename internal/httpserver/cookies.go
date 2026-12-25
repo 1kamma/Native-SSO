@@ -31,10 +31,10 @@ import (
 // hostPrefix is added to site-wide cookies over HTTPS.
 const hostPrefix = "__Host-"
 
-// unprefixedCookie names cookies that stay as they are: the idle hint is read by script, and the SAML state
-// cookie is scoped to a path (the __Host- prefix requires Path=/).
+// unprefixedCookie names cookies that stay as they are: the idle hint is read by script. The SAML state cookie is
+// __Host- prefixed too (Path=/), so a sibling subdomain cannot plant it (FE-6).
 func unprefixedCookie(name string) bool {
-	return name == "nativesso_idle_hint" || name == "nativesso_saml_state"
+	return name == "nativesso_idle_hint"
 }
 
 // quarantinePrefix is put in front of an unprefixed outpost cookie that arrived over an HTTPS identity provider. Such a

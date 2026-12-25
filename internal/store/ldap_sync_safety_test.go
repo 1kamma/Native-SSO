@@ -31,6 +31,26 @@ func TestSyncRefusesRenameOntoAnExistingName(t *testing.T) {
 	}
 }
 
+// FE-3: one directory entry whose name is already taken is skipped; the rest of the sync still happens.
+func TestSyncSkipsAClashingUsernameInsteadOfAborting(t *testing.T) {
+	database, source, admin := newMissingFixture(t)
+	ctx := context.Background()
+	snap := domain.ExternalLDAPSnapshot{Users: []domain.ExternalLDAPUser{
+		{DN: "uid=admin," + usersOU, Username: "admin", DisplayName: "Fake", Email: "fake@example.com"},
+		{DN: "uid=dave," + usersOU, Username: "dave", DisplayName: "Dave", Email: "dave@example.com"},
+	}}
+	if err := database.SyncLDAPSource(ctx, admin.ID, source.ID, snap, ""); err != nil {
+		t.Fatalf("a clashing name aborted the sync: %v", err)
+	}
+	if _, err := database.UserByUsername(ctx, "dave"); err != nil {
+		t.Errorf("the other user was not imported: %v", err)
+	}
+	var n int
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE event_type='ldap_source.import_refused'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the refusal was audited %d times: %v", n, err)
+	}
+}
+
 // M-4: a directory email another account already uses is not stored.
 func TestSyncDoesNotGiveAnAccountAnotherAccountsEmail(t *testing.T) {
 	database, source, admin := newMissingFixture(t)

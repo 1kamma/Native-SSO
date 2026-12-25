@@ -31,6 +31,15 @@ func (h *handler) verifySAMLRequest(r *http.Request, sp domain.SAMLServiceProvid
 		return err
 	}
 	if r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "Signature=") {
+		// The signature covers SAMLResponse when that parameter is present, so a query carrying both
+		// messages would let a signed response vouch for an unsigned request.
+		params, perr := saml.RedirectParams(r.URL.RawQuery)
+		if perr != nil {
+			return perr
+		}
+		if _, both := params["SAMLResponse"]; both {
+			return fmt.Errorf("a request must not carry a SAMLResponse")
+		}
 		return saml.VerifyRedirectSignature(r.URL.RawQuery, cert)
 	}
 	return saml.VerifyEnvelopedSignature(requestXML, cert)
@@ -64,6 +73,10 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 	encodedRequest, relayState, formErr := samlMessage(r, "SAMLRequest")
 	if formErr != nil {
 		http.Error(w, "invalid request: "+formErr.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(relayState) > 512 {
+		http.Error(w, "RelayState is too long", http.StatusBadRequest)
 		return
 	}
 	req, requestXML, err := saml.DecodeLogoutRequest(encodedRequest)
@@ -539,7 +552,7 @@ func samlAttributes(user domain.User, groups []string, directory []domain.Direct
 		add("uid", user.Username)
 		add("displayName", user.DisplayName)
 		add("email", user.Email)
-		add("groups", groups...)
+		// Group names are directory data: they are released only through an explicit mapping, which needs users.read.
 		return attrs, order
 	}
 	for _, m := range mappings {

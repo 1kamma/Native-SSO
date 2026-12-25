@@ -22,7 +22,7 @@ func TestHostCookiePrefix(t *testing.T) {
 		}
 		h.setCookie(w, "nativesso_session", "tok", time.Hour, true)
 		h.setCookie(w, "nativesso_idle_hint", "10", time.Hour, false)
-		http.SetCookie(w, &http.Cookie{Name: "nativesso_saml_state", Value: "s", Path: "/saml/sp/", Secure: true})
+		http.SetCookie(w, &http.Cookie{Name: "nativesso_saml_state", Value: "s", Path: "/", Secure: true})
 		http.SetCookie(w, &http.Cookie{Name: "nativesso_other", Value: "d", Path: "/", Domain: "example.com", Secure: true})
 		w.WriteHeader(200)
 	})
@@ -43,7 +43,7 @@ func TestHostCookiePrefix(t *testing.T) {
 		name, _, _ := strings.Cut(line, "=")
 		names = append(names, name)
 	}
-	want := []string{"__Host-nativesso_session", "nativesso_idle_hint", "nativesso_saml_state", "nativesso_other"}
+	want := []string{"__Host-nativesso_session", "nativesso_idle_hint", "__Host-nativesso_saml_state", "nativesso_other"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("Set-Cookie names %v, want %v", names, want)
 	}

@@ -444,7 +444,7 @@ source are disabled; deleting a source disables everything it imported.
 
 At `/admin/social` (permission `social.manage`) add any OpenID Connect provider
 that publishes discovery metadata (Google, Microsoft, Keycloak, another
-NativeSSO...). Register the shown redirect URI (`<issuer>/login/social/callback`)
+NativeSSO...). Register the shown redirect URI (`<issuer>/login/social/callback/<source id>`, shown per source)
 at the provider, then enter its issuer URL, client ID and secret. Active sources
 appear as buttons on the sign-in page. The client uses the authorization-code flow
 with S256 PKCE, a per-flow nonce and a state bound to the browser by a cookie, and

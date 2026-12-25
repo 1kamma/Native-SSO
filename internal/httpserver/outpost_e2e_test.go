@@ -13,6 +13,30 @@ import (
 	"nativesso/internal/domain"
 )
 
+// FE-4: a group name with a comma must not add groups to the comma-separated header.
+func TestIdentityHeadersDropGroupsWithCommas(t *testing.T) {
+	h := &handler{}
+	header := http.Header{}
+	h.setIdentityHeaders(header, domain.User{Username: "u"}, []string{"staff", "staff,app-admins", "ops"})
+	for _, name := range []string{"Remote-Groups", "X-Nativesso-Groups"} {
+		if got := header.Get(name); got != "staff,ops" {
+			t.Errorf("%s = %q", name, got)
+		}
+	}
+}
+
+// FE-10: well-known identity headers sent by the client never reach the upstream.
+func TestStripIdentityHeadersRemovesCommonTrustedHeaders(t *testing.T) {
+	header := http.Header{}
+	for _, n := range []string{"X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Preferred-Username", "X-Forwarded-Groups", "X-Auth-Request-User", "X-Remote-User", "X-WEBAUTH-USER", "Remote-User", "X-Forwarded-For", "Accept"} {
+		header.Set(n, "x")
+	}
+	stripIdentityHeaders(header)
+	if len(header) != 2 || header.Get("X-Forwarded-For") == "" || header.Get("Accept") == "" {
+		t.Errorf("remaining headers: %v", header)
+	}
+}
+
 type outpostEnv struct {
 	f       *oidcFixture
 	appURL  string // http://localhost:PORT, a different cookie jar entry than the issuer's 127.0.0.1
@@ -398,6 +422,28 @@ func TestOutpostSessionEndsWithTheIdentityProviderSession(t *testing.T) {
 	}
 	if resp, _ := e.authCall("/outpost.nativesso/auth", true, nil); resp.StatusCode == http.StatusOK {
 		t.Error("the application session survived the identity provider sign-out")
+	}
+}
+
+// FE-11: raising an application's sign-in requirement applies to application sessions that are already open.
+func TestOutpostSessionIsRecheckedAgainstANewRequirement(t *testing.T) {
+	e := newOutpostEnv(t, "forward", "")
+	ctx := context.Background()
+	admin, _ := e.f.db.UserByUsername(ctx, "admin")
+	if err := e.f.db.AddGroupMember(ctx, admin.ID, e.groupID, admin.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.signIn("/x"); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("sign in: %d", resp.StatusCode)
+	}
+	if resp, _ := e.authCall("/outpost.nativesso/auth", true, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated: %d", resp.StatusCode)
+	}
+	if err := e.f.db.SetAppAccessSettings(ctx, admin.ID, domain.AppProxy, e.app.ID, false, domain.AuthPasskey, ""); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.authCall("/outpost.nativesso/auth", true, nil); resp.StatusCode == http.StatusOK {
+		t.Error("an open application session ignored the raised requirement")
 	}
 }
 

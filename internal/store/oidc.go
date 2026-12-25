@@ -154,6 +154,16 @@ func (s *Store) SetOIDCClientScopes(ctx context.Context, actorID, id string, sco
 		}
 	}
 	joined := strings.Join(list, " ")
+	// Releasing group names is directory data: newly granting the groups scope needs users.read (FE-8).
+	if want["groups"] {
+		var current string
+		_ = s.db.QueryRowContext(ctx, s.query(`SELECT scopes FROM oidc_client_scopes WHERE client_id=$1`), id).Scan(&current)
+		if !hasScope(current, "groups") {
+			if err := s.requireDirectoryDataRight(ctx, "groups"); err != nil {
+				return fmt.Errorf("the groups scope releases directory data: it needs the users.read permission")
+			}
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_scopes(client_id,scopes) VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET scopes=excluded.scopes`), id, joined); err != nil {
 		return err
 	}

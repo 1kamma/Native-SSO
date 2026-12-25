@@ -223,6 +223,9 @@ func (s *Store) CreateGroup(ctx context.Context, actorID, name, description, rem
 	if name == "" {
 		return fmt.Errorf("group name is required")
 	}
+	if strings.ContainsAny(name, ",\r\n") {
+		return fmt.Errorf("group names cannot contain commas or line breaks")
+	}
 	id, err := randomUUID()
 	if err != nil {
 		return err

@@ -296,3 +296,44 @@ func (s *Store) DeleteProxySession(ctx context.Context, token string) error {
 	_, err := s.db.ExecContext(ctx, s.query(`DELETE FROM proxy_sessions WHERE token_hash=$1`), hash(token))
 	return err
 }
+
+// ProxySessionMeetsAccess re-checks, on every use of an application session, the sign-in method and assurance
+// (MFA, passkey) the application currently requires against the NativeSSO session the application session came
+// from. Raising an application's requirement therefore takes effect for sessions already open (FE-11). A session
+// without a recorded origin cannot be evaluated and is left to ProxyUserAllowed.
+func (s *Store) ProxySessionMeetsAccess(ctx context.Context, token string, app domain.ProxyApp, userID string) (bool, error) {
+	decision, err := s.CheckAppAccess(ctx, userID, domain.AppProxy, app.ID)
+	if err != nil || !decision.Allowed {
+		return false, nil
+	}
+	if decision.Requirement == domain.AuthAny && len(decision.Methods) == 0 {
+		return true, nil
+	}
+	var authMethod, source string
+	var mfaAt sql.NullTime
+	err = s.db.QueryRowContext(ctx, s.query(`SELECT COALESCE(a.auth_method,'unknown'),a.mfa_at,COALESCE(src.source,'') FROM proxy_session_origin o LEFT JOIN session_assurance a ON a.session_hash=o.idp_session_hash LEFT JOIN session_sources src ON src.session_hash=o.idp_session_hash WHERE o.token_hash=$1`), hash(token)).Scan(&authMethod, &mfaAt, &source)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(decision.Methods) > 0 {
+		ok := false
+		for _, m := range decision.Methods {
+			if m == source || (m == "passkey" && authMethod == "passkey" && mfaAt.Valid) {
+				ok = true
+			}
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	switch decision.Requirement {
+	case domain.AuthMFA:
+		return mfaAt.Valid, nil
+	case domain.AuthPasskey:
+		return mfaAt.Valid && authMethod == "passkey", nil
+	}
+	return true, nil
+}

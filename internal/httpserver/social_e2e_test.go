@@ -44,6 +44,10 @@ func newSocialPair(t *testing.T, allowCreate bool, domains string) *socialPair {
 	}
 	sources, _ := p.local.db.ListSocialSources(ctx, false)
 	p.source = sources[0]
+	// each source has its own redirect URI (FE-2)
+	if err = p.remote.db.UpdateOIDCClient(ctx, rAdmin.ID, client.ID, "Local", []string{p.local.issuer + "/login/social/callback/" + p.source.ID}, ""); err != nil {
+		t.Fatal(err)
+	}
 	p.remote.login()
 	return p
 }
@@ -85,6 +89,22 @@ func (p *socialPair) callback(location string) *http.Response {
 	req, _ := http.NewRequest("GET", location, nil)
 	resp, _ := p.local.do(req)
 	return resp
+}
+
+// FE-2: a code delivered to another source's callback path is refused, so a malicious source cannot have its state
+// completed at an honest provider's redirect URI.
+func TestSocialCallbackMustMatchTheStateSource(t *testing.T) {
+	p := newSocialPair(t, true, "")
+	_, authURL := p.start("/login/social/"+p.source.ID, nil)
+	callbackURL := p.authenticateAtRemote(authURL)
+	wrong := strings.Replace(callbackURL, "/login/social/callback/"+p.source.ID, "/login/social/callback/other-source", 1)
+	if wrong == callbackURL {
+		t.Fatalf("callback %q has no per-source path", callbackURL)
+	}
+	resp := p.callback(wrong)
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "error=social_failed") {
+		t.Errorf("callback for the wrong source: %d %q", resp.StatusCode, loc)
+	}
 }
 
 func TestSocialSignInCreatesAccountWithoutTakingOverLocalOnes(t *testing.T) {

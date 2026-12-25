@@ -276,6 +276,9 @@ func (fakeBackend) ProxyAppByHost(context.Context, string) (domain.ProxyApp, err
 func (fakeBackend) ProxyAppByID(context.Context, string) (domain.ProxyApp, error) {
 	return domain.ProxyApp{}, sql.ErrNoRows
 }
+func (fakeBackend) ProxySessionMeetsAccess(context.Context, string, domain.ProxyApp, string) (bool, error) {
+	return false, nil
+}
 func (fakeBackend) ProxyUserAllowed(context.Context, domain.ProxyApp, string) (bool, error) {
 	return false, nil
 }

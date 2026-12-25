@@ -177,7 +177,10 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 				return err
 			}
 			if count != 0 {
-				return fmt.Errorf("cannot import LDAP user %q because a local username already exists", username)
+				// One clashing name (a squatted or local account) must not abort the whole sync, which would stop
+				// imports, attribute changes and the disabling of removed users. Skip it and report it.
+				events = append(events, ldapSyncEvent{"ldap_source.import_refused", map[string]any{"source_id": sourceID, "username": username, "dn": dn}})
+				continue
 			}
 			userID, err = randomUUID()
 			if err != nil {

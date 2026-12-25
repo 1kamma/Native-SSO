@@ -90,6 +90,25 @@ func TestIDTokenClaimsFollowTheScope(t *testing.T) {
 	}
 }
 
+// FE-9: a mapped email other than the user's own never carries email_verified=true.
+func TestIDTokenMappedEmailIsNotVerified(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := domain.User{ID: "u", Username: "alice", Email: "alice@example.com", EmailVerified: true}
+	token, err := SignIDTokenForScope(key, "k", "https://sso.example.com", "c", "", user, time.Now(), map[string]any{"email": "ceo@example.com", "email_verified": true}, "openid email")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := rawURL.DecodeString(strings.Split(token, ".")[1])
+	var claims map[string]any
+	_ = json.Unmarshal(payload, &claims)
+	if claims["email"] != "ceo@example.com" || claims["email_verified"] != false {
+		t.Errorf("claims: %v", claims)
+	}
+}
+
 func TestIDTokenEmailVerifiedFollowsTheUser(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
