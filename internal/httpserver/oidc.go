@@ -1,6 +1,9 @@
 package httpserver
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -139,23 +142,30 @@ func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 		reply("login_required", "user is not authenticated")
 		return
 	}
-	if ok && (promptLogin || (maxAge >= 0 && time.Since(session.AuthenticatedAt) > time.Duration(maxAge)*time.Second)) {
-		if promptNone {
-			reply("login_required", "re-authentication is required")
+	// prompt=login and max_age ask for a fresh sign-in. The user is sent to sign in with a signed login_after marker
+	// added to the return URL (prompt and max_age stay in it). The code is issued only once the session was
+	// established at or after the marker, so a stale session that survives (anyone opening the return URL) gets
+	// nothing, and a stripped or forged marker is refused or sends the user back to sign in (FE-7).
+	if ok && (promptLogin || maxAge >= 0) {
+		after, marked := validLoginAfter(r.URL.Query().Get("login_after"), client.ID, time.Now())
+		fresh := marked && session.AuthenticatedAt.Unix() >= after
+		if !marked {
+			fresh = !promptLogin && time.Since(session.AuthenticatedAt) <= time.Duration(maxAge)*time.Second
+		}
+		if !fresh {
+			if promptNone {
+				reply("login_required", "re-authentication is required")
+				return
+			}
+			// Leave the current session alone until a new sign-in succeeds (ending it here would let any page sign the
+			// user out with a GET); the new sign-in replaces the session (startSession).
+			next := *r.URL
+			query := next.Query()
+			query.Set("login_after", newLoginAfter(client.ID, time.Now()))
+			next.RawQuery = query.Encode()
+			http.Redirect(w, r, h.loginURL(r.Context(), next.RequestURI(), domain.AppOIDC, client.ID), http.StatusSeeOther)
 			return
 		}
-		// Ask for a fresh sign-in, but leave the current session alone until one succeeds: ending it here would let any
-		// page sign the user out with a GET (prompt=login or max_age=0 on a public client). The new sign-in replaces
-		// the session (startSession); prompt=login is dropped so it cannot loop.
-		next := *r.URL
-		query := next.Query()
-		query.Del("prompt")
-		if maxAge >= 0 {
-			query.Del("max_age")
-		}
-		next.RawQuery = query.Encode()
-		http.Redirect(w, r, h.loginURL(r.Context(), next.RequestURI(), domain.AppOIDC, client.ID), http.StatusSeeOther)
-		return
 	}
 	if !ok {
 		http.Redirect(w, r, h.loginURL(r.Context(), r.URL.RequestURI(), domain.AppOIDC, client.ID), http.StatusSeeOther)
@@ -675,4 +685,36 @@ func (h *handler) oidcEnabled(w http.ResponseWriter) bool {
 	}
 	http.Error(w, "OIDC is disabled", http.StatusNotFound)
 	return false
+}
+
+// newLoginAfter returns a signed "unix.mac" marker: the time from which a session counts as freshly signed in.
+func newLoginAfter(clientID string, at time.Time) string {
+	return strconv.FormatInt(at.Unix(), 10) + "." + loginAfterMAC(clientID, at.Unix())
+}
+
+func loginAfterMAC(clientID string, at int64) string {
+	key := csrfKey.Load()
+	if key == nil {
+		setCSRFKey(nil)
+		key = csrfKey.Load()
+	}
+	mac := hmac.New(sha256.New, *key)
+	fmt.Fprintf(mac, "oidc-login-after\x00%s\x00%d", clientID, at)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// validLoginAfter checks a marker issued for this client in the last ten minutes.
+func validLoginAfter(token, clientID string, now time.Time) (int64, bool) {
+	unix, mac, ok := strings.Cut(token, ".")
+	if !ok {
+		return 0, false
+	}
+	at, err := strconv.ParseInt(unix, 10, 64)
+	if err != nil || !hmac.Equal([]byte(mac), []byte(loginAfterMAC(clientID, at))) {
+		return 0, false
+	}
+	if age := now.Sub(time.Unix(at, 0)); age < -time.Minute || age > 10*time.Minute {
+		return 0, false
+	}
+	return at, true
 }
