@@ -25,6 +25,18 @@ func TestIdentityHeadersDropGroupsWithCommas(t *testing.T) {
 	}
 }
 
+// FE-10: well-known identity headers sent by the client never reach the upstream.
+func TestStripIdentityHeadersRemovesCommonTrustedHeaders(t *testing.T) {
+	header := http.Header{}
+	for _, n := range []string{"X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Preferred-Username", "X-Forwarded-Groups", "X-Auth-Request-User", "X-Remote-User", "X-WEBAUTH-USER", "Remote-User", "X-Forwarded-For", "Accept"} {
+		header.Set(n, "x")
+	}
+	stripIdentityHeaders(header)
+	if len(header) != 2 || header.Get("X-Forwarded-For") == "" || header.Get("Accept") == "" {
+		t.Errorf("remaining headers: %v", header)
+	}
+}
+
 type outpostEnv struct {
 	f       *oidcFixture
 	appURL  string // http://localhost:PORT, a different cookie jar entry than the issuer's 127.0.0.1

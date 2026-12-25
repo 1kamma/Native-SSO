@@ -121,7 +121,10 @@ func (h *handler) setIdentityHeaders(header http.Header, user domain.User, group
 func stripIdentityHeaders(header http.Header) {
 	for name := range header {
 		lower := strings.ToLower(name)
-		if strings.HasPrefix(lower, "x-nativesso-") || strings.HasPrefix(lower, "remote-") {
+		if strings.HasPrefix(lower, "x-nativesso-") || strings.HasPrefix(lower, "remote-") || strings.HasPrefix(lower, "x-forwarded-user") ||
+			strings.HasPrefix(lower, "x-forwarded-email") || strings.HasPrefix(lower, "x-forwarded-preferred-username") ||
+			strings.HasPrefix(lower, "x-forwarded-groups") || strings.HasPrefix(lower, "x-auth-request-") ||
+			strings.HasPrefix(lower, "x-remote-") || strings.HasPrefix(lower, "x-webauth-") || lower == "x-authentik-username" {
 			header.Del(name)
 		}
 	}
