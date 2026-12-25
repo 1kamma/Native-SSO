@@ -220,6 +220,11 @@ func (s *Store) CreateGroup(ctx context.Context, actorID, name, description, rem
 		return err
 	}
 	defer tx.Rollback()
+	if taken, takenErr := nameTaken(ctx, tx, "groups", "name", name, id); takenErr != nil {
+		return takenErr
+	} else if taken {
+		return fmt.Errorf("a group with a name that looks the same already exists")
+	}
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO groups(id,name) VALUES($1,$2)`), id, name); err != nil {
 		return err
 	}

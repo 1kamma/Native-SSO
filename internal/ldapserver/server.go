@@ -715,11 +715,21 @@ func firstDC(base string) string {
 	return strings.TrimPrefix(first, "dc=")
 }
 func escapeDN(value string) string {
-	replacer := strings.NewReplacer("\\", "\\5c", ",", "\\2c", "=", "\\3d", "+", "\\2b", "<", "\\3c", ">", "\\3e", ";", "\\3b")
-	return replacer.Replace(value)
+	replacer := strings.NewReplacer("\\", "\\5c", ",", "\\2c", "=", "\\3d", "+", "\\2b", "<", "\\3c", ">", "\\3e", ";", "\\3b", "\"", "\\22", "\x00", "\\00")
+	escaped := replacer.Replace(value)
+	// RFC 4514 2.4: a leading '#' or space, and a trailing space, are escaped too.
+	if strings.HasPrefix(escaped, "#") {
+		escaped = "\\23" + escaped[1:]
+	} else if strings.HasPrefix(escaped, " ") {
+		escaped = "\\20" + escaped[1:]
+	}
+	if strings.HasSuffix(escaped, " ") {
+		escaped = escaped[:len(escaped)-1] + "\\20"
+	}
+	return escaped
 }
 func unescapeDN(value string) string {
-	replacer := strings.NewReplacer("\\2c", ",", "\\2C", ",", "\\3d", "=", "\\3D", "=", "\\2b", "+", "\\2B", "+", "\\3c", "<", "\\3C", "<", "\\3e", ">", "\\3E", ">", "\\3b", ";", "\\3B", ";", "\\5c", "\\", "\\5C", "\\")
+	replacer := strings.NewReplacer("\\22", "\"", "\\23", "#", "\\20", " ", "\\00", "\x00","\\2c", ",", "\\2C", ",", "\\3d", "=", "\\3D", "=", "\\2b", "+", "\\2B", "+", "\\3c", "<", "\\3C", "<", "\\3e", ">", "\\3E", ">", "\\3b", ";", "\\3B", ";", "\\5c", "\\", "\\5C", "\\")
 	return replacer.Replace(value)
 }
 
