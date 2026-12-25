@@ -13,6 +13,18 @@ import (
 	"nativesso/internal/domain"
 )
 
+// FE-4: a group name with a comma must not add groups to the comma-separated header.
+func TestIdentityHeadersDropGroupsWithCommas(t *testing.T) {
+	h := &handler{}
+	header := http.Header{}
+	h.setIdentityHeaders(header, domain.User{Username: "u"}, []string{"staff", "staff,app-admins", "ops"})
+	for _, name := range []string{"Remote-Groups", "X-Nativesso-Groups"} {
+		if got := header.Get(name); got != "staff,ops" {
+			t.Errorf("%s = %q", name, got)
+		}
+	}
+}
+
 type outpostEnv struct {
 	f       *oidcFixture
 	appURL  string // http://localhost:PORT, a different cookie jar entry than the issuer's 127.0.0.1

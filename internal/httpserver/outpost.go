@@ -103,7 +103,14 @@ func originalPath(r *http.Request) string {
 func cleanHeader(v string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(v) }
 
 func (h *handler) setIdentityHeaders(header http.Header, user domain.User, groups []string) {
-	joined := cleanHeader(strings.Join(groups, ","))
+	// The header is a comma-separated list: a group whose name contains a comma would inject further groups.
+	safe := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if !strings.ContainsAny(g, ",\r\n") {
+			safe = append(safe, g)
+		}
+	}
+	joined := cleanHeader(strings.Join(safe, ","))
 	for prefix, name := range map[string]string{"X-NativeSSO-User": user.Username, "X-NativeSSO-Email": user.Email, "X-NativeSSO-Name": user.DisplayName, "X-NativeSSO-Uid": user.ID, "Remote-User": user.Username, "Remote-Email": user.Email, "Remote-Name": user.DisplayName} {
 		header.Set(prefix, cleanHeader(name))
 	}
