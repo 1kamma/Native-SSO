@@ -246,9 +246,17 @@ func (s *Store) ConsumeProxyLogin(ctx context.Context, state, code, appID string
 // session must belong to appID, be unexpired, and the user must still be active.
 func (s *Store) ProxySessionUser(ctx context.Context, token, appID string) (domain.User, error) {
 	var u domain.User
+	// The IdP session's idle timeout applies too: an idle session is only deleted when its cookie is next presented,
+	// so an application session must not outlive it just because nobody came back. Sessions without an origin
+	// (created before the origin was recorded) are no longer accepted.
+	now := time.Now().UTC()
+	idleCutoff := time.Unix(0, 0).UTC() // no idle limit
+	if ss, err := s.SessionSettings(ctx); err == nil && ss.IdleTimeoutMinutes > 0 {
+		idleCutoff = now.Add(-time.Duration(ss.IdleTimeoutMinutes) * time.Minute)
+	}
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at FROM proxy_sessions p JOIN users u ON u.id=p.user_id WHERE p.token_hash=$1 AND p.app_id=$2 AND p.expires_at>$3 AND u.active=true
-		AND (NOT EXISTS (SELECT 1 FROM proxy_session_origin o WHERE o.token_hash=p.token_hash)
-		     OR EXISTS (SELECT 1 FROM proxy_session_origin o JOIN sessions s ON s.token_hash=o.idp_session_hash WHERE o.token_hash=p.token_hash AND s.expires_at>$3))`), hash(token), appID, time.Now().UTC()).
+		AND EXISTS (SELECT 1 FROM proxy_session_origin o JOIN sessions s ON s.token_hash=o.idp_session_hash WHERE o.token_hash=p.token_hash AND s.expires_at>$3
+		     AND NOT EXISTS (SELECT 1 FROM session_idle i WHERE i.session_hash=s.token_hash AND i.idle_reset_at IS NOT NULL AND i.idle_reset_at<$4))`), hash(token), appID, now, idleCutoff).
 		Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.IsAdmin, &u.Active, &u.CreatedAt)
 	if err == sql.ErrNoRows {
 		return u, fmt.Errorf("no session")
