@@ -31,6 +31,15 @@ func (h *handler) verifySAMLRequest(r *http.Request, sp domain.SAMLServiceProvid
 		return err
 	}
 	if r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "Signature=") {
+		// The signature covers SAMLResponse when that parameter is present, so a query carrying both
+		// messages would let a signed response vouch for an unsigned request.
+		params, perr := saml.RedirectParams(r.URL.RawQuery)
+		if perr != nil {
+			return perr
+		}
+		if _, both := params["SAMLResponse"]; both {
+			return fmt.Errorf("a request must not carry a SAMLResponse")
+		}
 		return saml.VerifyRedirectSignature(r.URL.RawQuery, cert)
 	}
 	return saml.VerifyEnvelopedSignature(requestXML, cert)
