@@ -121,7 +121,7 @@ func (h *handler) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		challenge, _, _ := strings.Cut(decoy, ".")
-		writeJSONValue(w, http.StatusOK, passkey.AuthenticationOptions(challenge, rpID, []string{decoyCredentialID(r.FormValue("username"))}))
+		writeJSONValue(w, http.StatusOK, passkey.AuthenticationOptions(challenge, rpID, decoyCredentialIDs(r.FormValue("username"))))
 		return
 	}
 	allowed := make([]string, 0, len(credentials))
