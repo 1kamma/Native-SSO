@@ -16,9 +16,21 @@ import (
 	"nativesso/internal/domain"
 )
 
+const (
+	// CeremonyStepUp is a passkey assertion for step-up of an existing session. It is stored as an "authentication"
+	// row whose next path carries stepUpMark, so a step-up challenge is never accepted at sign-in and the reverse
+	// (the column's check constraint only knows registration and authentication).
+	CeremonyStepUp              = "stepup"
+	stepUpMark                  = "\x1fstepup\x1f"
+	maxPasskeyChallengesPerUser = 10
+)
+
 func (s *Store) CreatePasskeyChallenge(ctx context.Context, userID, ceremony, next string, lifetime time.Duration) (string, error) {
-	if ceremony != "registration" && ceremony != "authentication" {
+	if ceremony != "registration" && ceremony != "authentication" && ceremony != CeremonyStepUp {
 		return "", fmt.Errorf("invalid passkey ceremony")
+	}
+	if ceremony == CeremonyStepUp {
+		ceremony, next = "authentication", stepUpMark+next
 	}
 	challenge, err := randomToken(32)
 	if err != nil {
@@ -26,6 +38,8 @@ func (s *Store) CreatePasskeyChallenge(ctx context.Context, userID, ceremony, ne
 	}
 	digest := sha256.Sum256([]byte(challenge))
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM passkey_challenges WHERE expires_at<=CURRENT_TIMESTAMP`)
+	// Keep only the newest few per user, so repeated begin requests cannot grow the table without bound.
+	_, _ = s.db.ExecContext(ctx, s.query(`DELETE FROM passkey_challenges WHERE user_id=$1 AND challenge_hash NOT IN (SELECT challenge_hash FROM passkey_challenges WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2)`), userID, maxPasskeyChallengesPerUser-1)
 	_, err = s.db.ExecContext(ctx, s.query(`INSERT INTO passkey_challenges(challenge_hash,user_id,ceremony,next_path,expires_at) VALUES($1,$2,$3,$4,$5)`), digest[:], userID, ceremony, next, time.Now().UTC().Add(lifetime))
 	return challenge, err
 }
@@ -34,11 +48,24 @@ func (s *Store) PasskeyChallenge(ctx context.Context, challenge, ceremony string
 	var user domain.User
 	var next string
 	digest := sha256.Sum256([]byte(challenge))
+	stepUp := ceremony == CeremonyStepUp
+	if stepUp {
+		ceremony = "authentication"
+	}
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,c.next_path FROM passkey_challenges c JOIN users u ON u.id=c.user_id WHERE c.challenge_hash=$1 AND c.ceremony=$2 AND c.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:], ceremony).Scan(&user.ID, &user.Username, &user.Email, &user.DisplayName, &user.IsAdmin, &user.Active, &user.CreatedAt, &next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.User{}, "", fmt.Errorf("passkey challenge expired")
 	}
-	return user, next, err
+	if err != nil {
+		return user, next, err
+	}
+	// Sign-in and step-up challenges are not interchangeable.
+	if marked := strings.HasPrefix(next, stepUpMark); marked != stepUp {
+		return domain.User{}, "", fmt.Errorf("passkey challenge expired")
+	} else if marked {
+		next = strings.TrimPrefix(next, stepUpMark)
+	}
+	return user, next, nil
 }
 
 func (s *Store) DeletePasskeyChallenge(ctx context.Context, challenge string) error {
