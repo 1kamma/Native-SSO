@@ -62,6 +62,10 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 	if aerr != nil {
 		return aerr
 	}
+	delegateInitiated, derr := s.syncDelegateInitiated(ctx)
+	if derr != nil {
+		return derr
+	}
 	// Entries whose username is not canonical (invisible characters, absurd length) are left out rather than turned
 	// into look-alike accounts.
 	usable := snapshot.Users[:0:0]
@@ -376,6 +380,8 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		managedGroups[groupID] = true
 	}
 	heldGroups := map[string]bool{}
+	// A run started by a delegated user also holds back every group that carries a role: the delegate may not hand out
+	// rights through the directory that they could not grant themselves.
 	if !adminInitiated {
 		for groupID := range managedGroups {
 			var n int
@@ -385,6 +391,13 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 			if n > 0 {
 				heldGroups[groupID] = true
 				events = append(events, ldapSyncEvent{"ldap_source.admin_group_held", map[string]any{"source_id": sourceID, "group_id": groupID}})
+			} else if delegateInitiated {
+				if carries, cerr := groupCarriesRole(ctx, s, tx, groupID); cerr != nil {
+					return cerr
+				} else if carries {
+					heldGroups[groupID] = true
+					events = append(events, ldapSyncEvent{"ldap_source.admin_group_held", map[string]any{"source_id": sourceID, "group_id": groupID, "reason": "carries roles"}})
+				}
 			}
 		}
 	}
@@ -604,14 +617,12 @@ func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source dom
 	if existing, err := s.LDAPSource(ctx, source.ID); err == nil {
 		retargeted := !strings.EqualFold(strings.TrimSpace(existing.URL), strings.TrimSpace(source.URL)) || existing.StartTLS != source.StartTLS || existing.CAPEM != source.CAPEM ||
 			existing.BaseDN != source.BaseDN || existing.UserBaseDN != source.UserBaseDN || existing.UserFilter != source.UserFilter ||
-			existing.UsernameAttr != source.UsernameAttr || existing.BindDN != source.BindDN
+			existing.UsernameAttr != source.UsernameAttr || existing.BindDN != source.BindDN ||
+			existing.EmailAttr != source.EmailAttr || existing.GroupFilter != source.GroupFilter || existing.GroupBaseDN != source.GroupBaseDN ||
+			existing.GroupMemberAttr != source.GroupMemberAttr || existing.GroupNameAttr != source.GroupNameAttr
 		if retargeted {
-			if linked, lerr := s.sourceLinksAdministrator(ctx, "external_ldap_users", source.ID); lerr != nil {
-				return lerr
-			} else if linked {
-				if err = s.requireAdminActor(ctx); err != nil {
-					return fmt.Errorf("an administrator is signed in through this source: only an administrator may change where it points")
-				}
+			if err = s.requireCoversSourceUsers(ctx, "external_ldap_users", source.ID); err != nil {
+				return fmt.Errorf("accounts signed in through this source hold rights you do not: only someone holding those rights may change where it points: %w", err)
 			}
 		}
 	}

@@ -145,6 +145,10 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 	if err != nil {
 		return "", err
 	}
+	delegateInitiated, err := s.syncDelegateInitiated(ctx)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -334,6 +338,14 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 			if grants > 0 {
 				events = append(events, map[string]any{"source_id": sourceID, "group_id": groupID})
 				continue // membership of an administrator group changes only when an administrator runs the synchronization
+			}
+			if delegateInitiated {
+				if carries, cerr := groupCarriesRole(ctx, s, tx, groupID); cerr != nil {
+					return "", cerr
+				} else if carries {
+					events = append(events, map[string]any{"source_id": sourceID, "group_id": groupID, "reason": "carries roles"})
+					continue // a delegate's run does not change who holds a role through the directory
+				}
 			}
 		}
 		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil {
