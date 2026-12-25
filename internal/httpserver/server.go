@@ -850,7 +850,6 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
 		return
 	}
-	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.emailEnabled(r.Context()))
 	h.finishLogin(w, r, user, next, h.backend.PasswordSource(r.Context(), user.ID), func(message string) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: message}))
 	})
@@ -895,11 +894,19 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domai
 		h.internalError(w, err)
 		return
 	}
+	h.recordLoginSuccess(r, user)
 	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// recordLoginSuccess notes a completed sign-in. It runs only once the session exists: a correct password alone
+// (the second factor still pending) must not appear as a success, reset the failure counters or make the
+// network look familiar.
+func (h *handler) recordLoginSuccess(r *http.Request, user domain.User) {
+	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.emailEnabled(r.Context()))
 }
 
 // startSession sets the new session cookie and ends the session the browser presented, if any. Signing in again
@@ -953,6 +960,7 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
+	h.recordLoginSuccess(r, user)
 	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
