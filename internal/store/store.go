@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -88,8 +89,8 @@ func Open(ctx context.Context, dialect, databaseURL string) (*Store, error) {
 
 // restrictSQLiteFiles makes the database file readable by its owner only: it holds password hashes and,
 // until every secret is encrypted, signing keys. SQLite gives the -wal and -shm files the same mode.
-func restrictSQLiteFiles(url string) {
-	path := strings.TrimPrefix(url, "file:")
+func restrictSQLiteFiles(dsn string) {
+	path := strings.TrimPrefix(dsn, "file:")
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
@@ -100,11 +101,17 @@ func restrictSQLiteFiles(url string) {
 			return
 		}
 	}
+	// The driver sees the unescaped path, so that is the file to protect (CR-17).
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
 	if path == "" || path == ":memory:" {
 		return
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Chmod(path+suffix, 0o600)
+		if err := os.Chmod(path+suffix, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("cannot restrict the database file to its owner; it may be readable by others", "file", path+suffix, "error", err)
+		}
 	}
 }
 
