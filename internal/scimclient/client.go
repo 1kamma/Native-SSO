@@ -178,26 +178,35 @@ func Test(ctx context.Context, t Target) (string, error) {
 	return fmt.Sprintf("connected; the application holds %d users", list.TotalResults), nil
 }
 
-// findUserByName looks a user up by userName, for the case where one already exists on the other side.
-func (t Target) findUserByName(ctx context.Context, userName string) (string, error) {
-	q := url.Values{"filter": {fmt.Sprintf("userName eq %q", userName)}, "count": {"2"}}
+// scimFilterQuote quotes a value for a SCIM filter (RFC 7644 3.4.2.2): backslash and double quote are escaped.
+func scimFilterQuote(v string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`
+}
+
+// findUserByName looks a user up by userName, for the case where one already exists on the other side. It returns the
+// remote id and the externalId the remote account carries.
+func (t Target) findUserByName(ctx context.Context, userName string) (id, externalID string, err error) {
+	q := url.Values{"filter": {"userName eq " + scimFilterQuote(userName)}, "count": {"2"}}
 	data, _, err := t.do(ctx, http.MethodGet, "/Users?"+q.Encode(), nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var list struct {
 		Resources []struct {
-			ID string `json:"id"`
+			ID         string `json:"id"`
+			ExternalID string `json:"externalId"`
 		} `json:"Resources"`
 	}
 	if json.Unmarshal(data, &list) != nil || len(list.Resources) != 1 {
-		return "", &Error{Message: fmt.Sprintf("a user named %q exists in the application but could not be matched", userName), Status: http.StatusConflict}
+		return "", "", &Error{Message: fmt.Sprintf("a user named %q exists in the application but could not be matched", userName), Status: http.StatusConflict}
 	}
-	return list.Resources[0].ID, nil
+	return list.Resources[0].ID, list.Resources[0].ExternalID, nil
 }
 
 // CreateUser creates the user and returns the remote id. If the application already has a user with that userName
-// (a 409) that user is adopted, so a first synchronization does not fail on accounts created by hand.
+// (a 409) it is adopted only when that account's externalId is this user's id, which means an earlier run of this
+// service created it. Any other account is never taken over: it may be an administrator or a deliberately disabled
+// account, and overwriting its email would let whoever picked the name reset its password.
 func CreateUser(ctx context.Context, t Target, u User) (string, error) {
 	data, _, err := t.do(ctx, http.MethodPost, "/Users", userBody(u))
 	if err == nil {
@@ -205,9 +214,12 @@ func CreateUser(ctx context.Context, t Target, u User) (string, error) {
 	}
 	var e *Error
 	if errors.As(err, &e) && e.Status == http.StatusConflict {
-		id, lookupErr := t.findUserByName(ctx, u.UserName)
+		id, externalID, lookupErr := t.findUserByName(ctx, u.UserName)
 		if lookupErr != nil {
 			return "", lookupErr
+		}
+		if u.ExternalID == "" || externalID != u.ExternalID {
+			return "", &Error{Message: fmt.Sprintf("conflict: an account named %q already exists in the application and is not managed by NativeSSO; resolve it there or rename the user", u.UserName), Status: http.StatusConflict}
 		}
 		return id, UpdateUser(ctx, t, id, u)
 	}

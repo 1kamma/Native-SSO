@@ -324,15 +324,31 @@ func TestFailuresAreRetriedWithBackoff(t *testing.T) {
 	}
 }
 
-func TestExistingAccountsAreAdopted(t *testing.T) {
+// LD-7: an account that already exists in the application is never taken over by userName alone.
+func TestExistingAccountsAreNotTakenOver(t *testing.T) {
 	f := newAppSCIMFixture(t, "alice")
-	f.app.users["pre"] = map[string]any{"id": "pre", "userName": "alice", "active": true}
+	f.app.users["pre"] = map[string]any{"id": "pre", "userName": "alice", "active": false}
+	f.configure(t, "deactivate")
+	if plan := f.sync(t); plan.Failed != 1 || plan.UsersCreate != 0 {
+		t.Fatalf("%+v", plan)
+	}
+	pre := f.app.users["pre"]
+	if pre["active"] != false || pre["displayName"] != nil || len(f.app.users) != 1 {
+		t.Errorf("the existing account was changed: %v", f.app.users)
+	}
+}
+
+// An account that carries this user's id as externalId was created by an earlier run and is adopted again.
+func TestOwnAccountsAreAdopted(t *testing.T) {
+	f := newAppSCIMFixture(t, "alice")
+	alice, _ := f.db.UserByUsername(f.ctx, "alice")
+	f.app.users["pre"] = map[string]any{"id": "pre", "userName": "alice", "externalId": alice.ID, "active": true}
 	f.configure(t, "deactivate")
 	if plan := f.sync(t); plan.Failed != 0 || plan.UsersCreate != 1 {
 		t.Fatalf("%+v", plan)
 	}
 	if len(f.app.users) != 1 || f.app.users["pre"]["displayName"] != "Alice" {
-		t.Errorf("the existing account was duplicated or not updated: %v", f.app.users)
+		t.Errorf("the account was duplicated or not updated: %v", f.app.users)
 	}
 }
 
