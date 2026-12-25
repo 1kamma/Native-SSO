@@ -730,7 +730,14 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 					return
 				}
 				ss := h.cachedSessionSettings(r.Context())
-				active, _ := h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
+				var active bool
+				if countsAsActivity(r) {
+					active, _ = h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
+				} else {
+					// Same-site subresource requests (an image on a sibling subdomain) must not keep the session alive,
+					// but an idle-expired session still ends.
+					_, active, _ = h.backend.SessionIdleRemaining(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
+				}
 				if active {
 					if h.config.RequireAdminMFA && session.MFAAt == nil && (r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") || strings.HasPrefix(r.URL.Path, "/account/api")) {
 						if r.Method != http.MethodGet {
@@ -751,6 +758,19 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// countsAsActivity reports whether a request may reset the idle clock: not static files, and not a request that
+// the browser says came from another origin of the same site (Lax cookies are still sent on those).
+func countsAsActivity(r *http.Request) bool {
+	if strings.HasPrefix(r.URL.Path, "/static/") {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+		return true
+	}
+	return false
 }
 
 func currentSession(r *http.Request) (domain.Session, bool) {
