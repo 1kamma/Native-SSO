@@ -38,7 +38,7 @@ func (h *handler) loginChallengePost(w http.ResponseWriter, r *http.Request) {
 	user, again, username, err := h.backend.ContinueRADIUSChallenge(r.Context(), cookie.Value, r.FormValue("answer"))
 	if err != nil {
 		if username != "" {
-			_ = h.backend.RecordLoginFailure(r.Context(), username, r.RemoteAddr)
+			_ = h.backend.RecordLoginFailure(r.Context(), webUsername(username), r.RemoteAddr)
 		}
 		csrf, err := h.formCSRF(w, r, "nativesso_login_csrf", 20*time.Minute)
 		if err != nil {

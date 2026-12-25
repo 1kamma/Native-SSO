@@ -803,7 +803,7 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeNext(r.FormValue("next"))
-	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr != nil {
+	if wait, blockErr := h.backend.LoginBlocked(r.Context(), webUsername(r.FormValue("username")), r.RemoteAddr); blockErr != nil {
 		h.internalError(w, blockErr)
 		return
 	} else if wait > 0 {
@@ -820,7 +820,7 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		_ = h.backend.RecordLoginFailure(r.Context(), r.FormValue("username"), r.RemoteAddr)
+		_ = h.backend.RecordLoginFailure(r.Context(), webUsername(r.FormValue("username")), r.RemoteAddr)
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
 		return
 	}

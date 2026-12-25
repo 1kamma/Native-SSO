@@ -131,16 +131,23 @@ func (s *Store) VerifySecondFactor(ctx context.Context, userID, value string) er
 	}
 	err := s.verifySecondFactor(ctx, userID, value)
 	if err != nil {
-		_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,user_id,ip,success,occurred_at) VALUES($1,$2,'mfa',false,$3)`), "mfa:"+userID, userID, time.Now().UTC())
+		_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,user_id,ip,success,occurred_at) VALUES($1,$2,'mfa',false,$3)`), MFAAttemptKey(userID), userID, time.Now().UTC())
 	}
 	return err
 }
 
 const maxSecondFactorFailures = 10
 
+// InternalKeyMark starts every attempt key that the server builds itself (second factor, bearer, per-address MFA).
+// Web sign-in names have it stripped, so a submitted username can never land in an internal budget.
+const InternalKeyMark = "\x1f"
+
+// MFAAttemptKey is the attempt-table key of one user's second-factor failures.
+func MFAAttemptKey(userID string) string { return InternalKeyMark + "mfa:" + userID }
+
 func (s *Store) secondFactorBlocked(ctx context.Context, userID string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND success=false AND occurred_at>$2`), "mfa:"+userID, time.Now().UTC().Add(-riskWindow)).Scan(&n)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND ip='mfa' AND success=false AND occurred_at>$2`), MFAAttemptKey(userID), time.Now().UTC().Add(-riskWindow)).Scan(&n)
 	return n >= maxSecondFactorFailures, err
 }
 
