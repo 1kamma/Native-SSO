@@ -386,7 +386,33 @@ func (s *Store) SCIMCreateGroup(ctx context.Context, service string, ch domain.S
 	return s.SCIMGetGroup(ctx, id)
 }
 
+// scimGuardGroup limits SCIM group writes to groups SCIM provisioned itself, and to those whose rights the SCIM
+// service account holds (the same ceiling the web and API paths apply).
+func (s *Store) scimGuardGroup(ctx context.Context, id string) error {
+	var exists int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM groups WHERE id=$1`), id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrSCIMNotFound
+	}
+	var provisioned int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM scim_provisioned WHERE kind='group' AND resource_id=$1`), id).Scan(&provisioned); err != nil {
+		return err
+	}
+	if provisioned == 0 {
+		return ErrSCIMProtected
+	}
+	if err := s.requireGroupChange(ctx, id); err != nil {
+		return ErrSCIMProtected
+	}
+	return nil
+}
+
 func (s *Store) SCIMUpdateGroup(ctx context.Context, service, id string, ch domain.SCIMGroupChange) (domain.SCIMGroup, error) {
+	if err := s.scimGuardGroup(ctx, id); err != nil {
+		return domain.SCIMGroup{}, err
+	}
 	if grants, gerr := s.GroupGrantsAdmin(ctx, id); gerr != nil {
 		return domain.SCIMGroup{}, gerr
 	} else if grants && (ch.Members != nil || len(ch.Add) > 0 || len(ch.Remove) > 0) {
@@ -438,6 +464,9 @@ func (s *Store) SCIMUpdateGroup(ctx context.Context, service, id string, ch doma
 }
 
 func (s *Store) SCIMDeleteGroup(ctx context.Context, service, id string) error {
+	if err := s.scimGuardGroup(ctx, id); err != nil {
+		return err
+	}
 	if grants, gerr := s.GroupGrantsAdmin(ctx, id); gerr != nil {
 		return gerr
 	} else if grants {
