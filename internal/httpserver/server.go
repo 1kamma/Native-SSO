@@ -829,7 +829,10 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, blockErr)
 		return
 	} else if wait > 0 {
-		_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
+		// One audit event (and one round of notifications) per address and minute, however many blocked posts arrive.
+		if h.limiter.Allow("login-blocked-audit|"+ratelimit.ClientKey(r.RemoteAddr), 1, 1.0/60) {
+			_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
+		}
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		setFormActionCSP(w, h.formActionCSP("login.html", page{}))
 		w.WriteHeader(http.StatusTooManyRequests)
