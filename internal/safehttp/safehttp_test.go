@@ -98,3 +98,11 @@ func TestConnectorDialer(t *testing.T) {
 		t.Errorf("an address outside the egress list was not refused: %v", err)
 	}
 }
+
+func TestMetadataAddressesAlwaysBlocked(t *testing.T) {
+	for _, a := range []string{"fd00:ec2::254", "100.100.100.200", "168.63.129.16", "192.0.0.192", "fec0::1"} {
+		if !blocked(netip.MustParseAddr(a), true) {
+			t.Errorf("%s should be blocked with private egress allowed", a)
+		}
+	}
+}
