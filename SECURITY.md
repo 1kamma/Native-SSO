@@ -18,5 +18,17 @@ Configure the final HTTPS issuer before enrollment. This implementation has not
 yet completed cross-browser interoperability testing or an independent security
 review.
 
-Do not report security defects in a public issue. Configure a private security
-advisory in the destination GitHub repository before accepting deployments.
+Do not report security defects in a public issue. Report them privately to the
+maintainers: on the Gitea host, open an issue marked confidential (or message a
+repository owner directly); on GitHub, use a private security advisory.
+
+## Supply chain
+
+Release binaries are built from the tagged tree with pinned actions and checked
+with `govulncheck`. Every release ships `.sha256` files and, when the release key
+is configured, signed update manifests that `nativesso update apply` verifies
+against the release key fingerprint built into the binary. Sigstore
+build-provenance attestations are produced only when the release runs on GitHub;
+a Gitea release has none, so verify the checksums and the signed manifests
+instead. Dependabot runs on GitHub only; on Gitea, run `go list -m -u all` and
+`govulncheck ./...` regularly (or add Renovate).
