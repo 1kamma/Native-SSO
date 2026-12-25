@@ -286,7 +286,7 @@ func (s *Store) migrateSecrets(ctx context.Context, newKey []byte, event string)
 			return 0, e
 		}
 		temp := f.path + ".rotating"
-		if e = os.WriteFile(temp, sealed, 0o600); e != nil {
+		if e = writeStagedFile(temp, sealed); e != nil {
 			return 0, fmt.Errorf("stage the key file of CA %s: %w", f.id, e)
 		}
 		staged = append(staged, stagedFile{f.path, temp})
@@ -324,4 +324,27 @@ func (s *Store) migrateSecrets(ctx context.Context, newKey []byte, event string)
 		}
 	}
 	return len(pending), nil
+}
+
+// writeStagedFile writes a new file at path without following a symlink planted there: a stale entry is removed (a
+// symlink is removed itself, not its target) and the file is created exclusively, which fails on any existing entry
+// including a symlink (CR-10).
+func writeStagedFile(path string, data []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err = f.Close(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
 }

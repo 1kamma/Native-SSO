@@ -85,8 +85,7 @@ func TestSignVerifyApplyAndRollback(t *testing.T) {
 		t.Error("temp file left behind")
 	}
 
-	pubFile := writeBinary(t, dir, "public", pub)
-	if Rollback(target, pubFile) == nil {
+	if Rollback(target, pub, true) == nil {
 		t.Fatal("unsigned rollback")
 	}
 	prev := target + ".previous"
@@ -96,13 +95,18 @@ func TestSignVerifyApplyAndRollback(t *testing.T) {
 	}
 	writeBinary(t, dir, "nativesso.previous.manifest.json", string(pm))
 	writeBinary(t, dir, "nativesso.previous.manifest.sig", string(ps))
-	if err = Rollback(target, pubFile); err != nil {
+	if pm2 := string(pm); !strings.Contains(pm2, "expires_at") {
+		if Rollback(target, pub, false) == nil {
+			t.Error("rollback accepted an unbound manifest")
+		}
+	}
+	if err = Rollback(target, pub, true); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(target); string(got) != "binary v1" {
 		t.Errorf("rollback restored %q", got)
 	}
-	if err = Rollback(filepath.Join(dir, "never-installed"), pubFile); err == nil {
+	if err = Rollback(filepath.Join(dir, "never-installed"), pub, true); err == nil {
 		t.Error("rollback without a previous binary succeeded")
 	}
 

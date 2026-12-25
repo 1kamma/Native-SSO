@@ -67,11 +67,11 @@ func TestUpgradeEnvFileAddsOnlyMissingSettings(t *testing.T) {
 	if err := os.WriteFile(path, []byte("NATIVESSO_ISSUER=https://sso.example.com\nNATIVESSO_RADIUS_ENABLED=false\n# NATIVESSO_ALLOW_PRIVATE_EGRESS=true"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	added, err := UpgradeEnvFile(path, UpgradeSettings(true, true, true))
+	added, err := UpgradeEnvFile(path, UpgradeSettings(true, true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(added, ",") != "NATIVESSO_LDAP_ENABLED,NATIVESSO_ALLOW_PRIVATE_EGRESS,NATIVESSO_DATABASE_ALLOW_INSECURE" {
+	if strings.Join(added, ",") != "NATIVESSO_LDAP_ENABLED,NATIVESSO_ALLOW_PRIVATE_EGRESS" {
 		t.Fatalf("added %v", added)
 	}
 	data, _ := os.ReadFile(path)
@@ -87,13 +87,16 @@ func TestUpgradeEnvFileAddsOnlyMissingSettings(t *testing.T) {
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", info.Mode().Perm())
 	}
-	if again, err := UpgradeEnvFile(path, UpgradeSettings(true, true, true)); err != nil || len(again) != 0 {
+	if strings.Contains(text, "ALLOW_INSECURE") {
+		t.Error("the upgrade must never add the insecure-database opt-in")
+	}
+	if again, err := UpgradeEnvFile(path, UpgradeSettings(true, true)); err != nil || len(again) != 0 {
 		t.Errorf("second run added %v %v", again, err)
 	}
 	if err = os.Chmod(path, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = UpgradeEnvFile(path, UpgradeSettings(false, false, false)); err == nil {
+	if _, err = UpgradeEnvFile(path, UpgradeSettings(false, false)); err == nil {
 		t.Error("a writable file was modified")
 	}
 }

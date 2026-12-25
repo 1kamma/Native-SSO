@@ -13,8 +13,13 @@ static_resources:
         typed_config:
           "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
           stat_prefix: app
+          # Envoy is the edge: use the real peer address and ignore any client-supplied X-Forwarded-For.
+          use_remote_address: true
+          xff_num_trusted_hops: 0
           route_config:
             name: app
+            # Headers NativeSSO takes from a trusted proxy must never carry client-supplied values.
+            request_headers_to_remove: [x-forwarded-host, x-original-url, x-original-uri, x-forwarded-uri, x-real-ip, x-forwarded-client-cert]
             virtual_hosts:
             - name: app
               domains: ["app.example.com"]

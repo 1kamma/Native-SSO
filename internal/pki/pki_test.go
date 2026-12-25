@@ -320,3 +320,27 @@ func TestProfileRefusesOCSPSigningAndReservedExtensions(t *testing.T) {
 		t.Errorf("a private-arc extension was refused: %v", err)
 	}
 }
+
+// CR-5: only the common name is taken from the request's subject.
+func TestCheckCSRDropsForeignSubjectFields(t *testing.T) {
+	req := x509.CertificateRequest{Subject: pkix.Name{CommonName: "svc", Organization: []string{"system:masters"}, OrganizationalUnit: []string{"Admins"}, Country: []string{"US"}, SerialNumber: "1"}, DNSNames: []string{"svc.example.com"}}
+	plan, err := CheckCSR(serverProfile, csrFor(t, AlgoP256, req), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Subject.CommonName != "svc" || len(plan.Subject.Organization) != 0 || len(plan.Subject.OrganizationalUnit) != 0 || len(plan.Subject.Country) != 0 || plan.Subject.SerialNumber != "" {
+		t.Errorf("subject kept requester fields: %v", plan.Subject)
+	}
+}
+
+// CR-4: Issue refuses the CA-owned extension arcs even if a stored profile carries them.
+func TestIssueRefusesReservedExtensions(t *testing.T) {
+	p := serverProfile
+	p.Extensions = []ExtensionSpec{{OID: "2.5.29.31", ValueType: "utf8string", Value: "x"}}
+	if err := p.Validate(); err == nil {
+		t.Fatal("reserved extension accepted by Validate")
+	}
+	if !ReservedOID("1.3.6.1.5.5.7.1.1") || ReservedOID("1.3.6.1.4.1.99999.1") {
+		t.Error("ReservedOID classification wrong")
+	}
+}

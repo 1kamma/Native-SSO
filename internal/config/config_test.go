@@ -114,7 +114,7 @@ func TestValidateDatabaseTLS(t *testing.T) {
 	ok := []string{
 		"postgres://u:p@localhost/db", "postgres://u:p@127.0.0.1:5432/db?sslmode=disable", "postgres://u:p@[::1]/db",
 		"postgres://u:p@/db?host=/var/run/postgresql", "host=/var/run/postgresql dbname=x",
-		"postgres://u:p@db.example.com/db?sslmode=verify-full", "postgres://u:p@db.example.com/db?sslmode=require",
+		"postgres://u:p@db.example.com/db?sslmode=verify-full",
 		"host=db.example.com dbname=x sslmode=verify-ca",
 	}
 	for _, dsn := range ok {
@@ -124,7 +124,7 @@ func TestValidateDatabaseTLS(t *testing.T) {
 	}
 	bad := []string{
 		"postgres://u:p@db.example.com/db", "postgres://u:p@db.example.com/db?sslmode=disable", "postgres://u:p@10.0.0.5/db?sslmode=prefer",
-		"host=db.example.com dbname=x", "host=db.example.com sslmode=allow",
+		"host=db.example.com dbname=x", "host=db.example.com sslmode=allow", "host = db.example.com sslmode = disable", "host='db.example.com' sslmode = require", "postgres://u:p@db.example.com/db?sslmode=require",
 	}
 	for _, dsn := range bad {
 		if err := ValidateDatabaseTLS(dsn, ""); err == nil {

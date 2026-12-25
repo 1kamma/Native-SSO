@@ -415,6 +415,12 @@ func reservedExtension(oid asn1.ObjectIdentifier) bool {
 	return under(2, 5, 29) || under(1, 3, 6, 1, 5, 5, 7, 1)
 }
 
+// ReservedOID reports whether the textual OID is one the issuing CA sets itself (see reservedExtension).
+func ReservedOID(s string) bool {
+	oid, err := ParseOID(s)
+	return err == nil && reservedExtension(oid)
+}
+
 func contains(list []string, v string) bool {
 	for _, x := range list {
 		if x == v {
@@ -477,8 +483,9 @@ func CheckCSR(p Profile, csr *x509.CertificateRequest, days int) (Plan, error) {
 	if days < 1 || days > p.MaxValidityDays {
 		return Plan{}, fmt.Errorf("validity must be between 1 and %d days", p.MaxValidityDays)
 	}
-	plan := Plan{Subject: csr.Subject, Days: days, PublicKey: csr.PublicKey}
-	plan.Subject.ExtraNames = nil
+	// Only the common name (checked above) is taken from the request. O, OU, C, L, ST, serialNumber and the other
+	// RDNs are requester-controlled and would be trusted by relying parties that authorize by them (CR-5).
+	plan := Plan{Subject: pkix.Name{CommonName: csr.Subject.CommonName}, Days: days, PublicKey: csr.PublicKey}
 	check := func(kind string, n int) error {
 		if n > 0 && !contains(p.AllowedSANTypes, kind) {
 			return fmt.Errorf("%s names are not allowed by this profile", kind)
@@ -535,6 +542,9 @@ func Issue(ca *CA, p Profile, plan Plan, now time.Time) ([]byte, *big.Int, error
 		}
 	}
 	for _, spec := range p.Extensions {
+		if ReservedOID(spec.OID) {
+			return nil, nil, fmt.Errorf("extension %s is set by the issuing CA and cannot be overridden", spec.OID)
+		}
 		ext, err := EncodeExtension(spec)
 		if err != nil {
 			return nil, nil, err

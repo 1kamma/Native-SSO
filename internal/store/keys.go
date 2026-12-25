@@ -126,6 +126,27 @@ func (s *Store) PruneRetiredSigningKeys(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
+// PurgeRetiredSigningKeys is the emergency step after a signing-key compromise (CR-3): it drops every OIDC signing key
+// except the newest from the database (so JWKS stops publishing them at once, instead of after the 24-hour grace) and
+// deletes every retired SAML certificate (so metadata stops advertising them instead of after 30 days). Rotate first;
+// the key that is current when this runs is kept. It returns the number of OIDC keys and SAML certificates removed.
+func (s *Store) PurgeRetiredSigningKeys(ctx context.Context, actorID, remote string) (oidc, saml int64, err error) {
+	if err = s.requireAdminActor(ctx); err != nil {
+		return 0, 0, err
+	}
+	result, err := s.db.ExecContext(ctx, `DELETE FROM oidc_signing_keys WHERE kid NOT IN (SELECT kid FROM oidc_signing_keys WHERE active=true ORDER BY created_at DESC, kid LIMIT 1)`)
+	if err != nil {
+		return 0, 0, err
+	}
+	oidc, _ = result.RowsAffected()
+	result, err = s.db.ExecContext(ctx, `DELETE FROM saml_idp_retired`)
+	if err != nil {
+		return oidc, 0, err
+	}
+	saml, _ = result.RowsAffected()
+	return oidc, saml, s.Audit(ctx, actorID, "keys.retired_purged", remote, map[string]any{"oidc_keys": oidc, "saml_certificates": saml})
+}
+
 func (s *Store) runKeyRotation(ctx context.Context, maxAgeDays int) (string, error) {
 	pruned, err := s.PruneRetiredSigningKeys(ctx)
 	if err != nil {
