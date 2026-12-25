@@ -114,6 +114,7 @@ type Backend interface {
 	ProxyAppByHost(context.Context, string) (domain.ProxyApp, error)
 	ProxyAppByID(context.Context, string) (domain.ProxyApp, error)
 	ProxyUserAllowed(context.Context, domain.ProxyApp, string) (bool, error)
+	ProxySessionMeetsAccess(context.Context, string, domain.ProxyApp, string) (bool, error)
 	CreateProxyLogin(context.Context, string, string) (string, error)
 	AuthorizeProxyLogin(context.Context, string, string, string, string) (string, error)
 	ConsumeProxyLogin(context.Context, string, string, string, time.Duration) (string, string, error)

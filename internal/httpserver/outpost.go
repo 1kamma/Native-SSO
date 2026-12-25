@@ -158,6 +158,20 @@ func (h *handler) proxySession(r *http.Request, app domain.ProxyApp) (domain.Use
 	return user, true
 }
 
+// proxyAllowed reports whether the signed-in user may still use the application, including the sign-in method and
+// assurance it currently requires (FE-11).
+func (h *handler) proxyAllowed(r *http.Request, app domain.ProxyApp, user domain.User) (bool, error) {
+	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
+	if err != nil || !allowed {
+		return false, err
+	}
+	value, found := h.outpostCookieValue(r, app, outpostCookie)
+	if !found {
+		return false, nil
+	}
+	return h.backend.ProxySessionMeetsAccess(r.Context(), value, app, user.ID)
+}
+
 func (h *handler) outpostCookie(w http.ResponseWriter, app domain.ProxyApp, name, value string, lifetime time.Duration) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: strings.HasPrefix(app.ExternalURL, "https://"), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
@@ -221,7 +235,7 @@ func (h *handler) forwardAuth(w http.ResponseWriter, r *http.Request, nginx bool
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
+	allowed, err := h.proxyAllowed(r, app, user)
 	if err != nil {
 		h.internalError(w, err)
 		return
@@ -365,7 +379,7 @@ func (h *handler) serveProxy(w http.ResponseWriter, r *http.Request, app domain.
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
+	allowed, err := h.proxyAllowed(r, app, user)
 	if err != nil {
 		h.internalError(w, err)
 		return

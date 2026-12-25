@@ -425,6 +425,28 @@ func TestOutpostSessionEndsWithTheIdentityProviderSession(t *testing.T) {
 	}
 }
 
+// FE-11: raising an application's sign-in requirement applies to application sessions that are already open.
+func TestOutpostSessionIsRecheckedAgainstANewRequirement(t *testing.T) {
+	e := newOutpostEnv(t, "forward", "")
+	ctx := context.Background()
+	admin, _ := e.f.db.UserByUsername(ctx, "admin")
+	if err := e.f.db.AddGroupMember(ctx, admin.ID, e.groupID, admin.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.signIn("/x"); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("sign in: %d", resp.StatusCode)
+	}
+	if resp, _ := e.authCall("/outpost.nativesso/auth", true, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated: %d", resp.StatusCode)
+	}
+	if err := e.f.db.SetAppAccessSettings(ctx, admin.ID, domain.AppProxy, e.app.ID, false, domain.AuthPasskey, ""); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.authCall("/outpost.nativesso/auth", true, nil); resp.StatusCode == http.StatusOK {
+		t.Error("an open application session ignored the raised requirement")
+	}
+}
+
 // C-8: when the proxy appends to a client-supplied X-Forwarded-Host, the proxy's own (last) value counts.
 func TestForwardedHostTakesTheProxysValue(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
