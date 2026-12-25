@@ -48,8 +48,13 @@ func SignIDTokenForScope(key crypto.Signer, kid, issuer, audience, nonce string,
 	// Custom claims may replace profile claims but never protocol claims.
 	for k, v := range extra {
 		switch k {
-		case "iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "azp", "jti":
+		case "iss", "sub", "aud", "exp", "iat", "nbf", "nonce", "azp", "jti", "email_verified":
 			continue
+		case "email":
+			// A mapped address other than the user's own is not the one that was verified (FE-9).
+			if v != user.Email {
+				claims["email_verified"] = false
+			}
 		}
 		claims[k] = v
 	}
