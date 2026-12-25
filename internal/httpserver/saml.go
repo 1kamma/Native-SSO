@@ -75,6 +75,10 @@ func (h *handler) samlSLO(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request: "+formErr.Error(), http.StatusBadRequest)
 		return
 	}
+	if len(relayState) > 512 {
+		http.Error(w, "RelayState is too long", http.StatusBadRequest)
+		return
+	}
 	req, requestXML, err := saml.DecodeLogoutRequest(encodedRequest)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
