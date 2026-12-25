@@ -61,6 +61,7 @@ type Backend interface {
 	AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error)
 	ContinueRADIUSChallenge(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, string, error)
 	LoginBlocked(context.Context, string, string) (time.Duration, error)
+	ReserveLogin(context.Context, string, string) (time.Duration, *store.AttemptReservation, error)
 	RecordLoginFailure(context.Context, string, string) error
 	RecordLoginSuccess(context.Context, string, string, string, string, bool) error
 	CreateCA(context.Context, string, store.CAParams, string) (string, error)
@@ -803,7 +804,8 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeNext(r.FormValue("next"))
-	if wait, blockErr := h.backend.LoginBlocked(r.Context(), webUsername(r.FormValue("username")), r.RemoteAddr); blockErr != nil {
+	wait, reservation, blockErr := h.backend.ReserveLogin(r.Context(), webUsername(r.FormValue("username")), r.RemoteAddr)
+	if blockErr != nil {
 		h.internalError(w, blockErr)
 		return
 	} else if wait > 0 {
@@ -815,12 +817,16 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, challenge, err := h.backend.AuthenticateInteractive(r.Context(), r.FormValue("username"), r.FormValue("password"))
+	if err != nil {
+		reservation.Fail() // the attempt was reserved before the check, so concurrent guesses are all counted
+	} else {
+		reservation.Release()
+	}
 	if err == nil && challenge != nil {
 		h.showRADIUSChallenge(w, r, challenge, next)
 		return
 	}
 	if err != nil {
-		_ = h.backend.RecordLoginFailure(r.Context(), webUsername(r.FormValue("username")), r.RemoteAddr)
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
 		return
 	}
@@ -909,14 +915,14 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	key := credentialSource(r, "mfa")
-	if !h.credentialAllowed(r, key) {
+	reservation, ok := h.reserveCredential(r, credentialSource(r, "mfa"))
+	if !ok {
 		http.Error(w, "retry later", http.StatusTooManyRequests)
 		return
 	}
 	user, next, source, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
 	if err != nil {
-		h.credentialFailure(r, key)
+		reservation.Fail()
 		h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."})
 		return
 	}

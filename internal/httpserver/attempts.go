@@ -10,19 +10,16 @@ import (
 )
 
 // Never store bearer values, challenge IDs or factor codes in attempt records.
-func (h *handler) credentialAllowed(r *http.Request, key string) bool {
-	wait, err := h.backend.LoginBlocked(r.Context(), key, r.RemoteAddr)
+// reserveCredential reserves one attempt against the budgets of key before the credential is checked, so
+// concurrent requests cannot all pass a limit that only counts finished failures. The caller settles the
+// reservation with Fail or Release; ok is false when the request must be refused.
+func (h *handler) reserveCredential(r *http.Request, key string) (*store.AttemptReservation, bool) {
+	wait, reservation, err := h.backend.ReserveLogin(r.Context(), key, r.RemoteAddr)
 	if err != nil {
 		slog.Error("credential limit unavailable", "error", err)
-		return false
+		return nil, false
 	}
-	return wait <= 0
-}
-
-func (h *handler) credentialFailure(r *http.Request, key string) {
-	if err := h.backend.RecordLoginFailure(r.Context(), key, r.RemoteAddr); err != nil {
-		slog.Error("credential failure recording failed", "error", err)
-	}
+	return reservation, wait <= 0
 }
 
 func credentialSource(r *http.Request, kind string) string {
@@ -32,25 +29,23 @@ func credentialSource(r *http.Request, kind string) string {
 
 func (h *handler) serviceCredential(r *http.Request, token string) (domain.ServiceAccount, []string, error) {
 	key := credentialSource(r, "bearer")
-	if !h.credentialAllowed(r, key) {
+	reservation, ok := h.reserveCredential(r, key)
+	if !ok {
 		return domain.ServiceAccount{}, nil, fmt.Errorf("credential unavailable")
 	}
 	account, permissions, err := h.backend.ServiceAccountByToken(r.Context(), token)
-	if err != nil {
-		h.credentialFailure(r, key)
-	}
+	reservation.Settle(err)
 	return account, permissions, err
 }
 
 func (h *handler) secondFactor(r *http.Request, id, code string) error {
 	key := store.InternalKeyMark + "factor:" + id
-	if !h.credentialAllowed(r, key) {
+	reservation, ok := h.reserveCredential(r, key)
+	if !ok {
 		return fmt.Errorf("verification unavailable")
 	}
 	err := h.backend.VerifySecondFactor(r.Context(), id, code)
-	if err != nil {
-		h.credentialFailure(r, key)
-	}
+	reservation.Settle(err)
 	return err
 }
 

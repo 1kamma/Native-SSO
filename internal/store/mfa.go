@@ -126,12 +126,17 @@ func (s *Store) ActivateTOTP(ctx context.Context, userID, code, remote string) (
 // user: after maxSecondFactorFailures in the risk window every attempt is
 // refused (even a correct code), which stops guessing the six-digit code.
 func (s *Store) VerifySecondFactor(ctx context.Context, userID, value string) error {
-	if blocked, err := s.secondFactorBlocked(ctx, userID); err != nil || blocked {
+	wait, reservation, rerr := s.reserve(ctx, MFAAttemptKey(userID), "mfa", "", []attemptBudget{
+		{`username=$2 AND ip='mfa'`, maxSecondFactorFailures, []any{MFAAttemptKey(userID)}},
+	})
+	if rerr != nil || wait > 0 {
 		return fmt.Errorf("too many failed verification attempts; try again later")
 	}
 	err := s.verifySecondFactor(ctx, userID, value)
 	if err != nil {
-		_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,user_id,ip,success,occurred_at) VALUES($1,$2,'mfa',false,$3)`), MFAAttemptKey(userID), userID, time.Now().UTC())
+		reservation.Fail()
+	} else {
+		reservation.Release()
 	}
 	return err
 }

@@ -116,6 +116,10 @@ func (s *Store) knownNetwork(ctx context.Context, username, ip string) bool {
 // service rather than protection. Unfamiliar networks still hit it, and the per-address limits always apply.
 func (s *Store) LoginBlocked(ctx context.Context, username, remote string) (time.Duration, error) {
 	username, ip := strings.ToLower(strings.TrimSpace(username)), limitKey(remote)
+	return s.blockedFor(ctx, s.loginBudgets(ctx, username, ip))
+}
+
+func (s *Store) loginBudgets(ctx context.Context, username, ip string) []attemptBudget {
 	budgets := []attemptBudget{
 		{`username=$2 AND ip=$3 AND NOT EXISTS (SELECT 1 FROM login_attempts s WHERE s.success=true AND s.username=login_attempts.username AND s.ip=login_attempts.ip AND s.occurred_at>login_attempts.occurred_at)`, maxFailuresPerPair, []any{username, ip}},
 		{`ip=$2`, maxFailuresPerIP, []any{ip}},
@@ -123,7 +127,7 @@ func (s *Store) LoginBlocked(ctx context.Context, username, remote string) (time
 	if !s.knownNetwork(ctx, username, ip) {
 		budgets = append(budgets, attemptBudget{`username=$2 AND ip NOT LIKE 'svc:%'`, maxFailuresPerUser, []any{username}})
 	}
-	return s.blockedFor(ctx, budgets)
+	return budgets
 }
 
 // RecordLoginFailure notes a failed password sign-in. When the failures for one name reach the per-user limit it
@@ -186,12 +190,16 @@ func (s *Store) RecordLoginSuccess(ctx context.Context, userID, username, email,
 // cannot lock the web sign-in.
 func (s *Store) serviceLoginBlocked(ctx context.Context, username, remote string) (bool, error) {
 	username, ip := strings.ToLower(strings.TrimSpace(username)), servicePrefix+limitKey(remote)
-	wait, err := s.blockedFor(ctx, []attemptBudget{
+	wait, err := s.blockedFor(ctx, serviceBudgets(username, ip))
+	return wait > 0, err
+}
+
+func serviceBudgets(username, ip string) []attemptBudget {
+	return []attemptBudget{
 		{`username=$2 AND ip=$3`, maxFailuresPerPair, []any{username, ip}},
 		{`ip=$2`, maxFailuresPerIP, []any{ip}},
 		{`username=$2 AND ip LIKE 'svc:%'`, maxFailuresPerUser, []any{username}},
-	})
-	return wait > 0, err
+	}
 }
 
 func (s *Store) recordServiceFailure(ctx context.Context, username, remote string) {
