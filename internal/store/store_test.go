@@ -605,6 +605,11 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "sub", "username", "", ""); err == nil {
 		t.Fatal("reserved claim accepted")
 	}
+	for _, claim := range []string{"email", "email_verified", "preferred_username", "Name", "groups"} { // AZ-5
+		if err = database.SetClaimMapping(ctx, admin.ID, client.ID, claim, "static", "x", ""); err == nil {
+			t.Fatalf("static identity claim %q accepted", claim)
+		}
+	}
 	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "department", "static", "physics", ""); err != nil {
 		t.Fatal(err)
 	}

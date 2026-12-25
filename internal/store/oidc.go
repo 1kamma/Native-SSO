@@ -546,6 +546,11 @@ var claimSources = map[string]bool{"user_id": true, "username": true, "email": t
 // reservedClaims cannot be overridden because relying parties validate them.
 var reservedClaims = map[string]bool{"iss": true, "sub": true, "aud": true, "exp": true, "iat": true, "nbf": true, "nonce": true, "auth_time": true, "azp": true, "at_hash": true, "c_hash": true, "jti": true}
 
+// identityClaims describe who the user is. A relying party often keys its account on them, so they may be mapped
+// from the user's own data but never set to a constant: a static value would let whoever edits one application
+// sign in as anybody at it.
+var identityClaims = map[string]bool{"email": true, "email_verified": true, "preferred_username": true, "name": true, "given_name": true, "family_name": true, "phone_number": true, "phone_number_verified": true, "groups": true}
+
 func (s *Store) listClaimMappings(ctx context.Context) (map[string][]domain.ClaimMapping, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT client_id,claim,source,value FROM oidc_claim_mappings ORDER BY client_id,claim`)
 	if err != nil {
@@ -577,6 +582,9 @@ func (s *Store) SetClaimMapping(ctx context.Context, actorID, clientID, claim, s
 	}
 	if !claimSources[source] {
 		return fmt.Errorf("unknown claim source %q", source)
+	}
+	if source == "static" && identityClaims[strings.ToLower(claim)] {
+		return fmt.Errorf("claim %q describes the user and cannot be set to a fixed value", claim)
 	}
 	value, err := mappingValue(source, value)
 	if err != nil {

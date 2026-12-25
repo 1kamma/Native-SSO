@@ -71,6 +71,9 @@ func (s *Store) refs(ctx context.Context, statement, arg string) ([]domain.Ref, 
 
 // RemoveGroupMember removes a direct membership.
 func (s *Store) RemoveGroupMember(ctx context.Context, actorID, groupID, userID, remote string) error {
+	if err := s.requireGroupChange(ctx, groupID); err != nil {
+		return err
+	}
 	// A directory group is changed in the directory first, so a refusal leaves both sides as they were.
 	sourceID, err := s.writeLDAPMember(ctx, groupID, userID, false)
 	if err != nil {
@@ -88,6 +91,9 @@ func (s *Store) RemoveGroupMember(ctx context.Context, actorID, groupID, userID,
 
 // RemoveGroupChild removes a nesting link between two groups.
 func (s *Store) RemoveGroupChild(ctx context.Context, actorID, parentID, childID, remote string) error {
+	if err := s.requireGroupChange(ctx, parentID); err != nil {
+		return err
+	}
 	sourceID, err := s.writeLDAPChild(ctx, parentID, childID, false)
 	if err != nil {
 		return err
@@ -112,6 +118,9 @@ func withSource(payload map[string]any, sourceID string) map[string]any {
 
 // DeleteRole removes a role; its permissions and assignments cascade.
 func (s *Store) DeleteRole(ctx context.Context, actorID, roleID, remote string) error {
+	if err := s.requireRoleCovered(ctx, roleID); err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM roles WHERE id=$1`), roleID)
 	if err != nil {
 		return err
@@ -124,6 +133,9 @@ func (s *Store) DeleteRole(ctx context.Context, actorID, roleID, remote string) 
 
 // UnassignRole removes a role from a user, group or service account.
 func (s *Store) UnassignRole(ctx context.Context, actorID, roleID, subjectType, subjectID, remote string) error {
+	if err := s.requireRoleCovered(ctx, roleID); err != nil {
+		return err
+	}
 	var statement string
 	switch subjectType {
 	case "user":
@@ -487,6 +499,16 @@ func (s *Store) ListServiceAccounts(ctx context.Context) ([]domain.ServiceAccoun
 	return accounts, rows.Err()
 }
 
+// requireRoleCovered refuses unless the actor holds everything the role confers, so removing a role is held to the
+// same ceiling as granting it.
+func (s *Store) requireRoleCovered(ctx context.Context, roleID string) error {
+	rights, err := s.RoleRights(ctx, roleID)
+	if err != nil {
+		return err
+	}
+	return s.requireCovers(ctx, rights)
+}
+
 // requireServiceAccountCovered refuses unless the actor holds everything the service account can do.
 func (s *Store) requireServiceAccountCovered(ctx context.Context, id string) error {
 	rights, err := s.ServiceAccountRights(ctx, id)
@@ -681,6 +703,9 @@ func (s *Store) HasPermissionOn(ctx context.Context, userID, permission, kind, i
 // for the account alone (the "API key: ..." role the Create API key form builds) goes too, so no
 // permissions are left behind that nobody holds.
 func (s *Store) DeleteServiceAccount(ctx context.Context, actorID, id, remote string) error {
+	if err := s.requireServiceAccountCovered(ctx, id); err != nil {
+		return err
+	}
 	var name string
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT name FROM service_accounts WHERE id=$1`), id).Scan(&name); err != nil {
 		if err == sql.ErrNoRows {
