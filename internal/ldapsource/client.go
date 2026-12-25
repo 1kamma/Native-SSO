@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	ber "github.com/go-asn1-ber/asn1-ber"
 	ldap "github.com/go-ldap/ldap/v3"
 	"nativesso/internal/domain"
 	"nativesso/internal/safehttp"
@@ -191,6 +192,35 @@ func Authenticate(source domain.LDAPSource, username, password string) error {
 	return nil
 }
 
+// AuthenticateDN is Authenticate for an account already linked to a directory entry: it binds as that stored DN
+// (after checking the entry still matches the user filter) instead of searching for whichever entry now carries the
+// username, so a look-alike entry cannot sign in as the linked account.
+func AuthenticateDN(source domain.LDAPSource, dn, password string) error {
+	if password == "" {
+		return fmt.Errorf("empty LDAP passwords are not accepted")
+	}
+	if strings.TrimSpace(dn) == "" {
+		return fmt.Errorf("no linked LDAP entry")
+	}
+	if err := Validate(source); err != nil {
+		return err
+	}
+	connection, err := connect(source)
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	request := ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 2, 10, false, source.UserFilter, []string{"dn"}, nil)
+	result, err := connection.Search(request)
+	if err != nil || len(result.Entries) != 1 {
+		return fmt.Errorf("the linked LDAP entry is no longer in scope")
+	}
+	if err = connection.Bind(result.Entries[0].DN, password); err != nil {
+		return fmt.Errorf("LDAP user bind failed: %w", err)
+	}
+	return nil
+}
+
 // userDN finds the one entry for username under the source's user base and filter.
 func userDN(connection *ldap.Conn, source domain.LDAPSource, username string) (string, error) {
 	filter := fmt.Sprintf("(&%s(%s=%s))", source.UserFilter, source.UsernameAttr, ldap.EscapeFilter(username))
@@ -355,7 +385,30 @@ func search(connection *ldap.Conn, baseDN, filter string, attributes []string) (
 		}
 	}
 	request := ldap.NewSearchRequest(baseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 20, false, filter, clean, nil)
-	return connection.SearchWithPaging(request, 500)
+	// Page by hand so a hostile directory is cut off at the cap instead of being loaded in full first.
+	paging := ldap.NewControlPaging(500)
+	request.Controls = append(request.Controls, paging)
+	result := &ldap.SearchResult{}
+	for {
+		page, err := connection.Search(request)
+		if err != nil {
+			return nil, err
+		}
+		result.Entries = append(result.Entries, page.Entries...)
+		if len(result.Entries) > MaxSyncEntries {
+			return nil, fmt.Errorf("the directory returned more than %d entries: narrow the search filter or base DN", MaxSyncEntries)
+		}
+		control, _ := ldap.FindControl(page.Controls, ldap.ControlTypePaging).(*ldap.ControlPaging)
+		if control == nil || len(control.Cookie) == 0 {
+			return result, nil
+		}
+		paging.SetCookie(control.Cookie)
+	}
+}
+
+func init() {
+	// The library default accepts a 2 GiB packet from the directory.
+	ber.MaxPacketLengthBytes = 32 << 20
 }
 
 // groupMembers merges every membership attribute of a group entry: the

@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -126,6 +127,9 @@ func (h *handler) provisioningTest(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) provisioningPreview(w http.ResponseWriter, r *http.Request) {
 	h.provisioningAction(w, r, "", func(kind, id string) (*domain.AppSCIMPlan, string, error) {
+		if err := h.requireUsersRead(r); err != nil {
+			return nil, "", err
+		}
 		plan, err := h.backend.PreviewAppSCIM(r.Context(), kind, id)
 		return &plan, "This is what the next synchronization would do. Nothing was sent.", err
 	})
@@ -133,6 +137,9 @@ func (h *handler) provisioningPreview(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) provisioningSync(w http.ResponseWriter, r *http.Request) {
 	h.provisioningAction(w, r, "", func(kind, id string) (*domain.AppSCIMPlan, string, error) {
+		if err := h.requireUsersRead(r); err != nil {
+			return nil, "", err
+		}
 		plan, err := h.backend.SyncAppSCIMNow(r.Context(), kind, id)
 		return &plan, "Synchronized.", err
 	})
@@ -143,4 +150,17 @@ func (h *handler) provisioningClear(w http.ResponseWriter, r *http.Request) {
 		session, _ := currentSession(r)
 		return nil, "Provisioning settings removed", h.backend.ClearAppSCIMTarget(r.Context(), session.User.ID, kind, id, r.RemoteAddr)
 	})
+}
+
+// requireUsersRead guards the actions that return the usernames in a provisioning plan: listing users needs
+// users.read, and applications.write alone must not be a way around that.
+func (h *handler) requireUsersRead(r *http.Request) error {
+	session, ok := currentSession(r)
+	if !ok {
+		return fmt.Errorf("sign in again")
+	}
+	if allowed, err := h.backend.HasPermission(r.Context(), session.User.ID, "users.read"); err != nil || !allowed {
+		return fmt.Errorf("this action lists users and needs the users.read permission")
+	}
+	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"nativesso/internal/domain"
+	"nativesso/internal/ldapsource"
 )
 
 func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error) {
@@ -151,6 +152,14 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		userID := userLinks[dn]
 		if userID == "" {
 			if old, ok := moveCandidates[strings.ToLower(username)]; ok {
+				// An entry that merely carries the same username must not take over a privileged account: moving
+				// one is held until an administrator relinks it. The account shows as missing meanwhile.
+				if admin, aerr := effectiveAdminTx(ctx, tx, s, old.id); aerr != nil {
+					return aerr
+				} else if admin {
+					events = append(events, ldapSyncEvent{"ldap_source.user_move_held", map[string]any{"source_id": sourceID, "user_id": old.id, "username": username, "from": old.dn, "to": dn}})
+					continue
+				}
 				userID = old.id
 				if _, err = tx.ExecContext(ctx, s.query(`UPDATE external_ldap_users SET external_dn=$1 WHERE source_id=$2 AND user_id=$3`), dn, sourceID, userID); err != nil {
 					return err
@@ -711,4 +720,14 @@ func (s *Store) RecordLDAPSourceInspection(ctx context.Context, actorID, sourceI
 		return fmt.Errorf("LDAP source not found")
 	}
 	return s.Audit(ctx, actorID, "ldap_source.inspected", remote, map[string]any{"source_id": sourceID, "users": users, "groups": groups, "status": status})
+}
+
+// authenticateLinkedLDAP binds as the directory entry the account is linked to (its stored DN), not as whichever
+// entry currently carries the same username.
+func (s *Store) authenticateLinkedLDAP(ctx context.Context, source domain.LDAPSource, userID, rawPassword string) bool {
+	var dn string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT external_dn FROM external_ldap_users WHERE source_id=$1 AND user_id=$2`), source.ID, userID).Scan(&dn); err != nil {
+		return false
+	}
+	return ldapsource.AuthenticateDN(source, dn, rawPassword) == nil
 }

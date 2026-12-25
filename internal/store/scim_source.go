@@ -102,7 +102,16 @@ func (s *Store) DeleteSCIMSource(ctx context.Context, actorID, id, remote string
 		users = append(users, u)
 	}
 	rows.Close()
+	disabled := 0
 	for _, u := range users {
+		// Deleting a source must not be a way to lock out administrators or accounts the actor outranks: those are
+		// only unlinked and stay as they are.
+		if admin, aerr := effectiveAdminTx(ctx, tx, s, u); aerr != nil {
+			return aerr
+		} else if admin || s.requireAffectsUser(ctx, u) != nil {
+			continue
+		}
+		disabled++
 		if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), u); err != nil {
 			return err
 		}
@@ -120,7 +129,7 @@ func (s *Store) DeleteSCIMSource(ctx context.Context, actorID, id, remote string
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return s.Audit(ctx, actorID, "scim_source.deleted", remote, map[string]any{"source_id": id, "disabled_users": len(users)})
+	return s.Audit(ctx, actorID, "scim_source.deleted", remote, map[string]any{"source_id": id, "disabled_users": disabled, "linked_users": len(users)})
 }
 
 // RecordSCIMSourceStatus stores the outcome of a test or synchronization.

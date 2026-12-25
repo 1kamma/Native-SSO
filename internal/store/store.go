@@ -19,7 +19,6 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 	"nativesso/internal/domain"
-	"nativesso/internal/ldapsource"
 	"nativesso/internal/password"
 	"nativesso/internal/radiussource"
 )
@@ -367,7 +366,7 @@ func (s *Store) authenticateInteractive(ctx context.Context, username, rawPasswo
 	source, sourceErr := s.ExternalLDAPSourceForUser(ctx, user.ID)
 	if sourceErr == nil {
 		password.Verify(s.dummyHash, rawPassword)
-		if source.Active && ldapsource.Authenticate(source, user.Username, rawPassword) == nil {
+		if source.Active && s.authenticateLinkedLDAP(ctx, source, user.ID, rawPassword) {
 			return user, nil, nil
 		}
 		return domain.User{}, nil, fmt.Errorf("invalid credentials")

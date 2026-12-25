@@ -94,55 +94,92 @@ func parseFilter(root element) (*filterNode, error) {
 	return walk(root, 0)
 }
 
-// match reports whether an entry satisfies the filter. A nil filter matches everything.
+// match reports whether an entry satisfies the filter. A nil filter matches everything. Filter items the server
+// does not support evaluate to Undefined (RFC 4511 4.5.1.7), which is not a match, and stays Undefined under (!...).
 func (n *filterNode) match(values attributes) bool {
 	if n == nil {
 		return true
 	}
+	return n.eval(values) == triTrue
+}
+
+type tri int
+
+const (
+	triFalse tri = iota
+	triTrue
+	triUndefined
+)
+
+func boolTri(b bool) tri {
+	if b {
+		return triTrue
+	}
+	return triFalse
+}
+
+func (n *filterNode) eval(values attributes) tri {
 	switch n.tag {
 	case 0x87:
 		_, ok := attribute(values, n.attr)
-		return ok
+		return boolTri(ok)
 	case 0xa3:
 		actual, ok := attribute(values, n.attr)
 		if !ok {
-			return false
+			return triFalse
 		}
 		for _, value := range actual {
 			if strings.ToLower(value) == n.value {
-				return true
+				return triTrue
 			}
 		}
-		return false
+		return triFalse
 	case 0xa4:
 		actual, ok := attribute(values, n.attr)
 		if !ok {
-			return false
+			return triFalse
 		}
 		for _, value := range actual {
 			if substringMatches(strings.ToLower(value), n.pieces) {
-				return true
+				return triTrue
 			}
 		}
-		return false
+		return triFalse
 	case 0xa0:
+		result := triTrue
 		for _, child := range n.children {
-			if !child.match(values) {
-				return false
+			switch child.eval(values) {
+			case triFalse:
+				return triFalse
+			case triUndefined:
+				result = triUndefined
 			}
 		}
-		return true
+		return result
 	case 0xa1:
+		result := triFalse
 		for _, child := range n.children {
-			if child.match(values) {
-				return true
+			switch child.eval(values) {
+			case triTrue:
+				return triTrue
+			case triUndefined:
+				result = triUndefined
 			}
 		}
-		return false
+		return result
 	case 0xa2:
-		return len(n.children) == 1 && !n.children[0].match(values)
+		if len(n.children) != 1 {
+			return triFalse
+		}
+		switch n.children[0].eval(values) {
+		case triTrue:
+			return triFalse
+		case triFalse:
+			return triTrue
+		}
+		return triUndefined
 	}
-	return false
+	return triUndefined
 }
 
 func substringMatches(v string, pieces []substringPiece) bool {

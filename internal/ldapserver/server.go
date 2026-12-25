@@ -491,6 +491,12 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	if boundUserID != "" && !activeUsers[boundUserID] {
 		return writeMessage(writer, messageID, resultResponse(0x65, 50, "account no longer permitted"))
 	}
+	// Leaving the bind group takes effect at the next search, not when the cached directory expires.
+	if boundUserID != "" && s.config.BindGroupID != "" {
+		if ok, gerr := s.backend.LDAPBindAllowed(ctx, boundUserID, s.config.BindGroupID); gerr != nil || !ok {
+			return writeMessage(writer, messageID, resultResponse(0x65, 50, "account no longer permitted"))
+		}
+	}
 	if anonymous {
 		attrs := s.config.AnonAttributes
 		if len(attrs) == 0 {

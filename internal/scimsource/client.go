@@ -20,6 +20,9 @@ const (
 	pageSize     = 100
 	maxResources = 50000
 	maxBody      = 16 << 20
+	// maxTotalBytes bounds what one fetch accepts across every page, and maxFieldBytes any one identifier or name.
+	maxTotalBytes = 64 << 20
+	maxFieldBytes = 256
 )
 
 var client = safehttp.New(30 * time.Second)
@@ -68,13 +71,16 @@ type page struct {
 
 // paged walks a collection with startIndex/count until it is exhausted.
 func paged(ctx context.Context, source domain.SCIMSource, path string, each func(json.RawMessage) error) error {
-	seen := 0
+	seen, total := 0, 0
 	for start := 1; seen < maxResources; {
 		var p page
 		if err := get(ctx, source, path, url.Values{"startIndex": {strconv.Itoa(start)}, "count": {strconv.Itoa(pageSize)}}, &p); err != nil {
 			return err
 		}
 		for _, raw := range p.Resources {
+			if total += len(raw); total > maxTotalBytes {
+				return fmt.Errorf("%s is larger than %d MiB", path, maxTotalBytes>>20)
+			}
 			if err := each(raw); err != nil {
 				return err
 			}
@@ -111,6 +117,10 @@ func Fetch(ctx context.Context, source domain.SCIMSource) (domain.SCIMSnapshot, 
 		if r.ID == "" || strings.TrimSpace(r.UserName) == "" {
 			return fmt.Errorf("a user lacks id or userName")
 		}
+		if len(r.ID) > maxFieldBytes || len(r.UserName) > maxFieldBytes {
+			return fmt.Errorf("a user id or userName is longer than %d bytes", maxFieldBytes)
+		}
+		r.DisplayName, r.Name.Formatted = clip(r.DisplayName), clip(r.Name.Formatted)
 		if ids[r.ID] {
 			return fmt.Errorf("duplicate user id %q", r.ID)
 		}
@@ -124,7 +134,7 @@ func Fetch(ctx context.Context, source domain.SCIMSource) (domain.SCIMSnapshot, 
 		}
 		for _, e := range r.Emails {
 			if u.Email == "" || e.Primary {
-				u.Email = e.Value
+				u.Email = clip(e.Value)
 			}
 		}
 		snap.Users = append(snap.Users, u)
@@ -145,13 +155,16 @@ func Fetch(ctx context.Context, source domain.SCIMSource) (domain.SCIMSnapshot, 
 		if r.ID == "" || strings.TrimSpace(r.DisplayName) == "" {
 			return fmt.Errorf("a group lacks id or displayName")
 		}
+		if len(r.ID) > maxFieldBytes || len(r.DisplayName) > maxFieldBytes {
+			return fmt.Errorf("a group id or displayName is longer than %d bytes", maxFieldBytes)
+		}
 		if gids[r.ID] {
 			return fmt.Errorf("duplicate group id %q", r.ID)
 		}
 		gids[r.ID] = true
 		g := domain.SCIMRemoteGroup{ID: r.ID, DisplayName: strings.TrimSpace(r.DisplayName)}
 		for _, m := range r.Members {
-			if m.Value != "" {
+			if m.Value != "" && len(m.Value) <= maxFieldBytes {
 				g.MemberIDs = append(g.MemberIDs, m.Value)
 			}
 		}
@@ -162,4 +175,12 @@ func Fetch(ctx context.Context, source domain.SCIMSource) (domain.SCIMSnapshot, 
 		return domain.SCIMSnapshot{}, err
 	}
 	return snap, nil
+}
+
+// clip shortens an attribute a remote server controls.
+func clip(v string) string {
+	if len(v) > maxFieldBytes {
+		return strings.ToValidUTF8(v[:maxFieldBytes], "")
+	}
+	return v
 }
