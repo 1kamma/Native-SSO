@@ -386,9 +386,14 @@ func integer(value any) (int64, bool) {
 	return 0, false
 }
 
+// maxCBORDepth bounds nesting of arrays, maps and tags: real attestation data is a few levels deep, and
+// unbounded recursion lets one request exhaust the goroutine stack.
+const maxCBORDepth = 16
+
 type cborDecoder struct {
 	data   []byte
 	offset int
+	depth  int
 }
 
 func decodeCBOR(raw []byte) (any, int, error) {
@@ -413,6 +418,11 @@ func (d *cborDecoder) length(add byte) (uint64, error) {
 	return value, nil
 }
 func (d *cborDecoder) item() (any, error) {
+	d.depth++
+	defer func() { d.depth-- }()
+	if d.depth > maxCBORDepth {
+		return nil, fmt.Errorf("CBOR nested too deeply")
+	}
 	if d.offset >= len(d.data) {
 		return nil, fmt.Errorf("truncated CBOR")
 	}

@@ -61,6 +61,7 @@ type Backend interface {
 	AuthenticateInteractive(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, error)
 	ContinueRADIUSChallenge(context.Context, string, string) (domain.User, *domain.RADIUSChallenge, string, error)
 	LoginBlocked(context.Context, string, string) (time.Duration, error)
+	ReserveLogin(context.Context, string, string) (time.Duration, *store.AttemptReservation, error)
 	RecordLoginFailure(context.Context, string, string) error
 	RecordLoginSuccess(context.Context, string, string, string, string, bool) error
 	CreateCA(context.Context, string, store.CAParams, string) (string, error)
@@ -729,7 +730,14 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 					return
 				}
 				ss := h.cachedSessionSettings(r.Context())
-				active, _ := h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
+				var active bool
+				if countsAsActivity(r) {
+					active, _ = h.backend.TouchSessionIdle(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
+				} else {
+					// Same-site subresource requests (an image on a sibling subdomain) must not keep the session alive,
+					// but an idle-expired session still ends.
+					_, active, _ = h.backend.SessionIdleRemaining(r.Context(), cookie.Value, ss.IdleTimeoutMinutes)
+				}
 				if active {
 					if h.config.RequireAdminMFA && session.MFAAt == nil && (r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") || strings.HasPrefix(r.URL.Path, "/account/api")) {
 						if r.Method != http.MethodGet {
@@ -750,6 +758,19 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// countsAsActivity reports whether a request may reset the idle clock: not static files, and not a request that
+// the browser says came from another origin of the same site (Lax cookies are still sent on those).
+func countsAsActivity(r *http.Request) bool {
+	if strings.HasPrefix(r.URL.Path, "/static/") {
+		return false
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+		return true
+	}
+	return false
 }
 
 func currentSession(r *http.Request) (domain.Session, bool) {
@@ -803,11 +824,15 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeNext(r.FormValue("next"))
-	if wait, blockErr := h.backend.LoginBlocked(r.Context(), r.FormValue("username"), r.RemoteAddr); blockErr != nil {
+	wait, reservation, blockErr := h.backend.ReserveLogin(r.Context(), webUsername(r.FormValue("username")), r.RemoteAddr)
+	if blockErr != nil {
 		h.internalError(w, blockErr)
 		return
 	} else if wait > 0 {
-		_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
+		// One audit event (and one round of notifications) per address and minute, however many blocked posts arrive.
+		if h.limiter.Allow("login-blocked-audit|"+ratelimit.ClientKey(r.RemoteAddr), 1, 1.0/60) {
+			_ = h.backend.Audit(r.Context(), "", "auth.login_blocked", r.RemoteAddr, map[string]any{"username": r.FormValue("username")})
+		}
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		setFormActionCSP(w, h.formActionCSP("login.html", page{}))
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -815,16 +840,19 @@ func (h *handler) loginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, challenge, err := h.backend.AuthenticateInteractive(r.Context(), r.FormValue("username"), r.FormValue("password"))
+	if err != nil {
+		reservation.Fail() // the attempt was reserved before the check, so concurrent guesses are all counted
+	} else {
+		reservation.Release()
+	}
 	if err == nil && challenge != nil {
 		h.showRADIUSChallenge(w, r, challenge, next)
 		return
 	}
 	if err != nil {
-		_ = h.backend.RecordLoginFailure(r.Context(), r.FormValue("username"), r.RemoteAddr)
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: "Invalid username or password."}))
 		return
 	}
-	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.emailEnabled(r.Context()))
 	h.finishLogin(w, r, user, next, h.backend.PasswordSource(r.Context(), user.ID), func(message string) {
 		h.render(w, "login.html", h.withSocial(r, page{Title: "Sign in", CSRF: r.FormValue("csrf"), Next: next, Error: message}))
 	})
@@ -869,11 +897,19 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, user domai
 		h.internalError(w, err)
 		return
 	}
+	h.recordLoginSuccess(r, user)
 	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)
 	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// recordLoginSuccess notes a completed sign-in. It runs only once the session exists: a correct password alone
+// (the second factor still pending) must not appear as a success, reset the failure counters or make the
+// network look familiar.
+func (h *handler) recordLoginSuccess(r *http.Request, user domain.User) {
+	_ = h.backend.RecordLoginSuccess(r.Context(), user.ID, user.Username, user.Email, r.RemoteAddr, h.emailEnabled(r.Context()))
 }
 
 // startSession sets the new session cookie and ends the session the browser presented, if any. Signing in again
@@ -909,14 +945,14 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	key := credentialSource(r, "mfa")
-	if !h.credentialAllowed(r, key) {
+	reservation, ok := h.reserveCredential(r, credentialSource(r, "mfa"))
+	if !ok {
 		http.Error(w, "retry later", http.StatusTooManyRequests)
 		return
 	}
 	user, next, source, err := h.backend.CompleteMFAChallenge(r.Context(), cookie.Value, r.FormValue("code"), r.RemoteAddr)
 	if err != nil {
-		h.credentialFailure(r, key)
+		reservation.Fail()
 		h.render(w, "login_mfa.html", page{Title: "Verify sign in", CSRF: r.FormValue("csrf"), Error: "Invalid or expired verification code."})
 		return
 	}
@@ -927,6 +963,7 @@ func (h *handler) loginMFAPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.setCookie(w, "nativesso_mfa_challenge", "", -time.Hour, true)
+	h.recordLoginSuccess(r, user)
 	h.startSession(w, r, token, lt)
 	if next == "" {
 		next = h.adminLanding(r.Context(), user.ID)

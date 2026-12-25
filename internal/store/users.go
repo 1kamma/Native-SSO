@@ -18,7 +18,9 @@ import (
 func (s *Store) revokeUserCredentials(ctx context.Context, tx *sql.Tx, userID string) error {
 	// A pending password-reset link goes too: after a disable or a password change it must not still work for
 	// whoever received it earlier.
-	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens", "proxy_sessions", "user_api_tokens", "password_reset_tokens"} {
+	for _, table := range []string{"sessions", "oidc_access_tokens", "oidc_refresh_tokens", "proxy_sessions", "user_api_tokens", "password_reset_tokens",
+		// Half-finished sign-ins: a phished password plus a pending challenge must not outlive a password change.
+		"mfa_login_challenges", "passkey_challenges", "radius_source_challenges", "oidc_authorization_codes", "proxy_logins"} {
 		if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM `+table+` WHERE user_id=$1`), userID); err != nil {
 			return err
 		}

@@ -303,14 +303,17 @@ func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) 
 	// Non-web callers (LDAP, RADIUS, account re-verification) share one failure
 	// budget per username, so guessing there cannot bypass the web lockout.
 	remote := remoteFrom(ctx)
-	if blocked, berr := s.serviceLoginBlocked(ctx, username, remote); berr != nil || blocked {
+	// The attempt is reserved before the password is checked, so concurrent guesses cannot all slip under the limit.
+	wait, reservation, berr := s.reserveService(ctx, username, remote)
+	if berr != nil || wait > 0 {
 		return domain.User{}, fmt.Errorf("invalid credentials")
 	}
 	user, challenge, err := s.AuthenticateInteractive(ctx, username, rawPassword)
 	if err != nil {
-		s.recordServiceFailure(ctx, username, remote)
+		reservation.Fail()
 		return domain.User{}, err
 	}
+	reservation.Release()
 	// Non-interactive callers (LDAP and RADIUS server roles, APIs) cannot answer a challenge.
 	if challenge != nil {
 		return domain.User{}, fmt.Errorf("invalid credentials")

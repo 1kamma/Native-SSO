@@ -100,15 +100,13 @@ func (h *handler) apiHandler(route apiRoute) http.HandlerFunc {
 		var allowed bool
 		if strings.HasPrefix(token, store.UserAPITokenPrefix) {
 			// A user's temporary token: it acts as the user, with the permissions the user holds.
-			key := credentialSource(r, "bearer")
-			if !h.credentialAllowed(r, key) {
+			reservation, ok := h.reserveCredential(r, credentialSource(r, "bearer"))
+			if !ok {
 				apiFail(w, http.StatusTooManyRequests, "rate_limited", "retry later")
 				return
 			}
 			user, issued, err := h.backend.UserByAPIToken(r.Context(), token)
-			if err != nil {
-				h.credentialFailure(r, key)
-			}
+			reservation.Settle(err)
 			if err != nil {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				apiFail(w, http.StatusUnauthorized, "unauthorized", "the token is invalid, expired or revoked")

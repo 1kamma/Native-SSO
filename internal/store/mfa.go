@@ -126,21 +126,33 @@ func (s *Store) ActivateTOTP(ctx context.Context, userID, code, remote string) (
 // user: after maxSecondFactorFailures in the risk window every attempt is
 // refused (even a correct code), which stops guessing the six-digit code.
 func (s *Store) VerifySecondFactor(ctx context.Context, userID, value string) error {
-	if blocked, err := s.secondFactorBlocked(ctx, userID); err != nil || blocked {
+	wait, reservation, rerr := s.reserve(ctx, MFAAttemptKey(userID), "mfa", "", []attemptBudget{
+		{`username=$2 AND ip='mfa'`, maxSecondFactorFailures, []any{MFAAttemptKey(userID)}},
+	})
+	if rerr != nil || wait > 0 {
 		return fmt.Errorf("too many failed verification attempts; try again later")
 	}
 	err := s.verifySecondFactor(ctx, userID, value)
 	if err != nil {
-		_, _ = s.db.ExecContext(ctx, s.query(`INSERT INTO login_attempts(username,user_id,ip,success,occurred_at) VALUES($1,$2,'mfa',false,$3)`), "mfa:"+userID, userID, time.Now().UTC())
+		reservation.Fail()
+	} else {
+		reservation.Release()
 	}
 	return err
 }
 
 const maxSecondFactorFailures = 10
 
+// InternalKeyMark starts every attempt key that the server builds itself (second factor, bearer, per-address MFA).
+// Web sign-in names have it stripped, so a submitted username can never land in an internal budget.
+const InternalKeyMark = "\x1f"
+
+// MFAAttemptKey is the attempt-table key of one user's second-factor failures.
+func MFAAttemptKey(userID string) string { return InternalKeyMark + "mfa:" + userID }
+
 func (s *Store) secondFactorBlocked(ctx context.Context, userID string) (bool, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND success=false AND occurred_at>$2`), "mfa:"+userID, time.Now().UTC().Add(-riskWindow)).Scan(&n)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM login_attempts WHERE username=$1 AND ip='mfa' AND success=false AND occurred_at>$2`), MFAAttemptKey(userID), time.Now().UTC().Add(-riskWindow)).Scan(&n)
 	return n >= maxSecondFactorFailures, err
 }
 

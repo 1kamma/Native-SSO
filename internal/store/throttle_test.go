@@ -318,3 +318,21 @@ func TestPasswordChecksTakeAtLeastTheTimingFloor(t *testing.T) {
 		t.Error("with the floor off a check was still delayed")
 	}
 }
+
+// AU-2: submitted usernames shaped like internal keys must not fill a user's second-factor budget.
+func TestSubmittedUsernamesCannotLockSecondFactor(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "au2-mfa-key")
+	for i := 0; i < 3*maxSecondFactorFailures; i++ {
+		_ = database.RecordLoginFailure(ctx, "mfa:victim-id", fmt.Sprintf("198.51.100.%d:1", i+1))
+	}
+	if blocked, err := database.secondFactorBlocked(ctx, "victim-id"); err != nil || blocked {
+		t.Fatalf("anonymous rows locked the second factor: %v %v", blocked, err)
+	}
+	for i := 0; i < maxSecondFactorFailures; i++ {
+		_, _ = database.db.ExecContext(ctx, database.query(`INSERT INTO login_attempts(username,user_id,ip,success,occurred_at) VALUES($1,'victim-id','mfa',false,$2)`), MFAAttemptKey("victim-id"), time.Now().UTC())
+	}
+	if blocked, _ := database.secondFactorBlocked(ctx, "victim-id"); !blocked {
+		t.Fatal("real failures no longer lock")
+	}
+}
