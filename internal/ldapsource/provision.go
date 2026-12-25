@@ -177,6 +177,11 @@ var forbiddenRequestAttributes = map[string]bool{
 	"member": true, "memberof": true, "uniquemember": true, "memberuid": true,
 	"userpassword": true, "unicodepwd": true, "sambantpassword": true, "sambalmpassword": true,
 	"objectclass": true, "dn": true, "distinguishedname": true,
+	// identity attributes: duplicates shadow or lock out real accounts, and some feed cloud account soft-matching
+	"uid": true, "samaccountname": true, "userprincipalname": true, "mail": true, "proxyaddresses": true, "cn": true,
+	// privilege attributes of directories other than Active Directory
+	"nsroledn": true, "ds-privilege-name": true, "pwdpolicysubentry": true, "authorizedservice": true, "host": true,
+	"altsecurityidentities": true,
 }
 
 // checkRequestExtra rejects a per-request attribute list that touches a forbidden attribute.
@@ -265,6 +270,47 @@ func nextID(connection *ldap.Conn, base, attr string, first int) (int, error) {
 		}
 	}
 	return next, nil
+}
+
+// checkRequestedID refuses a uidNumber or gidNumber taken from a request unless it is in the range NativeSSO
+// allocates from (at least FirstID, so never root, wheel, sudo or an existing system account) and, when unique is
+// set, not already used under base.
+func checkRequestedID(connection *ldap.Conn, base, attr string, value, first int, unique bool) error {
+	if first <= 0 {
+		first = 10000
+	}
+	if value < first {
+		return fmt.Errorf("%s %d is below %d, the first number NativeSSO hands out; leave it empty to have one allocated", attr, value, first)
+	}
+	if !unique {
+		return nil
+	}
+	if used, err := exists(connection, base, "("+attr+"="+strconv.Itoa(value)+")"); err != nil {
+		return err
+	} else if used {
+		return fmt.Errorf("%s %d is already in use", attr, value)
+	}
+	return nil
+}
+
+// allowedShells are the login shells a request may choose besides the one the source is configured with.
+var allowedShells = map[string]bool{"/bin/bash": true, "/bin/sh": true, "/bin/zsh": true, "/usr/bin/bash": true, "/usr/bin/zsh": true, "/usr/sbin/nologin": true, "/sbin/nologin": true, "/bin/false": true}
+
+// checkRequestedHomeShell keeps a requested home directory under the root of the source's template and a requested
+// shell to a short list.
+func checkRequestedHomeShell(p domain.LDAPProvisioning, home, shell string, homeRequested, shellRequested bool) error {
+	if homeRequested {
+		template := valueOr(p.HomeTemplate, "/home/{username}")
+		root, _, _ := strings.Cut(template, "{username}")
+		root = strings.TrimRight(root, "/") + "/"
+		if root == "/" || !strings.HasPrefix(home, root) || strings.Contains(home, "..") || strings.ContainsAny(home, "\x00\n") {
+			return fmt.Errorf("home directory must be under %s", root)
+		}
+	}
+	if shellRequested && !allowedShells[shell] && shell != valueOr(p.LoginShell, "/bin/bash") {
+		return fmt.Errorf("login shell %q is not allowed", shell)
+	}
+	return nil
 }
 
 func exists(connection *ldap.Conn, base, filter string) (bool, error) {
@@ -363,6 +409,13 @@ func CreateUser(source domain.LDAPSource, in domain.LDAPNewUser) (string, error)
 			if uid, err = nextID(connection, source.UserBaseDN, "uidNumber", p.FirstID); err != nil {
 				return "", err
 			}
+		} else if err = checkRequestedID(connection, source.UserBaseDN, "uidNumber", uid, p.FirstID, true); err != nil {
+			return "", err
+		}
+		if in.GIDNumber != 0 {
+			if err = checkRequestedID(connection, source.GroupBaseDN, "gidNumber", gid, p.FirstID, false); err != nil {
+				return "", err
+			}
 		}
 		if gid == 0 {
 			gid = p.DefaultGID
@@ -377,6 +430,11 @@ func CreateUser(source domain.LDAPSource, in domain.LDAPNewUser) (string, error)
 			shell = valueOr(p.LoginShell, "/bin/bash")
 		}
 		home = strings.ReplaceAll(home, "{username}", username)
+		if in.HomeDirectory != "" || in.LoginShell != "" {
+			if err = checkRequestedHomeShell(p, home, shell, in.HomeDirectory != "", in.LoginShell != ""); err != nil {
+				return "", err
+			}
+		}
 		b.set("uidNumber", strconv.Itoa(uid))
 		b.set("gidNumber", strconv.Itoa(gid))
 		b.set("homeDirectory", home)
@@ -483,6 +541,8 @@ func CreateGroup(source domain.LDAPSource, in domain.LDAPNewGroup) (string, int,
 			if gid, err = nextID(connection, source.GroupBaseDN, "gidNumber", p.FirstID); err != nil {
 				return "", 0, err
 			}
+		} else if err = checkRequestedID(connection, source.GroupBaseDN, "gidNumber", gid, p.FirstID, true); err != nil {
+			return "", 0, err
 		}
 		b.set("gidNumber", strconv.Itoa(gid))
 	case domain.LDAPADGroup:
