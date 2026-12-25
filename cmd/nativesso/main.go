@@ -295,6 +295,12 @@ func openLockedDatabase(ctx context.Context, cfg config.Config, maintenance bool
 			database.Close()
 			return nil, err
 		}
+		if n, sealErr := database.SealLegacyPlaintext(ctx); sealErr != nil {
+			database.Close()
+			return nil, sealErr
+		} else if n > 0 {
+			slog.Info("sealed values that were stored in plain text", "count", n)
+		}
 	}
 	return database, nil
 }
