@@ -8,6 +8,22 @@ import (
 	"testing"
 )
 
+// FE-12: the token endpoint refuses credentials sent in the URL query.
+func TestTokenEndpointRefusesSecretsInTheURL(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	code := f.consent(f.authorizeParams("openid"))
+	form := url.Values{"grant_type": {"authorization_code"}, "redirect_uri": {f.redirect}, "code_verifier": {f.verifier}}
+	resp, _ := f.postForm("/oauth2/token?code="+url.QueryEscape(code), form, true)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("code in the query accepted: %d", resp.StatusCode)
+	}
+	form.Set("code", code)
+	if resp, body := f.postForm("/oauth2/token", form, true); resp.StatusCode != http.StatusOK {
+		t.Errorf("body parameters: %d %s", resp.StatusCode, body)
+	}
+}
+
 // Confidential clients such as memos may not send PKCE. It stays required by
 // default and can be made optional per application; public clients never.
 func TestConfidentialClientCanMakePKCEOptional(t *testing.T) {

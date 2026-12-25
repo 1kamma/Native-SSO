@@ -289,13 +289,13 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 	if !h.oidcEnabled(w) {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "invalid form")
+	if err := r.ParseForm(); err != nil || secretsInURL(r) {
+		oauthError(w, http.StatusBadRequest, "invalid_request", "invalid form: parameters must be sent in the request body")
 		return
 	}
 	clientID, secret, ok := r.BasicAuth()
 	if !ok {
-		clientID, secret = r.FormValue("client_id"), r.FormValue("client_secret")
+		clientID, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
 	}
 	client, err := h.backend.AuthenticateOIDCClient(r.Context(), clientID, secret)
 	if err != nil {
@@ -304,9 +304,9 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	switch r.FormValue("grant_type") {
+	switch r.PostFormValue("grant_type") {
 	case "authorization_code":
-		grant, err := h.backend.ConsumeAuthorizationCode(r.Context(), r.FormValue("code"), client.ID, r.FormValue("redirect_uri"), r.FormValue("code_verifier"))
+		grant, err := h.backend.ConsumeAuthorizationCode(r.Context(), r.PostFormValue("code"), client.ID, r.PostFormValue("redirect_uri"), r.PostFormValue("code_verifier"))
 		if err != nil {
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "authorization code or verifier is invalid")
 			return
@@ -322,7 +322,7 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 		}
 		h.writeTokenSet(w, r, client.ID, grant.User, grant.Scope, grant.Nonce, access, refresh, grant.AuthTime)
 	case "refresh_token":
-		grant, access, refresh, err := h.backend.RotateRefreshToken(r.Context(), r.FormValue("refresh_token"), client.ID)
+		grant, access, refresh, err := h.backend.RotateRefreshToken(r.Context(), r.PostFormValue("refresh_token"), client.ID)
 		if err != nil {
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid")
 			return
@@ -353,25 +353,25 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 	if !h.oidcEnabled(w) {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		oauthError(w, http.StatusBadRequest, "invalid_request", "invalid form")
+	if err := r.ParseForm(); err != nil || secretsInURL(r) {
+		oauthError(w, http.StatusBadRequest, "invalid_request", "invalid form: parameters must be sent in the request body")
 		return
 	}
 	clientID, secret, ok := r.BasicAuth()
 	if !ok {
-		clientID, secret = r.FormValue("client_id"), r.FormValue("client_secret")
+		clientID, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
 	}
 	client, err := h.backend.AuthenticateOIDCClient(r.Context(), clientID, secret)
 	if err != nil {
 		oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
 		return
 	}
-	token := r.FormValue("token")
+	token := r.PostFormValue("token")
 	if token == "" {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "token is required")
 		return
 	}
-	if err := h.backend.RevokeOIDCToken(r.Context(), token, client.ID, r.FormValue("token_type_hint")); err != nil {
+	if err := h.backend.RevokeOIDCToken(r.Context(), token, client.ID, r.PostFormValue("token_type_hint")); err != nil {
 		h.internalError(w, err)
 		return
 	}
@@ -642,6 +642,18 @@ func writeObject(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+// secretsInURL reports whether a token or revocation request carries credentials in the query string, where they
+// would end up in proxy and access logs (RFC 6749 section 2.3.1). FE-12.
+func secretsInURL(r *http.Request) bool {
+	q := r.URL.Query()
+	for _, name := range []string{"client_secret", "code", "refresh_token", "token", "code_verifier"} {
+		if q.Has(name) {
+			return true
+		}
+	}
+	return false
 }
 
 func oauthError(w http.ResponseWriter, status int, code, description string) {
