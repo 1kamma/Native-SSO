@@ -281,12 +281,11 @@ func Apply(binaryPath string, m Manifest, currentVersion, target string, allowDo
 }
 
 // Rollback requires the previous release's original signed metadata.
-func Rollback(target, pubFile string) error {
+//
+// pub is the public key the caller already checked against the trust anchor (so the key file is read once). Unless
+// allowUnbound is set, the manifest must name its product, channel and expiry (see Bound), as for an update.
+func Rollback(target, pub string, allowUnbound bool) error {
 	prev := target + ".previous"
-	pub, err := os.ReadFile(pubFile)
-	if err != nil {
-		return err
-	}
 	manifest, err := os.ReadFile(prev + ".manifest.json")
 	if err != nil {
 		return err
@@ -295,9 +294,12 @@ func Rollback(target, pubFile string) error {
 	if err != nil {
 		return err
 	}
-	m, err := Verify(prev, manifest, sig, string(pub))
+	m, err := Verify(prev, manifest, sig, pub)
 	if err != nil {
 		return err
+	}
+	if !m.Bound() && !allowUnbound {
+		return fmt.Errorf("the previous release's manifest names no product, channel and expiry, so it could be an old one that is still correctly signed (pass --allow-unbound-manifest to accept it)")
 	}
 	return Apply(prev, m, "", target, true)
 }

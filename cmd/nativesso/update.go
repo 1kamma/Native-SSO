@@ -17,8 +17,8 @@ const updateUsage = `usage:
   nativesso update sign --binary F --version X.Y.Z --key PRIVKEY_FILE [--os linux --arch amd64] [--channel stable] [--valid-days 90]
                                                 write F.manifest.json and F.manifest.sig (bound to the product, the channel and an expiry)
   nativesso update verify --binary F --pubkey PUBKEY_FILE
-  nativesso update apply --binary F --pubkey PUBKEY_FILE [--target PATH] [--allow-downgrade] [--allow-unbound-manifest]
-  nativesso update rollback --pubkey PUBKEY_FILE [--target PATH] (supply the signed .previous.manifest.* files)
+  nativesso update apply --binary F --pubkey PUBKEY_FILE [--target PATH] [--allow-downgrade] [--allow-unbound-manifest] [--trust-local-key]
+  nativesso update rollback --pubkey PUBKEY_FILE [--target PATH] [--allow-unbound-manifest] [--trust-local-key] (supply the signed .previous.manifest.* files)
 
 For networks without internet access: transfer the binary, its .manifest.json and
 .manifest.sig, and verify them against a public key you obtained out of band.
@@ -41,6 +41,7 @@ func runUpdate(args []string) error {
 	downgrade := flags.Bool("allow-downgrade", false, "allow installing an older version")
 	channel := flags.String("channel", "stable", "release channel the manifest is bound to (sign)")
 	validDays := flags.Int("valid-days", 90, "days the signed manifest may be applied (sign)")
+	trustLocal := flags.Bool("trust-local-key", false, "allow verify/apply/rollback with a build that has no release key built in, trusting the --pubkey file")
 	unbound := flags.Bool("allow-unbound-manifest", false, "accept a manifest signed before manifests named a product, channel and expiry")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -84,6 +85,9 @@ func runUpdate(args []string) error {
 		anchored, err := update.CheckTrustAnchor(pub)
 		if err != nil {
 			return err
+		}
+		if !anchored && !*trustLocal {
+			return fmt.Errorf("this build has no release key built in, so it cannot tell a genuine release key from a planted one; use an official release build, or pass --trust-local-key after comparing the key's fingerprint with one you obtained out of band")
 		}
 		if !anchored {
 			fingerprint, _ := update.Fingerprint(pub)
@@ -134,12 +138,18 @@ func runUpdate(args []string) error {
 				return err
 			}
 		}
-		if pub, readErr := read(*pubFile); readErr != nil {
+		pub, readErr := read(*pubFile)
+		if readErr != nil {
 			return readErr
-		} else if _, anchorErr := update.CheckTrustAnchor(pub); anchorErr != nil {
+		}
+		anchored, anchorErr := update.CheckTrustAnchor(pub)
+		if anchorErr != nil {
 			return anchorErr
 		}
-		if err := update.Rollback(path, *pubFile); err != nil {
+		if !anchored && !*trustLocal {
+			return fmt.Errorf("this build has no release key built in; pass --trust-local-key to trust the --pubkey file")
+		}
+		if err := update.Rollback(path, pub, *unbound); err != nil {
 			return err
 		}
 		fmt.Printf("restored the previous binary at %s. Restart the nativesso services.\n", path)

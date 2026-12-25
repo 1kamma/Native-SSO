@@ -75,6 +75,7 @@ jobs:
           UPDATE_KEY_FINGERPRINT: ${{ vars.UPDATE_KEY_FINGERPRINT }}
         run: |
           # The tree must be exactly what was tagged and tested: nothing earlier in the job may have changed it.
+          test -n "${UPDATE_KEY_FINGERPRINT}" || { echo "UPDATE_KEY_FINGERPRINT is empty: a release binary without a built-in update trust anchor must not ship" >&2; exit 1; }
           test -z "$(git status --porcelain)" || { git status --porcelain >&2; echo "the working tree is not clean before the build" >&2; exit 1; }
           mkdir -p dist
           go build -trimpath -buildvcs=true \
