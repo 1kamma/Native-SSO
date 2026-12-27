@@ -4,6 +4,10 @@ Sign in at `/login`, then use the left menu of the admin interface (`/admin`). E
 administrative page is protected by a **permission**; the first administrator has all of them.
 Settings that need a restart (LDAP/RADIUS listeners) say so on the page.
 
+**Tables.** A table that is wider than the page scrolls sideways. Drag the right edge of a column header to resize that
+column (or focus the handle and press the left and right arrow keys, with Shift for larger steps); double-click the handle
+to restore the automatic width. The widths are remembered in the browser, per page and table.
+
 ## 1. Identity
 
 ### Users (`/admin`) — `users.read`, `users.write`
@@ -189,15 +193,36 @@ details and the signing keys. **Signing certificate rotation:** *Stage* a new ke
 next to the current one), let providers re-import the metadata, then *Activate* it; the old one stays
 published 30 days.
 
-**SAML message log** (`/admin/saml/debug`, administrators only; linked from the identity provider page):
-*Start recording* for 15 minutes, 1 hour or 4 hours, and NativeSSO stores every SAML message it receives
-or sends: AuthnRequests and logout messages from service providers, the Responses it posts back, and the
-messages exchanged with SAML sign-in sources. Each entry shows the time, direction, party (issuer or
-destination host), message type, binding (and whether a redirect was signed), RelayState, endpoint, how
-NativeSSO answered (for example the ACS mismatch error, or the redirect it sent), and the XML, indented,
-under *XML*. Recording turns itself off at the chosen time or with *Stop recording*; messages are kept for
-at most 24 hours (the latest 500) and *Delete all* removes them at once. Starting, stopping and deleting
-are audited (`saml.debug_*`). Responses carry signed assertions and users' attributes, so record only
+**SAML message log** (`/admin/saml/debug`, also `/saml/debug`; administrators only; in the sidebar under
+System): *Start recording* for 15 minutes, 1 hour or 4 hours, and NativeSSO stores every SAML message it
+receives or sends: AuthnRequests and logout messages from service providers, the Responses it posts back,
+and the messages exchanged with SAML sign-in sources. Each message is a block you open to read: the time,
+direction, party (issuer or destination host), message type, binding (and whether a redirect was signed),
+how NativeSSO answered (for example the ACS mismatch error, or the redirect it sent), the endpoint,
+RelayState and the XML, indented, with a *Copy XML* button; *Expand all* and *Collapse all* open every
+block. Recording turns itself off at the chosen time or with *Stop recording*; messages are kept for at
+most four hours (the latest 500) and *Delete all* removes them at once. Signature and digest values are
+not stored. Starting, stopping and deleting are audited (`saml.debug_*`). Responses carry assertions and
+users' attributes, so record only while you investigate.
+
+**OpenID Connect message log** (`/admin/oidc/debug`, also `/oidc/debug`; administrators only; in the sidebar
+under System) is the same for NativeSSO's OpenID Connect endpoints (authorize, token, userinfo, revoke): for
+each request the parameters, the headers that matter, how NativeSSO answered (status, the redirect target, the
+error and its description), the claims of an ID token decoded, and the time it took. Authorization codes, access
+and refresh tokens, client secrets, PKCE verifiers, passwords and cookies are shown as `[redacted]`. It is switched
+on and off the same way, for at most four hours, and events are kept for four hours (the latest 1000).
+
+**Debugging one source.** Every LDAP, RADIUS, SCIM, social and SAML source has a **Debug** button on its row
+(`/admin/debug/source`). While recording is on for that source, for at most four hours, everything NativeSSO does for
+it is traced in full, and the *Test*, *Inspect*, *Detect* and *Synchronize* buttons show the exact error instead of the
+general message (for that source only). The trace holds, for LDAP, the connection (URL, TLS mode, trusted CAs, the
+certificate the server presented and why it was refused), StartTLS, each bind (the DN, never the password), each search
+(base DN, scope, filter, attributes, and the entries returned with their attributes) and any write, with LDAP result codes
+by name, and what a synchronization imported and skipped; for RADIUS, the request, the response code and attributes and the
+Response Authenticator check (which says when the shared secret is wrong); for SCIM and social sources, every HTTP request
+and response with its timing; and for social and SAML sources also the callback, each validation, the claims or attributes
+and the decision about the account. Passwords, shared secrets, tokens, codes and authorization headers are replaced with
+`[redacted]` before anything is stored. A trace can still hold names, email addresses and group memberships, so record only
 while you investigate.
 
 **OIDC scope allow-list.** Each OIDC application has the list of scopes it may be granted (*Applications*, *Scopes this application may ask for*). A new application starts with `openid profile email`; `groups` (group names in tokens) and `offline_access` (30-day refresh tokens) are ticked explicitly. A request for another scope fails with `invalid_scope`, and a refresh does not carry forward a scope that was withdrawn. Applications created before this release have no list and may ask for every scope; saving a list brings them under it.
@@ -277,6 +302,24 @@ former *required group* was converted into a group assignment when upgrading.
 | Social OIDC | `/admin/social` (`social.manage`) | Any OIDC provider with discovery; PKCE; RS256/ES256 ID tokens; optional account creation (domain restriction needs a verified email) |
 | SAML | `/admin/saml/sources` (`social.manage`) | SP-initiated; strict response validation; optional account creation |
 | SCIM | `/admin/scim` (`scim.manage`) | Pulls users/groups; collisions are skipped, never taken over; removed users are disabled |
+
+### How an LDAP source identifies its users
+Each synchronization has to decide which local account an entry belongs to. On the source's form,
+**Identify directory users by** sets that, per source:
+
+| Choice | The account follows the entry when… | Notes |
+| --- | --- | --- |
+| **The entry's DN** (default) | its DN is unchanged; a moved entry is followed by its login name when that is unambiguous | The behaviour of earlier releases. A renamed entry looks like a new user unless the login name is the same |
+| **A unique ID** | it is renamed or moved, whatever its DN or login name becomes | Recommended for Active Directory. The attribute is `objectGUID` on Active Directory and `entryUUID` on OpenLDAP when you leave it empty; `nsUniqueId` (389 Directory Server), `ipaUniqueID` (FreeIPA) or another attribute can be named. An administrator's account follows too, because the ID is not something the entry's owner can choose |
+| **The login name** | it is moved to another place in the directory | The username attribute: `sAMAccountName` on Active Directory, `uid` elsewhere. A renamed login name is a new identity. An administrator's account is held for review (`ldap_source.user_move_held`), as for every move by name |
+
+The first synchronization after you choose a key links it to the accounts that already exist (through their DN), so
+nothing is duplicated. Entries that lack the attribute fall back to the DN and are reported
+(`ldap_source.identity_missing`); two entries that carry the same key are both left out
+(`ldap_source.identity_duplicate`); an entry whose DN is linked to one account and whose key belongs to another is refused
+(`ldap_source.identity_conflict`). Use an attribute the directory sets and users cannot edit: whoever can change it can make
+an entry take over another account. Changing the setting is held to the same rule as pointing the source at another
+server: it needs the rights of every account linked through the source.
 
 ### Directory attributes
 An LDAP source can copy extra attributes from each user's entry, for applications that need more than

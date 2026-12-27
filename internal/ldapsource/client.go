@@ -32,6 +32,9 @@ func Validate(source domain.LDAPSource) error {
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "ldap" && parsed.Scheme != "ldaps") {
 		return fmt.Errorf("URL must use ldap:// or ldaps:// and include a host")
 	}
+	if err := ValidateIdentity(source); err != nil {
+		return err
+	}
 	if parsed.Scheme == "ldaps" && source.StartTLS {
 		return fmt.Errorf("StartTLS cannot be combined with an ldaps:// URL")
 	}
@@ -116,7 +119,13 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 		}
 	}
 	source.ImportAttributes = importable
-	users, err := search(connection, source.UserBaseDN, source.UserFilter, append([]string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr}, source.ImportAttributes...))
+	wanted := append([]string{source.UsernameAttr, source.EmailAttr, source.DisplayNameAttr}, source.ImportAttributes...)
+	identityAttr := ""
+	if source.IdentityMode == domain.LDAPIdentityUUID {
+		identityAttr = IdentityAttribute(source)
+		wanted = append(wanted, identityAttr)
+	}
+	users, err := search(connection, source.UserBaseDN, source.UserFilter, wanted)
 	if err != nil {
 		return domain.ExternalLDAPSnapshot{}, fmt.Errorf("user search failed: %w", err)
 	}
@@ -142,6 +151,11 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 			display = display[:maxNameBytes]
 		}
 		user := domain.ExternalLDAPUser{DN: entry.DN, Username: username, Email: strings.TrimSpace(entry.GetAttributeValue(source.EmailAttr)), DisplayName: display}
+		if identityAttr != "" {
+			if ids := importedValues(entry, identityAttr); len(ids) > 0 {
+				user.UniqueID = ids[0]
+			}
+		}
 		imported := 0
 		for _, name := range source.ImportAttributes {
 			if values := importedValues(entry, name); len(values) > 0 {
@@ -543,4 +557,35 @@ func skipNote(skipped int, reason string, attribute string) string {
 		return ""
 	}
 	return fmt.Sprintf(" (%d skipped: %s)", skipped, fmt.Sprintf(reason, attribute))
+}
+
+// IdentityAttribute is the unique ID attribute of a source that identifies users by it: the configured one, or by
+// default objectGUID on Active Directory (recognised by sAMAccountName as the username attribute) and entryUUID
+// elsewhere.
+func IdentityAttribute(source domain.LDAPSource) string {
+	if attr := strings.TrimSpace(source.IdentityAttr); attr != "" {
+		return attr
+	}
+	if strings.EqualFold(strings.TrimSpace(source.UsernameAttr), "sAMAccountName") {
+		return "objectGUID"
+	}
+	return "entryUUID"
+}
+
+// ValidateIdentity checks how a source identifies its users.
+func ValidateIdentity(source domain.LDAPSource) error {
+	switch source.IdentityMode {
+	case "", domain.LDAPIdentityDN, domain.LDAPIdentityLogin:
+		return nil
+	case domain.LDAPIdentityUUID:
+		attr := IdentityAttribute(source)
+		if !ValidAttributeName(attr) || strings.EqualFold(attr, "dn") {
+			return fmt.Errorf("%q cannot be used as the unique ID attribute", attr)
+		}
+		if IsSecretAttribute(attr) {
+			return fmt.Errorf("%q holds credentials and cannot be used as the unique ID attribute", attr)
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown way to identify users %q: use dn, uuid or login", source.IdentityMode)
 }

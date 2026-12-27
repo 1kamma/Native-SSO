@@ -145,6 +145,14 @@ type LDAPSource struct {
 	CreatedAt           time.Time
 	// Sync says what a synchronization does with users that disappeared from the directory.
 	Sync LDAPSyncOptions
+	// IdentityMode says how a synchronization matches a directory entry to the local account it is linked to:
+	// LDAPIdentityDN (the default: by the entry's DN), LDAPIdentityUUID (by an immutable unique ID, IdentityAttr, so
+	// an entry that is renamed or moved keeps its account) or LDAPIdentityLogin (by the login name, the username
+	// attribute: sAMAccountName on Active Directory). An empty mode is the DN.
+	IdentityMode string
+	// IdentityAttr is the unique ID attribute of the UUID mode: objectGUID on Active Directory, entryUUID on
+	// OpenLDAP, nsUniqueId on 389 Directory Server, ipaUniqueID on FreeIPA, or another that never changes.
+	IdentityAttr string
 	// ImportAttributes are extra directory attributes copied to each user on
 	// synchronization, for release in OIDC claims and SAML attributes.
 	ImportAttributes []string
@@ -213,7 +221,17 @@ const (
 	LDAPPasswordAD = "ad"
 )
 
+// How an LDAP source identifies its users (LDAPSource.IdentityMode).
+const (
+	LDAPIdentityDN    = "dn"
+	LDAPIdentityUUID  = "uuid"
+	LDAPIdentityLogin = "login"
+)
+
 type ExternalLDAPUser struct {
+	// UniqueID is the value of the source's unique ID attribute, written as text (an objectGUID as a GUID); empty
+	// unless the source identifies users by it, or when the entry has none.
+	UniqueID    string
 	DN          string
 	Username    string
 	Email       string

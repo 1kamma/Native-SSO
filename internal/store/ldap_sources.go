@@ -14,7 +14,7 @@ import (
 )
 
 func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.active,s.last_status,s.last_user_count,s.last_group_count,s.last_checked_at,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at,COALESCE(wb.profile,false),COALESCE(wb.password_mode,'') FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id LEFT JOIN ldap_source_writeback wb ON wb.source_id=s.id ORDER BY lower(s.name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.name,s.url,s.start_tls,s.base_dn,s.user_base_dn,s.group_base_dn,s.user_filter,s.group_filter,s.username_attr,s.email_attr,s.display_name_attr,s.group_name_attr,s.group_member_attr,s.bind_dn,s.active,s.last_status,s.last_user_count,s.last_group_count,s.last_checked_at,s.created_at,COALESCE(sc.interval_minutes,0),sc.next_sync_at,sc.last_sync_at,COALESCE(wb.profile,false),COALESCE(wb.password_mode,''),COALESCE(i.mode,'dn'),COALESCE(i.attr,'') FROM ldap_sources s LEFT JOIN ldap_source_schedules sc ON sc.source_id=s.id LEFT JOIN ldap_source_writeback wb ON wb.source_id=s.id LEFT JOIN ldap_source_identity i ON i.source_id=s.id ORDER BY lower(s.name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +23,7 @@ func (s *Store) ListLDAPSources(ctx context.Context) ([]domain.LDAPSource, error
 	for rows.Next() {
 		var source domain.LDAPSource
 		var checked, nextSync, lastSync sql.NullTime
-		if err = rows.Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &checked, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync, &source.WriteProfile, &source.PasswordWrite); err != nil {
+		if err = rows.Scan(&source.ID, &source.Name, &source.URL, &source.StartTLS, &source.BaseDN, &source.UserBaseDN, &source.GroupBaseDN, &source.UserFilter, &source.GroupFilter, &source.UsernameAttr, &source.EmailAttr, &source.DisplayNameAttr, &source.GroupNameAttr, &source.GroupMemberAttr, &source.BindDN, &source.Active, &source.LastStatus, &source.LastUserCount, &source.LastGroupCount, &checked, &source.CreatedAt, &source.SyncIntervalMinutes, &nextSync, &lastSync, &source.WriteProfile, &source.PasswordWrite, &source.IdentityMode, &source.IdentityAttr); err != nil {
 			return nil, err
 		}
 		if checked.Valid {
@@ -104,6 +104,10 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		return err
 	}
 	reasons := s.ldapMissingReasons(ctx, sourceID, snapshot, seenUsers)
+	identityMode, _, err := s.ldapIdentity(ctx, s.db, sourceID)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -126,6 +130,36 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		return err
 	}
 	linkedBefore := len(userLinks)
+	// Accounts are matched to entries by the key the source is configured to use (a unique ID, or the login name),
+	// so that an entry that is renamed or moved keeps its account. Entries that share a key are left out and reported:
+	// no one of them can be told from the other.
+	type keyed struct{ id, dn string }
+	keyLinks := map[string]keyed{}
+	duplicateKeys := map[string]bool{}
+	if identityMode != domain.LDAPIdentityDN {
+		rows, qerr := tx.QueryContext(ctx, s.query(`SELECT k.external_key,k.user_id,lower(e.external_dn) FROM ldap_user_keys k JOIN external_ldap_users e ON e.source_id=k.source_id AND e.user_id=k.user_id WHERE k.source_id=$1`), sourceID)
+		if qerr != nil {
+			return qerr
+		}
+		for rows.Next() {
+			var key, id, dn string
+			if err = rows.Scan(&key, &id, &dn); err != nil {
+				rows.Close()
+				return err
+			}
+			keyLinks[key] = keyed{id, dn}
+		}
+		rows.Close()
+		seenKeys := map[string]bool{}
+		for _, user := range snapshot.Users {
+			if key := ldapIdentityKey(identityMode, user); key != "" {
+				if seenKeys[key] {
+					duplicateKeys[key] = true
+				}
+				seenKeys[key] = true
+			}
+		}
+	}
 	// A user that moved in the directory keeps the username under a new DN: follow it instead of failing or disabling it.
 	type linked struct{ dn, id string }
 	moveCandidates := map[string]linked{}
@@ -147,9 +181,51 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 	var events []ldapSyncEvent
 	restored, moved := 0, 0
 	userByMember := map[string]string{}
+	withoutKey := 0
 	for _, user := range snapshot.Users {
 		dn, username := strings.ToLower(strings.TrimSpace(user.DN)), strings.TrimSpace(user.Username)
+		key := ldapIdentityKey(identityMode, user)
+		if identityMode != domain.LDAPIdentityDN && key == "" {
+			withoutKey++
+		}
+		if key != "" && duplicateKeys[key] {
+			events = append(events, ldapSyncEvent{"ldap_source.identity_duplicate", map[string]any{"source_id": sourceID, "username": username, "dn": dn, "identity": identityMode}})
+			continue
+		}
 		userID := userLinks[dn]
+		if linked, ok := keyLinks[key]; ok && key != "" {
+			switch {
+			case userID != "" && userID != linked.id:
+				// This DN is linked to one account and the key to another: do not guess.
+				events = append(events, ldapSyncEvent{"ldap_source.identity_conflict", map[string]any{"source_id": sourceID, "username": username, "dn": dn, "identity": identityMode}})
+				continue
+			case userID == "":
+				// The key identifies an account whose entry has a different DN now: it was renamed or moved. A unique ID
+				// cannot be chosen by the entry's owner, so it may carry any account, an administrator's included. A
+				// login name can be edited in the directory, so an administrator's account is held, as for any move.
+				if identityMode == domain.LDAPIdentityLogin {
+					if admin, aerr := effectiveAdminTx(ctx, tx, s, linked.id); aerr != nil {
+						return aerr
+					} else if admin {
+						events = append(events, ldapSyncEvent{"ldap_source.user_move_held", map[string]any{"source_id": sourceID, "user_id": linked.id, "username": username, "from": linked.dn, "to": dn}})
+						continue
+					}
+				}
+				userID = linked.id
+				if _, err = tx.ExecContext(ctx, s.query(`UPDATE external_ldap_users SET external_dn=$1 WHERE source_id=$2 AND user_id=$3`), dn, sourceID, userID); err != nil {
+					return err
+				}
+				delete(userLinks, linked.dn)
+				userLinks[dn] = userID
+				for name, candidate := range moveCandidates {
+					if candidate.id == userID {
+						delete(moveCandidates, name)
+					}
+				}
+				moved++
+				events = append(events, ldapSyncEvent{"ldap_source.user_moved", map[string]any{"source_id": sourceID, "user_id": userID, "username": username, "from": linked.dn, "to": dn, "matched_by": identityMode}})
+			}
+		}
 		if userID == "" {
 			if old, ok := moveCandidates[strings.ToLower(username)]; ok {
 				// An entry that merely carries the same username must not take over a privileged account: moving
@@ -252,10 +328,19 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 				}
 			}
 		}
+		if key != "" {
+			if err = s.saveLDAPUserKey(ctx, tx, sourceID, userID, key); err != nil {
+				return err
+			}
+		}
 		if err = s.storeDirectoryAttributes(ctx, tx, userID, user); err != nil {
 			return err
 		}
 		userByMember[dn], userByMember[strings.ToLower(username)] = userID, userID
+	}
+
+	if withoutKey > 0 {
+		events = append(events, ldapSyncEvent{"ldap_source.identity_missing", map[string]any{"source_id": sourceID, "entries": withoutKey, "identity": identityMode}})
 	}
 
 	// Users the directory no longer returns.
@@ -649,7 +734,8 @@ func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source dom
 			existing.BaseDN != source.BaseDN || existing.UserBaseDN != source.UserBaseDN || existing.UserFilter != source.UserFilter ||
 			existing.UsernameAttr != source.UsernameAttr || existing.BindDN != source.BindDN ||
 			existing.EmailAttr != source.EmailAttr || existing.GroupFilter != source.GroupFilter || existing.GroupBaseDN != source.GroupBaseDN ||
-			existing.GroupMemberAttr != source.GroupMemberAttr || existing.GroupNameAttr != source.GroupNameAttr
+			existing.GroupMemberAttr != source.GroupMemberAttr || existing.GroupNameAttr != source.GroupNameAttr ||
+			identityChanged(existing, source)
 		if retargeted {
 			if err = s.requireCoversSourceUsers(ctx, "external_ldap_users", source.ID); err != nil {
 				return fmt.Errorf("accounts signed in through this source hold rights you do not: only someone holding those rights may change where it points: %w", err)
@@ -695,6 +781,9 @@ func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source dom
 
 // saveLDAPWriteback stores which changes are written back to the source's directory.
 func (s *Store) saveLDAPWriteback(ctx context.Context, tx *sql.Tx, source domain.LDAPSource) error {
+	if err := s.saveLDAPIdentity(ctx, tx, source); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_writeback(source_id,profile,password_mode) VALUES($1,$2,$3) ON CONFLICT(source_id) DO UPDATE SET profile=$2,password_mode=$3`), source.ID, source.WriteProfile, source.PasswordWrite); err != nil {
 		return err
 	}
@@ -724,7 +813,12 @@ func (s *Store) loadLDAPProvisioning(ctx context.Context, source *domain.LDAPSou
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return s.loadLDAPImportAttributes(ctx, source)
+	if err = s.loadLDAPImportAttributes(ctx, source); err != nil {
+		return err
+	}
+	mode, attr, err := s.ldapIdentity(ctx, s.db, source.ID)
+	source.IdentityMode, source.IdentityAttr = mode, attr
+	return err
 }
 
 func (s *Store) RecordLDAPSourceInspection(ctx context.Context, actorID, sourceID string, users, groups int, status, remote string) error {
@@ -751,4 +845,71 @@ func (s *Store) authenticateLinkedLDAP(ctx context.Context, source domain.LDAPSo
 		return false
 	}
 	return ldapsource.AuthenticateDN(source, dn, rawPassword) == nil
+}
+
+// identityMode normalises a source's way of identifying users: the empty value is the DN.
+func identityModeOf(source domain.LDAPSource) string {
+	if source.IdentityMode == "" {
+		return domain.LDAPIdentityDN
+	}
+	return source.IdentityMode
+}
+
+// identityChanged reports whether the way a source matches entries to accounts changed. It changes which account
+// an entry signs in as and is held to the same rule as pointing the source somewhere else.
+func identityChanged(old, new domain.LDAPSource) bool {
+	if identityModeOf(old) != identityModeOf(new) {
+		return true
+	}
+	return identityModeOf(new) == domain.LDAPIdentityUUID && !strings.EqualFold(ldapsource.IdentityAttribute(old), ldapsource.IdentityAttribute(new))
+}
+
+// ldapIdentityKey is what identifies a directory user when the source matches by a key: the unique ID, or the login
+// name, tagged with the mode so that a key of one kind is never taken for another. Empty when there is none.
+func ldapIdentityKey(mode string, user domain.ExternalLDAPUser) string {
+	switch mode {
+	case domain.LDAPIdentityUUID:
+		if id := strings.ToLower(strings.TrimSpace(user.UniqueID)); id != "" {
+			return "uuid:" + id
+		}
+	case domain.LDAPIdentityLogin:
+		if name := strings.ToLower(strings.TrimSpace(user.Username)); name != "" {
+			return "login:" + name
+		}
+	}
+	return ""
+}
+
+type identityQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// ldapIdentity returns how a source identifies its users; a source that never set it uses the DN.
+func (s *Store) ldapIdentity(ctx context.Context, q identityQuerier, sourceID string) (mode, attr string, err error) {
+	err = q.QueryRowContext(ctx, s.query(`SELECT mode,attr FROM ldap_source_identity WHERE source_id=$1`), sourceID).Scan(&mode, &attr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.LDAPIdentityDN, "", nil
+	}
+	return mode, attr, err
+}
+
+func (s *Store) saveLDAPIdentity(ctx context.Context, tx *sql.Tx, source domain.LDAPSource) error {
+	if err := ldapsource.ValidateIdentity(source); err != nil {
+		return err
+	}
+	attr := ""
+	if identityModeOf(source) == domain.LDAPIdentityUUID {
+		attr = strings.TrimSpace(source.IdentityAttr)
+	}
+	_, err := tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_identity(source_id,mode,attr) VALUES($1,$2,$3) ON CONFLICT(source_id) DO UPDATE SET mode=$2,attr=$3`), source.ID, identityModeOf(source), attr)
+	return err
+}
+
+// saveLDAPUserKey records the key of a linked user. No other account of the source keeps it.
+func (s *Store) saveLDAPUserKey(ctx context.Context, tx *sql.Tx, sourceID, userID, key string) error {
+	if _, err := tx.ExecContext(ctx, s.query(`DELETE FROM ldap_user_keys WHERE source_id=$1 AND external_key=$2 AND user_id<>$3`), sourceID, key, userID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, s.query(`INSERT INTO ldap_user_keys(source_id,user_id,external_key) VALUES($1,$2,$3) ON CONFLICT(source_id,user_id) DO UPDATE SET external_key=$3`), sourceID, userID, key)
+	return err
 }

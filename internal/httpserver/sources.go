@@ -558,8 +558,9 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 		GroupNameAttr: valueOr(r.FormValue("group_name_attr"), "cn"), GroupMemberAttr: valueOr(r.FormValue("group_member_attr"), "member"),
 		BindDN: strings.TrimSpace(r.FormValue("bind_dn")), BindPassword: r.FormValue("bind_password"), CAPEM: strings.TrimSpace(r.FormValue("ca_pem")), SyncIntervalMinutes: interval,
 		WriteProfile: r.FormValue("write_profile") == "true", PasswordWrite: strings.TrimSpace(r.FormValue("password_write")),
-		WriteGroups: r.FormValue("write_groups") == "true",
-		Provision:   provisioning,
+		WriteGroups:  r.FormValue("write_groups") == "true",
+		Provision:    provisioning,
+		IdentityMode: strings.TrimSpace(r.FormValue("identity_mode")), IdentityAttr: strings.TrimSpace(r.FormValue("identity_attr")),
 	}
 	if preset := strings.TrimSpace(r.FormValue("preset")); preset != "" {
 		if err := ldapsource.ApplyPreset(&source, preset); err != nil {

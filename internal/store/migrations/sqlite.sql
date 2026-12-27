@@ -712,3 +712,15 @@ CREATE TABLE IF NOT EXISTS debug_events (
 );
 CREATE INDEX IF NOT EXISTS debug_events_lookup_idx ON debug_events(category, subject, created_at);
 INSERT INTO nativesso_schema(version) VALUES (70) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_identity (
+    source_id TEXT PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT 'dn' CHECK (mode IN ('dn','uuid','login')), attr TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ldap_user_keys (
+    source_id TEXT NOT NULL REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    external_key TEXT NOT NULL,
+    PRIMARY KEY (source_id, user_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ldap_user_keys_key_idx ON ldap_user_keys(source_id, external_key);
+INSERT INTO nativesso_schema(version) VALUES (71) ON CONFLICT (version) DO NOTHING;
