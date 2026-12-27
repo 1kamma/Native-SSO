@@ -70,34 +70,37 @@ func (s *Store) EndpointProtections(ctx context.Context) (map[string]string, err
 }
 
 // requireEndpointChange applies the application's protection level to a change of where it sends tokens. what names
-// the change for the audit record. A change made with no actor (command line, startup) is trusted.
-func (s *Store) requireEndpointChange(ctx context.Context, actorID, kind, appID, what, remote string) error {
+// the change for the audit record. A change made with no actor (command line, startup) is trusted. It returns the
+// function that records the change: the caller runs it once the change has been written, so the audit trail never
+// names a change that was refused later.
+func (s *Store) requireEndpointChange(ctx context.Context, actorID, kind, appID, what, remote string) (func(), error) {
 	if _, _, trusted, err := s.actorRights(ctx); err != nil {
-		return err
+		return nil, err
 	} else if trusted {
-		return nil
+		return func() {}, nil
 	}
 	level, err := s.EndpointProtection(ctx, kind, appID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch level {
 	case ProtectionStepUp, ProtectionRights:
 		if !freshAuthFrom(ctx) {
-			return ErrFreshAuthRequired
+			return nil, ErrFreshAuthRequired
 		}
 	}
 	if level == ProtectionRights {
 		if exposed, err := s.administratorCanUse(ctx, kind, appID); err != nil {
-			return err
+			return nil, err
 		} else if exposed {
 			if err = s.requireAdminActor(ctx); err != nil {
-				return fmt.Errorf("an administrator can sign in to this application, so only an administrator may change where it sends tokens: %w", err)
+				return nil, fmt.Errorf("an administrator can sign in to this application, so only an administrator may change where it sends tokens: %w", err)
 			}
 		}
 	}
-	_ = s.Audit(ctx, actorID, "app.endpoint_changed", remote, map[string]any{"kind": kind, "app_id": appID, "change": what, "protection": level})
-	return nil
+	return func() {
+		_ = s.Audit(ctx, actorID, "app.endpoint_changed", remote, map[string]any{"kind": kind, "app_id": appID, "change": what, "protection": level})
+	}, nil
 }
 
 // administratorCanUse reports whether any active administrator (flagged, or through an administrator group,
@@ -140,11 +143,18 @@ func (s *Store) SetEndpointProtection(ctx context.Context, actorID, kind, appID,
 	if kind != domain.AppOIDC && kind != domain.AppSAML {
 		return fmt.Errorf("unknown application kind")
 	}
-	if err := s.requireEndpointChange(ctx, actorID, kind, appID, "protection level to "+level, remote); err != nil {
+	if _, err := s.App(ctx, kind, appID); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO app_endpoint_protection(kind,app_id,level) VALUES($1,$2,$3) ON CONFLICT(kind,app_id) DO UPDATE SET level=excluded.level`), kind, appID, level)
-	return err
+	audit, err := s.requireEndpointChange(ctx, actorID, kind, appID, "protection level to "+level, remote)
+	if err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO app_endpoint_protection(kind,app_id,level) VALUES($1,$2,$3) ON CONFLICT(kind,app_id) DO UPDATE SET level=excluded.level`), kind, appID, level); err != nil {
+		return err
+	}
+	audit()
+	return nil
 }
 
 func sameStrings(a, b []string) bool {

@@ -151,3 +151,48 @@ func TestEndpointProtectionRightsLevelNeedsAnAdministrator(t *testing.T) {
 		t.Error("a delegate changed the redirect of an application open to everyone")
 	}
 }
+
+func countAudit(t *testing.T, d *Store, action string) int {
+	t.Helper()
+	var n int
+	if err := d.db.QueryRow(d.query(`SELECT COUNT(*) FROM audit_events WHERE event_type=$1`), action).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The level can be set only for an application that exists, is removed with it, and a change that is refused later
+// leaves no audit record of an endpoint change.
+func TestEndpointProtectionHousekeepingAndAudit(t *testing.T) {
+	f := newProtectionFixture(t)
+	fresh := as(f.delegate, true)
+	if err := f.db.SetEndpointProtection(fresh, f.delegate.ID, domain.AppOIDC, "no-such-app", ProtectionAudit, ""); err == nil {
+		t.Error("a level was stored for an application that does not exist")
+	}
+	if err := f.db.SetEndpointProtection(fresh, f.delegate.ID, domain.AppOIDC, f.clientID, ProtectionRights, ""); err != nil {
+		t.Fatal(err)
+	}
+	before := countAudit(t, f.db, "app.endpoint_changed")
+	// a second provider takes the entity ID the first one is changed to: the update is refused after the protection check
+	if err := f.db.CreateSAMLServiceProvider(context.Background(), f.admin.ID, "https://other.example/meta", "Other", "https://other.example/acs", "persistent", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.UpdateSAMLServiceProvider(fresh, f.delegate.ID, f.spID, "https://other.example/meta", "SP", []string{"https://sp.example/acs2"}, "persistent", ""); err == nil {
+		t.Fatal("a duplicate entity ID was accepted")
+	}
+	if after := countAudit(t, f.db, "app.endpoint_changed"); after != before {
+		t.Errorf("a refused change was audited as made (%d -> %d)", before, after)
+	}
+	if err := f.db.UpdateSAMLServiceProvider(fresh, f.delegate.ID, f.spID, "https://sp.example/meta", "SP", []string{"https://sp.example/acs2"}, "persistent", ""); err != nil {
+		t.Fatal(err)
+	}
+	if after := countAudit(t, f.db, "app.endpoint_changed"); after != before+1 {
+		t.Errorf("a change that was made was not audited (%d -> %d)", before, after)
+	}
+	if err := f.db.DeleteOIDCClient(context.Background(), f.admin.ID, f.clientID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if levels, _ := f.db.EndpointProtections(context.Background()); len(levels) != 0 {
+		t.Errorf("the level of a deleted application stayed behind: %v", levels)
+	}
+}

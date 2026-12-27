@@ -194,7 +194,8 @@ func (s *Store) deleteAppAccess(ctx context.Context, exec interface {
 			return err
 		}
 	}
-	return nil
+	_, err := exec.ExecContext(ctx, s.query(`DELETE FROM app_endpoint_protection WHERE kind=$1 AND app_id=$2`), kind, id)
+	return err
 }
 
 // CheckAppAccess decides whether a user may use an application and explains
