@@ -187,6 +187,11 @@ func (s *Store) SetSAMLServiceProviderSecurity(ctx context.Context, actorID, id,
 	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM saml_service_providers WHERE id=$1`), id).Scan(&n); err != nil || n == 0 {
 		return fmt.Errorf("service provider not found")
 	}
+	if existing, gerr := s.SAMLServiceProvider(ctx, id); gerr == nil && (strings.TrimSpace(existing.SLOURL) != sloURL || strings.TrimSpace(existing.SigningCertPEM) != certPEM) {
+		if err := s.requireEndpointChange(ctx, actorID, domain.AppSAML, id, "single logout URL or request-signing certificate", remote); err != nil {
+			return err
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO saml_sp_security(sp_id,slo_url,signing_cert_pem) VALUES($1,$2,$3) ON CONFLICT(sp_id) DO UPDATE SET slo_url=excluded.slo_url,signing_cert_pem=excluded.signing_cert_pem`), id, sloURL, certPEM); err != nil {
 		return err
 	}
@@ -459,6 +464,11 @@ func (s *Store) UpdateSAMLServiceProvider(ctx context.Context, actorID, id, enti
 	urls, err := cleanACSURLs(acsURLs)
 	if err != nil {
 		return err
+	}
+	if existing, gerr := s.SAMLServiceProvider(ctx, id); gerr == nil && (existing.EntityID != entityID || existing.ACSURL != urls[0] || !sameStrings(existing.ACSURLs, urls)) {
+		if err = s.requireEndpointChange(ctx, actorID, domain.AppSAML, id, "entity ID or ACS URLs", remote); err != nil {
+			return err
+		}
 	}
 	var other int
 	if err = s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM saml_service_providers WHERE entity_id=$1 AND id<>$2`), entityID, id).Scan(&other); err != nil {

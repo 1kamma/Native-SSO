@@ -284,3 +284,46 @@ func sessionCookie(r *http.Request) (string, bool) {
 	}
 	return cookie.Value, true
 }
+
+// endpointChangeFreshness is how recent a sign-in or step-up must be to change where an application sends tokens.
+const endpointChangeFreshness = 5 * time.Minute
+
+// sessionFreshForChanges reports whether the session signed in, or completed step-up, within the last few minutes.
+func sessionFreshForChanges(session domain.Session) bool {
+	recent := func(t time.Time) bool {
+		age := time.Since(t.UTC())
+		return !t.IsZero() && age >= 0 && age <= endpointChangeFreshness
+	}
+	if session.MFAAt != nil && recent(*session.MFAAt) {
+		return true
+	}
+	return recent(session.AuthenticatedAt)
+}
+
+// endpointProtection sets an application's protection level (FE-13). Changing it must itself pass the level the
+// application has now, so it cannot be lowered just before the change it was meant to stop.
+func (h *handler) endpointProtection(w http.ResponseWriter, r *http.Request) {
+	session, allowed, err := h.permission(r, "applications.write")
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	if !allowed || !validSessionCSRF(r, session) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	kind, id := r.FormValue("kind"), r.FormValue("id")
+	if err = h.backend.SetEndpointProtection(r.Context(), session.User.ID, kind, id, r.FormValue("level"), r.RemoteAddr); err != nil {
+		data, pageErr := h.applicationsData(r, session)
+		if pageErr != nil {
+			h.internalError(w, pageErr)
+			return
+		}
+		data.Error = err.Error()
+		w.WriteHeader(http.StatusBadRequest)
+		h.render(w, "applications.html", data)
+		return
+	}
+	h.flash(w, "Protection level saved")
+	http.Redirect(w, r, "/admin/applications", http.StatusSeeOther)
+}

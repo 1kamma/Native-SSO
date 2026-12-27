@@ -757,6 +757,11 @@ func (s *Store) UpdateOIDCClient(ctx context.Context, actorID, id, name string, 
 			return fmt.Errorf("invalid redirect URI %q", raw)
 		}
 	}
+	if existing, gerr := s.OIDCClient(ctx, id); gerr == nil && !sameStrings(existing.RedirectURIs, redirectURIs) {
+		if err := s.requireEndpointChange(ctx, actorID, domain.AppOIDC, id, "redirect URIs", remote); err != nil {
+			return err
+		}
+	}
 	encoded, err := json.Marshal(redirectURIs)
 	if err != nil {
 		return err

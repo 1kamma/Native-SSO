@@ -695,3 +695,9 @@ CREATE TABLE IF NOT EXISTS saml_sp_email_policy (
     verified_only BOOLEAN NOT NULL DEFAULT false
 );
 INSERT INTO nativesso_schema(version) VALUES (68) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS app_endpoint_protection (
+    kind TEXT NOT NULL, app_id TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('audit','stepup','rights')),
+    PRIMARY KEY (kind, app_id)
+);
+INSERT INTO nativesso_schema(version) VALUES (69) ON CONFLICT (version) DO NOTHING;

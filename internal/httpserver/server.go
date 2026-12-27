@@ -173,6 +173,8 @@ type Backend interface {
 	SCIMDeleteGroup(context.Context, string, string) error
 	Audit(context.Context, string, string, string, map[string]any) error
 	SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error
+	SetEndpointProtection(context.Context, string, string, string, string, string) error
+	EndpointProtections(context.Context) (map[string]string, error)
 	SetSAMLServiceProviderVerifiedEmailOnly(context.Context, string, string, bool, string) error
 	StageSAMLKey(context.Context, string, string, string) error
 	RotateSigningKey(context.Context, string, string, string) (string, error)
@@ -401,6 +403,7 @@ type page struct {
 	InspectedLDAPSource           *domain.LDAPSource
 	EditLDAPSource                *domain.LDAPSource
 	AccessPanels                  map[string]*accessPanel
+	EndpointProtection            map[string]string
 	NewLDAPSource                 *domain.LDAPSource
 	CreateSources                 []domain.LDAPSource
 	LDAPUserSamples               []string
@@ -500,7 +503,7 @@ type sessionKey struct{}
 func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
-		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "scopeChecked": func(c domain.OIDCClient, scope string) bool { return c.ScopeAllowed(scope) }, "ldapPresets": ldapsource.Presets}).ParseFS(assets, "templates/*.html")),
+		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "scopeChecked": func(c domain.OIDCClient, scope string) bool { return c.ScopeAllowed(scope) }, "ldapPresets": ldapsource.Presets, "endpointLevel": endpointLevel}).ParseFS(assets, "templates/*.html")),
 		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: ratelimit.New(),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
@@ -515,6 +518,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/saml/debug", h.samlDebugPage)
 	h.mux.HandleFunc("POST /admin/saml/debug", h.samlDebugControl)
 	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
+	h.mux.HandleFunc("POST /admin/applications/protection", h.endpointProtection)
 	h.mux.HandleFunc("POST /admin/saml/email-policy", h.samlEmailPolicy)
 	h.mux.HandleFunc("POST /admin/saml/update", h.samlUpdate)
 	h.mux.HandleFunc("POST /admin/saml/attributes", h.samlAttributes)
@@ -750,7 +754,7 @@ func (h *handler) loadSession(next http.Handler) http.Handler {
 						http.Redirect(w, r, stepUpURL(r.URL.RequestURI(), domain.AuthMFA), http.StatusSeeOther)
 						return
 					}
-					r = r.WithContext(store.WithActor(context.WithValue(r.Context(), sessionKey{}, session), store.Actor{UserID: session.User.ID}))
+					r = r.WithContext(store.WithFreshAuth(store.WithActor(context.WithValue(r.Context(), sessionKey{}, session), store.Actor{UserID: session.User.ID}), sessionFreshForChanges(session)))
 					if ss.IdleTimeoutMinutes > 0 {
 						h.setCookie(w, "nativesso_idle_hint", strconv.Itoa(ss.IdleTimeoutMinutes), time.Duration(ss.IdleTimeoutMinutes)*time.Minute, false)
 					}
@@ -1326,3 +1330,11 @@ func (h *handler) adminLanding(ctx context.Context, userID string) string {
 
 // selfServicePath is where ordinary users land: their own security settings.
 const selfServicePath = "/account/security"
+
+// endpointLevel is an application's endpoint protection level for the templates, "stepup" when none was set.
+func endpointLevel(levels map[string]string, kind, id string) string {
+	if level := levels[kind+":"+id]; level != "" {
+		return level
+	}
+	return "stepup"
+}
