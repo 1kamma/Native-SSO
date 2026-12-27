@@ -367,7 +367,17 @@ type ClaimMapping struct {
 	Value    string
 }
 
+// Assurance is how the session behind a token was opened, kept so that a refresh can be checked against what the
+// application requires now (FE-11). The zero value means unknown, as for tokens issued before it was recorded.
+type Assurance struct {
+	Known      bool
+	AuthMethod string
+	Source     string
+	MFAAt      *time.Time
+}
+
 type AuthorizationGrant struct {
+	Assurance     Assurance
 	User          User
 	ClientID      string
 	RedirectURI   string
@@ -379,6 +389,7 @@ type AuthorizationGrant struct {
 }
 
 type RefreshGrant struct {
+	Assurance Assurance
 	User      User
 	ClientID  string
 	Scope     string

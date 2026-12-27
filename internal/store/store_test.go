@@ -567,7 +567,7 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
 	digest := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
-	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid profile offline_access", "nonce", challenge, time.Unix(1_700_000_000, 0))
+	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid profile offline_access", "nonce", challenge, time.Unix(1_700_000_000, 0), domain.Assurance{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	if _, err = database.ConsumeAuthorizationCode(ctx, code, client.ID, client.RedirectURIs[0], verifier); err == nil {
 		t.Fatal("authorization code was reusable")
 	}
-	access, refresh, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope, time.Unix(1_700_000_000, 0))
+	access, refresh, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope, time.Unix(1_700_000_000, 0), domain.Assurance{})
 	if err != nil {
 		t.Fatal(err)
 	}

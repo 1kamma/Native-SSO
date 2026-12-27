@@ -245,9 +245,9 @@ type Backend interface {
 	ListOIDCClients(context.Context) ([]domain.OIDCClient, error)
 	OIDCClient(context.Context, string) (domain.OIDCClient, error)
 	AuthenticateOIDCClient(context.Context, string, string) (domain.OIDCClient, error)
-	CreateAuthorizationCode(context.Context, string, string, string, string, string, string, time.Time) (string, error)
+	CreateAuthorizationCode(context.Context, string, string, string, string, string, string, time.Time, domain.Assurance) (string, error)
 	ConsumeAuthorizationCode(context.Context, string, string, string, string) (domain.AuthorizationGrant, error)
-	IssueOIDCTokens(context.Context, string, string, string, time.Time) (string, string, error)
+	IssueOIDCTokens(context.Context, string, string, string, time.Time, domain.Assurance) (string, string, error)
 	RotateRefreshToken(context.Context, string, string) (domain.RefreshGrant, string, string, error)
 	UpdateOIDCClient(context.Context, string, string, string, []string, string) error
 	RotateOIDCClientSecret(context.Context, string, string, string) (string, error)

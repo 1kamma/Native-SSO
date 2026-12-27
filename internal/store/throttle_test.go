@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nativesso/internal/clientaddr"
+	"nativesso/internal/domain"
 )
 
 // M-2: LDAP and RADIUS failures were recorded with ip='service' and never counted toward the
@@ -145,7 +146,7 @@ func TestReusedAuthorizationCodeRevokesItsTokens(t *testing.T) {
 	verifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
 	digest := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
-	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid offline_access", "n", challenge, time.Now())
+	code, err := database.CreateAuthorizationCode(ctx, admin.ID, client.ID, client.RedirectURIs[0], "openid offline_access", "n", challenge, time.Now(), domain.Assurance{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestReusedAuthorizationCodeRevokesItsTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	access, _, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope, time.Now())
+	access, _, err := database.IssueOIDCTokens(ctx, admin.ID, client.ID, grant.Scope, time.Now(), domain.Assurance{})
 	if err != nil {
 		t.Fatal(err)
 	}

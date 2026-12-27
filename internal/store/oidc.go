@@ -216,7 +216,7 @@ func (s *Store) AuthenticateOIDCClient(ctx context.Context, id, secret string) (
 
 // CreateAuthorizationCode stores a single-use code. authTime is when the user
 // authenticated and is returned as the auth_time claim.
-func (s *Store) CreateAuthorizationCode(ctx context.Context, userID, clientID, redirectURI, scope, nonce, challenge string, authTime time.Time) (string, error) {
+func (s *Store) CreateAuthorizationCode(ctx context.Context, userID, clientID, redirectURI, scope, nonce, challenge string, authTime time.Time, assurance domain.Assurance) (string, error) {
 	code, err := randomToken(32)
 	if err != nil {
 		return "", err
@@ -232,6 +232,11 @@ func (s *Store) CreateAuthorizationCode(ctx context.Context, userID, clientID, r
 	}
 	if !authTime.IsZero() {
 		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_code_auth_time(code_hash,auth_time) VALUES($1,$2)`), digest[:], authTime.UTC()); err != nil {
+			return "", err
+		}
+	}
+	if assurance.Known {
+		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_code_assurance(code_hash,auth_method,source,mfa_at) VALUES($1,$2,$3,$4)`), digest[:], assurance.AuthMethod, assurance.Source, utcOrNil(assurance.MFAAt)); err != nil {
 			return "", err
 		}
 	}
@@ -268,6 +273,9 @@ func (s *Store) ConsumeAuthorizationCode(ctx context.Context, code, clientID, re
 	} else if err != sql.ErrNoRows {
 		return domain.AuthorizationGrant{}, err
 	}
+	if grant.Assurance, err = loadAssurance(ctx, tx, s, `SELECT auth_method,source,mfa_at FROM oidc_code_assurance WHERE code_hash=$1`, digest[:]); err != nil {
+		return domain.AuthorizationGrant{}, err
+	}
 	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM oidc_authorization_codes WHERE code_hash=$1`), digest[:])
 	if err != nil {
 		return domain.AuthorizationGrant{}, err
@@ -300,7 +308,7 @@ func (s *Store) revokeTokensOfReusedCode(ctx context.Context, codeHash []byte, c
 	_ = s.Audit(ctx, userID, "oidc.code_reuse_detected", "", map[string]any{"client_id": clientID})
 }
 
-func (s *Store) IssueOIDCTokens(ctx context.Context, userID, clientID, scope string, authTime time.Time) (string, string, error) {
+func (s *Store) IssueOIDCTokens(ctx context.Context, userID, clientID, scope string, authTime time.Time, assurance domain.Assurance) (string, string, error) {
 	access, err := randomToken(32)
 	if err != nil {
 		return "", "", err
@@ -331,6 +339,9 @@ func (s *Store) IssueOIDCTokens(ctx context.Context, userID, clientID, scope str
 				return "", "", err
 			}
 		}
+		if err = s.saveRefreshAssurance(ctx, tx, r[:], assurance); err != nil {
+			return "", "", err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return "", "", err
@@ -349,6 +360,11 @@ func (s *Store) RotateRefreshToken(ctx context.Context, token, clientID string) 
 		return domain.RefreshGrant{}, "", "", err
 	}
 	a, r := sha256.Sum256([]byte(newAccess)), sha256.Sum256([]byte(newRefresh))
+	// The application's sign-in requirement may have been raised since the token was issued (FE-11). This reads
+	// before the transaction opens: it holds the only connection of a SQLite database.
+	if err = s.checkRefreshAssurance(ctx, digest[:], clientID); err != nil {
+		return domain.RefreshGrant{}, "", "", err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.RefreshGrant{}, "", "", err
@@ -365,6 +381,9 @@ func (s *Store) RotateRefreshToken(ctx context.Context, token, clientID string) 
 		grant.AuthTime = at
 	} else if qerr != sql.ErrNoRows {
 		return domain.RefreshGrant{}, "", "", qerr
+	}
+	if grant.Assurance, err = loadAssurance(ctx, tx, s, `SELECT auth_method,source,mfa_at FROM oidc_refresh_assurance WHERE token_hash=$1`, digest[:]); err != nil {
+		return domain.RefreshGrant{}, "", "", err
 	}
 	result, err := tx.ExecContext(ctx, s.query(`DELETE FROM oidc_refresh_tokens WHERE token_hash=$1`), digest[:])
 	if err != nil {
@@ -384,6 +403,9 @@ func (s *Store) RotateRefreshToken(ctx context.Context, token, clientID string) 
 		if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO oidc_refresh_auth_time(token_hash,auth_time) VALUES($1,$2)`), r[:], grant.AuthTime.UTC()); err != nil {
 			return domain.RefreshGrant{}, "", "", err
 		}
+	}
+	if err = s.saveRefreshAssurance(ctx, tx, r[:], grant.Assurance); err != nil {
+		return domain.RefreshGrant{}, "", "", err
 	}
 	if err = tx.Commit(); err != nil {
 		return domain.RefreshGrant{}, "", "", err
@@ -818,5 +840,98 @@ func (s *Store) SetOIDCClientPKCEOptional(ctx context.Context, actorID, id strin
 		return err
 	}
 	_ = s.Audit(ctx, actorID, "oidc.client_pkce_changed", remote, map[string]any{"client_id": id, "pkce_required": !optional})
+	return nil
+}
+
+func utcOrNil(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC()
+}
+
+func loadAssurance(ctx context.Context, tx *sql.Tx, s *Store, query string, key []byte) (domain.Assurance, error) {
+	a := domain.Assurance{Known: true}
+	var mfa sql.NullTime
+	err := tx.QueryRowContext(ctx, s.query(query), key).Scan(&a.AuthMethod, &a.Source, &mfa)
+	if err == sql.ErrNoRows {
+		return domain.Assurance{}, nil
+	}
+	if err != nil {
+		return domain.Assurance{}, err
+	}
+	if mfa.Valid {
+		t := mfa.Time
+		a.MFAAt = &t
+	}
+	return a, nil
+}
+
+func (s *Store) saveRefreshAssurance(ctx context.Context, tx *sql.Tx, tokenHash []byte, a domain.Assurance) error {
+	if !a.Known {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, s.query(`INSERT INTO oidc_refresh_assurance(token_hash,auth_method,source,mfa_at) VALUES($1,$2,$3,$4)`), tokenHash, a.AuthMethod, a.Source, utcOrNil(a.MFAAt))
+	return err
+}
+
+// assuranceMeetsApp compares how a token's session was opened with the sign-in method and assurance the OIDC client
+// requires now. A token with no recorded assurance (issued before it was kept) cannot be evaluated and is allowed.
+func (s *Store) assuranceMeetsApp(ctx context.Context, userID, clientID string, a domain.Assurance) (bool, error) {
+	decision, err := s.CheckAppAccess(ctx, userID, domain.AppOIDC, clientID)
+	if err != nil {
+		return false, err
+	}
+	// Whether the user may still use the client at all is checked by the caller (tokenAccessAllowed).
+	if !a.Known {
+		return true, nil
+	}
+	if len(decision.Methods) > 0 {
+		ok := false
+		for _, m := range decision.Methods {
+			if m == a.Source || (m == "passkey" && a.AuthMethod == "passkey" && a.MFAAt != nil) {
+				ok = true
+			}
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	switch decision.Requirement {
+	case domain.AuthMFA:
+		return a.MFAAt != nil, nil
+	case domain.AuthPasskey:
+		return a.MFAAt != nil && a.AuthMethod == "passkey", nil
+	}
+	return true, nil
+}
+
+// checkRefreshAssurance refuses a refresh token whose session no longer satisfies the application. Unknown tokens
+// are left to the lookup that follows.
+func (s *Store) checkRefreshAssurance(ctx context.Context, tokenHash []byte, clientID string) error {
+	var userID, method, source string
+	var mfa sql.NullTime
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT t.user_id,COALESCE(a.auth_method,''),COALESCE(a.source,''),a.mfa_at FROM oidc_refresh_tokens t LEFT JOIN oidc_refresh_assurance a ON a.token_hash=t.token_hash WHERE t.token_hash=$1 AND t.client_id=$2`), tokenHash, clientID).Scan(&userID, &method, &source, &mfa)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	a := domain.Assurance{}
+	var known int
+	if qerr := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM oidc_refresh_assurance WHERE token_hash=$1`), tokenHash).Scan(&known); qerr != nil {
+		return qerr
+	}
+	if known > 0 {
+		a = domain.Assurance{Known: true, AuthMethod: method, Source: source}
+		if mfa.Valid {
+			t := mfa.Time
+			a.MFAAt = &t
+		}
+	}
+	if ok, cerr := s.assuranceMeetsApp(ctx, userID, clientID, a); cerr != nil || !ok {
+		return fmt.Errorf("invalid refresh token")
+	}
 	return nil
 }
