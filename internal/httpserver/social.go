@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -222,5 +223,14 @@ func (h *handler) socialDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) socialTest(w http.ResponseWriter, r *http.Request) {
-	h.socialAction(w, r, "Connection test passed", func(s domain.Session) error { return h.backend.TestSocialSource(r.Context(), r.FormValue("id")) })
+	start := time.Now()
+	h.socialAction(w, r, "Connection test passed", func(s domain.Session) error {
+		if !h.connectorAllow(s.User.ID) {
+			return fmt.Errorf("too many connection tests; wait a moment")
+		}
+		if err := h.backend.TestSocialSource(r.Context(), r.FormValue("id")); err != nil {
+			return errors.New(h.connectorFailure(r, start, "social.test", err))
+		}
+		return nil
+	})
 }

@@ -1,9 +1,11 @@
 package httpserver
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"nativesso/internal/domain"
 )
@@ -119,9 +121,16 @@ func (h *handler) provisioningSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) provisioningTest(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	h.provisioningAction(w, r, "", func(kind, id string) (*domain.AppSCIMPlan, string, error) {
+		if session, ok := currentSession(r); ok && !h.connectorAllow(session.User.ID) {
+			return nil, "", fmt.Errorf("too many connection tests; wait a moment")
+		}
 		msg, err := h.backend.TestAppSCIMTarget(r.Context(), kind, id)
-		return nil, msg, err
+		if err != nil {
+			return nil, "", errors.New(h.connectorFailure(r, start, "provisioning.test", err))
+		}
+		return nil, msg, nil
 	})
 }
 
