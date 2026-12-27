@@ -632,6 +632,10 @@ func (h *handler) emailTest(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
+	if !h.connectorTestAllowed(w, session) {
+		return
+	}
+	start := time.Now()
 	to := strings.TrimSpace(r.FormValue("to"))
 	cfg, _, err := h.effectiveSMTP(r.Context())
 	if err == nil && cfg.Host == "" {
@@ -648,7 +652,7 @@ func (h *handler) emailTest(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = h.backend.Audit(r.Context(), session.User.ID, "smtp.test_sent", r.RemoteAddr, map[string]any{"to": to, "ok": err == nil})
 	if err != nil {
-		data.Error = "Test message failed: " + err.Error()
+		data.Error = "Test message failed: " + h.connectorFailure(r, start, "smtp.test", err)
 		w.WriteHeader(http.StatusBadGateway)
 	} else {
 		data.SourceMessage = "Test message accepted by the relay for " + to + "."

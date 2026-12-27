@@ -3,6 +3,7 @@ package httpserver
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"nativesso/internal/domain"
 )
@@ -63,9 +64,13 @@ func (h *handler) scimSourceSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) scimSourceTest(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	h.scimAction(w, r, "Connection test passed", func(s domain.Session) error {
+		if !h.limiter.Allow("connector-test|"+s.User.ID, 10, 10.0/60) {
+			return fmt.Errorf("too many connection tests; wait a moment")
+		}
 		if _, _, err := h.backend.TestSCIMSource(r.Context(), r.FormValue("id")); err != nil {
-			return fmt.Errorf("connection test failed: %w", err)
+			return fmt.Errorf("connection test failed: %s", h.connectorFailure(r, start, "scim.test", err))
 		}
 		return nil
 	})

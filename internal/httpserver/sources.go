@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"nativesso/internal/domain"
 	"nativesso/internal/ldapsource"
@@ -135,6 +136,10 @@ func (h *handler) testRADIUSSource(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if !h.connectorTestAllowed(w, session) {
+		return
+	}
+	start := time.Now()
 	source, err := h.backend.RADIUSSource(r.Context(), r.FormValue("source_id"))
 	if err != nil {
 		h.renderSourcesError(w, r, session, "RADIUS source not found")
@@ -144,7 +149,7 @@ func (h *handler) testRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	err = radiussource.Authenticate(source, username, r.FormValue("password"))
 	status := "Access-Accept received for " + username
 	if err != nil {
-		status = err.Error()
+		status = h.connectorFailure(r, start, "radius.test", err)
 	}
 	_ = h.backend.RecordRADIUSSourceTest(r.Context(), session.User.ID, source.ID, status, r.RemoteAddr)
 	if err != nil {
@@ -282,6 +287,10 @@ func (h *handler) inspectLDAPSource(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if !h.connectorTestAllowed(w, session) {
+		return
+	}
+	start := time.Now()
 	source, err := h.backend.LDAPSource(r.Context(), r.FormValue("source_id"))
 	if err != nil {
 		h.renderSourcesError(w, r, session, "LDAP source not found")
@@ -290,7 +299,7 @@ func (h *handler) inspectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	inspection, err := ldapsource.Inspect(source)
 	status := "trusted connection and searches succeeded"
 	if err != nil {
-		status = err.Error()
+		status = h.connectorFailure(r, start, "ldap.inspect", err)
 		_ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, status, r.RemoteAddr)
 		h.renderSourcesError(w, r, session, status)
 		return
@@ -322,10 +331,14 @@ func (h *handler) detectLDAPSource(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if !h.connectorTestAllowed(w, session) {
+		return
+	}
+	start := time.Now()
 	id := r.FormValue("source_id")
 	notes, err := h.backend.DetectLDAPSource(r.Context(), session.User.ID, id, r.RemoteAddr)
 	if err != nil {
-		h.renderSourcesError(w, r, session, err.Error())
+		h.renderSourcesError(w, r, session, h.connectorFailure(r, start, "ldap.detect", err))
 		return
 	}
 	h.flash(w, "Detected from the directory: "+strings.Join(notes, "; ")+". Review the settings below.")
@@ -350,6 +363,10 @@ func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if !h.connectorTestAllowed(w, session) {
+		return
+	}
+	start := time.Now()
 	source, err := h.backend.LDAPSource(r.Context(), r.FormValue("source_id"))
 	if err != nil {
 		h.renderSourcesError(w, r, session, "LDAP source not found")
@@ -357,8 +374,9 @@ func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot, err := ldapsource.Fetch(source)
 	if err != nil {
-		_ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, err.Error(), r.RemoteAddr)
-		h.renderSourcesError(w, r, session, err.Error())
+		problem := h.connectorFailure(r, start, "ldap.sync", err)
+		_ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, problem, r.RemoteAddr)
+		h.renderSourcesError(w, r, session, problem)
 		return
 	}
 	if err = h.backend.SyncLDAPSource(r.Context(), session.User.ID, source.ID, snapshot, r.RemoteAddr); err != nil {
@@ -391,6 +409,12 @@ func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusForbidden, "insufficient_scope", "ldap.manage or sources.sync is required")
 		return
 	}
+	if !h.limiter.Allow("connector-test|"+account.ID, 10, 10.0/60) {
+		w.Header().Set("Retry-After", "30")
+		oauthError(w, http.StatusTooManyRequests, "rate_limited", "too many synchronizations; wait a moment")
+		return
+	}
+	start := time.Now()
 	// Audit rows reference users, so a service account is named in the request details instead of as the actor
 	// (an account id as actor_id fails the foreign key and loses the row). The sync runs under the account's own
 	// rights, not as a trusted job.
@@ -403,8 +427,9 @@ func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot, err := ldapsource.Fetch(source)
 	if err != nil {
-		_ = h.backend.RecordLDAPSourceInspection(ctx, "", source.ID, 0, 0, err.Error(), r.RemoteAddr)
-		writeObject(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		problem := h.connectorFailure(r, start, "ldap.sync", err)
+		_ = h.backend.RecordLDAPSourceInspection(ctx, "", source.ID, 0, 0, problem, r.RemoteAddr)
+		writeObject(w, http.StatusBadGateway, map[string]any{"error": problem})
 		return
 	}
 	if err = h.backend.SyncLDAPSource(ctx, "", source.ID, snapshot, r.RemoteAddr); err != nil {
