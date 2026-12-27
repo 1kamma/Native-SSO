@@ -421,10 +421,22 @@ func TestOIDCPromptNoneAndMaxAge(t *testing.T) {
 	// prompt=login sends the user to sign in again, without the prompt in next. The session is not ended by that
 	// GET (any page could otherwise sign the user out); a successful sign-in replaces it.
 	params = f.authorizeParams("openid")
+	time.Sleep(1100 * time.Millisecond) // marker resolution is one second
 	params.Set("prompt", "login")
 	resp, loc := f.authorizeRedirect(params)
-	if resp.StatusCode != http.StatusSeeOther || loc.Path != "/login" || strings.Contains(loc.Query().Get("next"), "prompt") {
+	if resp.StatusCode != http.StatusSeeOther || loc.Path != "/login" || !strings.Contains(loc.Query().Get("next"), "login_after=") {
 		t.Fatalf("prompt=login: %d %v", resp.StatusCode, loc)
+	}
+	// FE-7: the old session cannot use the return URL: it is sent to sign in again
+	nextURL, _ := url.Parse(loc.Query().Get("next"))
+	if _, again := f.authorizeRedirect(nextURL.Query()); again.Path != "/login" {
+		t.Fatalf("a stale session used the return URL: %v", again)
+	}
+	// a forged marker is no better
+	forged := nextURL.Query()
+	forged.Set("login_after", "1.AAAA")
+	if _, again := f.authorizeRedirect(forged); again.Path != "/login" {
+		t.Fatalf("a forged marker was accepted: %v", again)
 	}
 	// the session is still there until the user signs in again
 	if _, loc = f.authorizeRedirect(f.authorizeParams("openid")); loc.Path == "/login" {
@@ -444,7 +456,7 @@ func TestOIDCPromptNoneAndMaxAge(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	params = f.authorizeParams("openid")
 	params.Set("max_age", "0")
-	if _, loc = f.authorizeRedirect(params); loc.Path != "/login" || strings.Contains(loc.Query().Get("next"), "max_age") {
+	if _, loc = f.authorizeRedirect(params); loc.Path != "/login" || !strings.Contains(loc.Query().Get("next"), "max_age") {
 		t.Fatalf("max_age: %v", loc)
 	}
 }

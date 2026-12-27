@@ -103,7 +103,14 @@ func originalPath(r *http.Request) string {
 func cleanHeader(v string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(v) }
 
 func (h *handler) setIdentityHeaders(header http.Header, user domain.User, groups []string) {
-	joined := cleanHeader(strings.Join(groups, ","))
+	// The header is a comma-separated list: a group whose name contains a comma would inject further groups.
+	safe := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if !strings.ContainsAny(g, ",\r\n") {
+			safe = append(safe, g)
+		}
+	}
+	joined := cleanHeader(strings.Join(safe, ","))
 	for prefix, name := range map[string]string{"X-NativeSSO-User": user.Username, "X-NativeSSO-Email": user.Email, "X-NativeSSO-Name": user.DisplayName, "X-NativeSSO-Uid": user.ID, "Remote-User": user.Username, "Remote-Email": user.Email, "Remote-Name": user.DisplayName} {
 		header.Set(prefix, cleanHeader(name))
 	}
@@ -114,7 +121,10 @@ func (h *handler) setIdentityHeaders(header http.Header, user domain.User, group
 func stripIdentityHeaders(header http.Header) {
 	for name := range header {
 		lower := strings.ToLower(name)
-		if strings.HasPrefix(lower, "x-nativesso-") || strings.HasPrefix(lower, "remote-") {
+		if strings.HasPrefix(lower, "x-nativesso-") || strings.HasPrefix(lower, "remote-") || strings.HasPrefix(lower, "x-forwarded-user") ||
+			strings.HasPrefix(lower, "x-forwarded-email") || strings.HasPrefix(lower, "x-forwarded-preferred-username") ||
+			strings.HasPrefix(lower, "x-forwarded-groups") || strings.HasPrefix(lower, "x-auth-request-") ||
+			strings.HasPrefix(lower, "x-remote-") || strings.HasPrefix(lower, "x-webauth-") || lower == "x-authentik-username" {
 			header.Del(name)
 		}
 	}
@@ -146,6 +156,20 @@ func (h *handler) proxySession(r *http.Request, app domain.ProxyApp) (domain.Use
 		return domain.User{}, false
 	}
 	return user, true
+}
+
+// proxyAllowed reports whether the signed-in user may still use the application, including the sign-in method and
+// assurance it currently requires (FE-11).
+func (h *handler) proxyAllowed(r *http.Request, app domain.ProxyApp, user domain.User) (bool, error) {
+	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
+	if err != nil || !allowed {
+		return false, err
+	}
+	value, found := h.outpostCookieValue(r, app, outpostCookie)
+	if !found {
+		return false, nil
+	}
+	return h.backend.ProxySessionMeetsAccess(r.Context(), value, app, user.ID)
 }
 
 func (h *handler) outpostCookie(w http.ResponseWriter, app domain.ProxyApp, name, value string, lifetime time.Duration) {
@@ -211,7 +235,7 @@ func (h *handler) forwardAuth(w http.ResponseWriter, r *http.Request, nginx bool
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
+	allowed, err := h.proxyAllowed(r, app, user)
 	if err != nil {
 		h.internalError(w, err)
 		return
@@ -355,7 +379,7 @@ func (h *handler) serveProxy(w http.ResponseWriter, r *http.Request, app domain.
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	allowed, err := h.backend.ProxyUserAllowed(r.Context(), app, user.ID)
+	allowed, err := h.proxyAllowed(r, app, user)
 	if err != nil {
 		h.internalError(w, err)
 		return

@@ -52,6 +52,9 @@ func (s *Store) CreateAuthenticationPolicy(ctx context.Context, actorID string, 
 	if policy.MaxAgeMinutes < 1 || policy.MaxAgeMinutes > 1440 {
 		return domain.AuthenticationPolicy{}, fmt.Errorf("MFA maximum age must be between 1 and 1440 minutes")
 	}
+	if err := s.requirePolicySubject(ctx, policy.SubjectKind, policy.SubjectValue); err != nil {
+		return domain.AuthenticationPolicy{}, err
+	}
 	id, err := randomUUID()
 	if err != nil {
 		return domain.AuthenticationPolicy{}, err
@@ -66,7 +69,27 @@ func (s *Store) CreateAuthenticationPolicy(ctx context.Context, actorID string, 
 	return policy, nil
 }
 
+// requirePolicySubject keeps a policy about administrators, or about holders of a permission, in the hands of
+// someone who is an administrator or holds that permission: a delegate could otherwise switch off the MFA
+// requirement that protects people more privileged than themselves.
+func (s *Store) requirePolicySubject(ctx context.Context, kind, value string) error {
+	switch kind {
+	case "administrator":
+		return s.requireAdminActor(ctx)
+	case "permission":
+		return s.requireCoversPermissions(ctx, []string{value})
+	}
+	return nil
+}
+
 func (s *Store) SetAuthenticationPolicyActive(ctx context.Context, actorID, id string, active bool, remote string) error {
+	var kind, value string
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT subject_kind,subject_value FROM authentication_policies WHERE id=$1`), id).Scan(&kind, &value); err != nil {
+		return fmt.Errorf("authentication policy not found")
+	}
+	if err := s.requirePolicySubject(ctx, kind, value); err != nil {
+		return err
+	}
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE authentication_policies SET active=$1 WHERE id=$2`), active, id)
 	if err != nil {
 		return err

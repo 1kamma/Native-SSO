@@ -24,6 +24,10 @@ func limitFor(r *http.Request) (limitClass, bool) {
 		return limitClass{"recovery", 20, 0.1}, r.Method == http.MethodPost
 	case strings.HasPrefix(p, outpostPrefix+"start"), strings.HasPrefix(p, "/login/social/"), strings.HasPrefix(p, "/login/saml/"):
 		return limitClass{"login-start", 60, 1}, true
+	case p == "/login" || p == "/login/mfa" || p == "/login/challenge" || p == "/step-up/totp" || p == "/login/passkey/finish":
+		// Credential guesses. The database budgets are the real limit; this keeps a flood from costing an Argon2 run
+		// or an audit row per request.
+		return limitClass{"credential", 60, 1}, r.Method == http.MethodPost
 	case p == "/login/passkey/begin":
 		return limitClass{"passkey", 30, 0.5}, true
 	case strings.HasPrefix(p, "/pki/crl/"), strings.HasPrefix(p, "/pki/ocsp/"):
@@ -41,7 +45,12 @@ func limitFor(r *http.Request) (limitClass, bool) {
 func (h *handler) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if class, ok := limitFor(r); ok {
-			if !h.limiter.Allow(class.name+"|"+ratelimit.ClientKey(r.RemoteAddr), class.burst, class.rate) {
+			allowed := h.limiter.Allow(class.name+"|"+ratelimit.ClientKey(r.RemoteAddr), class.burst, class.rate)
+			// A coarser per-/48 bucket (64 times the capacity) stops a holder of many /64s from rotating past the limit.
+			if coarse := ratelimit.CoarseKey(r.RemoteAddr); allowed && coarse != "" {
+				allowed = h.limiter.Allow(class.name+"|"+coarse, class.burst*64, class.rate*64)
+			}
+			if !allowed {
 				w.Header().Set("Retry-After", "30")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return

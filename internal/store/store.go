@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -19,7 +20,6 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 	"nativesso/internal/domain"
-	"nativesso/internal/ldapsource"
 	"nativesso/internal/password"
 	"nativesso/internal/radiussource"
 )
@@ -88,8 +88,8 @@ func Open(ctx context.Context, dialect, databaseURL string) (*Store, error) {
 
 // restrictSQLiteFiles makes the database file readable by its owner only: it holds password hashes and,
 // until every secret is encrypted, signing keys. SQLite gives the -wal and -shm files the same mode.
-func restrictSQLiteFiles(url string) {
-	path := strings.TrimPrefix(url, "file:")
+func restrictSQLiteFiles(dsn string) {
+	path := strings.TrimPrefix(dsn, "file:")
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
@@ -100,11 +100,17 @@ func restrictSQLiteFiles(url string) {
 			return
 		}
 	}
+	// The driver sees the unescaped path, so that is the file to protect (CR-17).
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = decoded
+	}
 	if path == "" || path == ":memory:" {
 		return
 	}
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Chmod(path+suffix, 0o600)
+		if err := os.Chmod(path+suffix, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("cannot restrict the database file to its owner; it may be readable by others", "file", path+suffix, "error", err)
+		}
 	}
 }
 
@@ -297,14 +303,17 @@ func (s *Store) Authenticate(ctx context.Context, username, rawPassword string) 
 	// Non-web callers (LDAP, RADIUS, account re-verification) share one failure
 	// budget per username, so guessing there cannot bypass the web lockout.
 	remote := remoteFrom(ctx)
-	if blocked, berr := s.serviceLoginBlocked(ctx, username, remote); berr != nil || blocked {
+	// The attempt is reserved before the password is checked, so concurrent guesses cannot all slip under the limit.
+	wait, reservation, berr := s.reserveService(ctx, username, remote)
+	if berr != nil || wait > 0 {
 		return domain.User{}, fmt.Errorf("invalid credentials")
 	}
 	user, challenge, err := s.AuthenticateInteractive(ctx, username, rawPassword)
 	if err != nil {
-		s.recordServiceFailure(ctx, username, remote)
+		reservation.Fail()
 		return domain.User{}, err
 	}
+	reservation.Release()
 	// Non-interactive callers (LDAP and RADIUS server roles, APIs) cannot answer a challenge.
 	if challenge != nil {
 		return domain.User{}, fmt.Errorf("invalid credentials")
@@ -367,7 +376,7 @@ func (s *Store) authenticateInteractive(ctx context.Context, username, rawPasswo
 	source, sourceErr := s.ExternalLDAPSourceForUser(ctx, user.ID)
 	if sourceErr == nil {
 		password.Verify(s.dummyHash, rawPassword)
-		if source.Active && ldapsource.Authenticate(source, user.Username, rawPassword) == nil {
+		if source.Active && s.authenticateLinkedLDAP(ctx, source, user.ID, rawPassword) {
 			return user, nil, nil
 		}
 		return domain.User{}, nil, fmt.Errorf("invalid credentials")
@@ -583,6 +592,16 @@ func (s *Store) ListUsers(ctx context.Context) ([]domain.User, error) {
 func (s *Store) CreateUser(ctx context.Context, actorID, username, email, displayName, rawPassword, remote string) error {
 	if username == "" || displayName == "" {
 		return fmt.Errorf("username and display name are required")
+	}
+	if taken, takenErr := emailTakenByOther(ctx, s.db, s, email, ""); takenErr != nil {
+		return takenErr
+	} else if taken {
+		return fmt.Errorf("email address %q is already used by another account", email)
+	}
+	if taken, takenErr := nameTaken(ctx, s.db, "users", "username", username, ""); takenErr != nil {
+		return takenErr
+	} else if taken {
+		return fmt.Errorf("a user with a name that looks the same already exists")
 	}
 	hash, err := password.Hash(rawPassword)
 	if err != nil {

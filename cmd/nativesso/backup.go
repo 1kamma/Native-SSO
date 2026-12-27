@@ -270,14 +270,29 @@ func postgresTool(ctx context.Context, tool, dsn string, args ...string) (*exec.
 	return cmd, nil
 }
 
+// withoutNativeSSOEnv is the environment for child tools: NATIVESSO_* (the encryption key, admin password, ...) is never
+// handed to them (CR-18).
+func withoutNativeSSOEnv() []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "NATIVESSO_") {
+			env = append(env, entry)
+		}
+	}
+	return env
+}
+
 func verifyPostgres(ctx context.Context, path string) (int, error) {
 	// Stream every archive entry before inspecting just the schema ledger.
 	cmd := exec.CommandContext(ctx, "pg_restore", "--file=-", "--", path)
+	cmd.Env = withoutNativeSSOEnv()
 	cmd.Stdout = io.Discard
 	if err := cmd.Run(); err != nil {
 		return 0, fmt.Errorf("unreadable PostgreSQL archive: %w", err)
 	}
-	out, err := exec.CommandContext(ctx, "pg_restore", "--file=-", "--data-only", "--table=nativesso_schema", "--", path).Output()
+	schemaCmd := exec.CommandContext(ctx, "pg_restore", "--file=-", "--data-only", "--table=nativesso_schema", "--", path)
+	schemaCmd.Env = withoutNativeSSOEnv()
+	out, err := schemaCmd.Output()
 	if err != nil {
 		return 0, err
 	}

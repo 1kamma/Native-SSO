@@ -17,9 +17,10 @@ type Setting struct{ Key, Value, Comment string }
 // already sets (even to a different value) is never touched.
 //
 //	ldapInstalled, radiusInstalled: the systemd unit for that role exists, so the role is running and must stay enabled.
-//	insecureDatabase: the PostgreSQL URL would now be refused (remote host, no TLS), so the override is set until the
-//	operator fixes the URL.
-func UpgradeSettings(ldapInstalled, radiusInstalled, insecureDatabase bool) []Setting {
+//
+// It never adds NATIVESSO_DATABASE_ALLOW_INSECURE: that opt-in is the operator's decision alone (CR-1), and the
+// upgrade runs as root on every start.
+func UpgradeSettings(ldapInstalled, radiusInstalled bool) []Setting {
 	b := func(v bool) string {
 		if v {
 			return "true"
@@ -30,9 +31,6 @@ func UpgradeSettings(ldapInstalled, radiusInstalled, insecureDatabase bool) []Se
 		{"NATIVESSO_LDAP_ENABLED", b(ldapInstalled), "The built-in LDAP server starts only when this is true (set from whether its service is installed)."},
 		{"NATIVESSO_RADIUS_ENABLED", b(radiusInstalled), "The built-in RADIUS server starts only when this is true (set from whether its service is installed)."},
 		{"NATIVESSO_ALLOW_PRIVATE_EGRESS", "false", "Outbound calls to webhooks, identity providers, SCIM and signing services may no longer reach loopback or private networks (earlier releases allowed loopback). Set true if any of yours are on localhost or an internal network."},
-	}
-	if insecureDatabase {
-		settings = append(settings, Setting{"NATIVESSO_DATABASE_ALLOW_INSECURE", "true", "ADDED BY UPGRADE: the PostgreSQL connection to another host is not encrypted. Add sslmode=verify-full to NATIVESSO_DATABASE_URL, then set this to false."})
 	}
 	return settings
 }

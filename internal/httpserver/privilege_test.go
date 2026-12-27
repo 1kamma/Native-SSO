@@ -134,6 +134,30 @@ func TestSavedSecretIsNotReusedForAnotherDestination(t *testing.T) {
 	}
 }
 
+// FE-8: newly granting the groups scope releases directory data and needs users.read.
+func TestGroupsScopeNeedsUsersRead(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	if err := f.db.SetOIDCClientScopes(ctx, admin.ID, f.clientID, []string{"profile", "email"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.db.CreateUser(ctx, admin.ID, "app", "app@example.com", "app", "app original password", "")
+	grant(t, f, "app", "applications.read", "applications.write")
+	u := f.asUser("app", "app original password")
+	_, pg := u.page("/account/security")
+	csrf := u.hidden(pg, "csrf")
+	form := func(scopes ...string) url.Values {
+		return url.Values{"csrf": {csrf}, "client_id": {f.clientID}, "action": {"scopes"}, "scope": scopes}
+	}
+	if resp, body := u.postForm("/admin/applications/manage", form("profile", "email", "groups"), false); resp.StatusCode == http.StatusSeeOther {
+		t.Errorf("groups scope granted without users.read: %s", body)
+	}
+	if resp, _ := u.postForm("/admin/applications/manage", form("profile"), false); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("an ordinary scope change was refused: %d", resp.StatusCode)
+	}
+}
+
 // S-6: a claim mapping that releases directory data needs users.read, not just applications.write.
 func TestDirectoryClaimMappingsNeedUsersRead(t *testing.T) {
 	f := newOIDCFixture(t)

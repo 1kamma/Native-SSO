@@ -27,7 +27,7 @@ func (h *handler) setSAMLStateCookie(w http.ResponseWriter, value string, lifeti
 	if secure {
 		site = http.SameSiteNoneMode
 	}
-	http.SetCookie(w, &http.Cookie{Name: samlStateCookie, Value: value, Path: "/saml/sp/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: secure, HttpOnly: true, SameSite: site})
+	http.SetCookie(w, &http.Cookie{Name: samlStateCookie, Value: value, Path: "/", MaxAge: int(lifetime.Seconds()), Expires: time.Now().Add(lifetime), Secure: secure, HttpOnly: true, SameSite: site})
 }
 
 func (h *handler) beginSAMLSource(w http.ResponseWriter, r *http.Request, sourceID, linkUserID, next, failTo string) {

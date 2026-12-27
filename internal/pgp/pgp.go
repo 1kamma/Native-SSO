@@ -221,7 +221,37 @@ func Parse(text string) ([]KeyInfo, error) {
 	return out, nil
 }
 
+// stripThirdParty drops certifications made by other keys. They cannot be verified here (the certifier's key is not
+// at hand), and an attacker can attach thousands of them to someone else's key to bloat it (the SKS flooding attack).
+// Self-signatures, subkey bindings and the key's own revocations are kept.
+func stripThirdParty(e *openpgp.Entity) {
+	own := func(sig *packet.Signature) bool {
+		if sig == nil {
+			return false
+		}
+		if sig.IssuerKeyId != nil {
+			return *sig.IssuerKeyId == e.PrimaryKey.KeyId
+		}
+		return len(sig.IssuerFingerprint) > 0 && bytes.Equal(sig.IssuerFingerprint, e.PrimaryKey.Fingerprint)
+	}
+	keep := func(sigs []*packet.Signature) []*packet.Signature {
+		var out []*packet.Signature
+		for _, sig := range sigs {
+			if own(sig) {
+				out = append(out, sig)
+			}
+		}
+		return out
+	}
+	for _, id := range e.Identities {
+		id.Signatures = keep(id.Signatures)
+	}
+	e.Signatures = keep(e.Signatures)
+	e.Revocations = keep(e.Revocations)
+}
+
 func describe(e *openpgp.Entity) (KeyInfo, error) {
+	stripThirdParty(e)
 	pk := e.PrimaryKey
 	info := KeyInfo{Fingerprint: strings.ToUpper(fmt.Sprintf("%x", pk.Fingerprint)), KeyID: pk.KeyIdString(), Created: pk.CreationTime, Revoked: e.Revoked(time.Now()), Subkeys: len(e.Subkeys), Algo: algoName(pk)}
 	if bits, err := pk.BitLength(); err == nil {

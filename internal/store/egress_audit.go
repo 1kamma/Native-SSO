@@ -47,6 +47,7 @@ func (s *Store) PrivateEgressTargets(ctx context.Context) []string {
 		}
 	}
 	collect(`SELECT id,name,base_url FROM scim_sources WHERE active=true`, "SCIM source", 2, nil)
+	collect(`SELECT app_kind||':'||app_id,app_kind||':'||app_id,base_url FROM app_scim_targets WHERE enabled=true`, "application SCIM target", 2, nil)
 	collect(`SELECT id,name,issuer FROM social_sources WHERE active=true`, "social source", 2, nil)
 	collect(`SELECT ca_id,ca_id,url FROM pki_ca_external`, "CA signing service", 2, nil)
 	collect(`SELECT id,name,target FROM notification_rules WHERE active=true AND channel='webhook'`, "webhook rule", 2, func(id, v string) string { return s.openTarget("Webhook rule target:"+id, v) })

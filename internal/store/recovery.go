@@ -108,6 +108,11 @@ func (s *Store) PasswordResetTokenValid(ctx context.Context, token string) bool 
 // sessions and OIDC tokens, and burns every outstanding reset link. MFA is not
 // bypassed: the next sign-in still asks for the second factor.
 func (s *Store) ResetPasswordWithToken(ctx context.Context, token, newPassword, remote string) error {
+	// Look the token up before the expensive hash: an invalid link must not cost a 64 MiB Argon2 run. The same
+	// checks run again inside the transaction below.
+	if !s.PasswordResetTokenValid(ctx, token) {
+		return fmt.Errorf("this reset link is invalid or has expired")
+	}
 	hash, err := password.Hash(newPassword)
 	if err != nil {
 		return err

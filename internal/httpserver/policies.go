@@ -9,6 +9,7 @@ import (
 
 	"nativesso/internal/domain"
 	"nativesso/internal/passkey"
+	"nativesso/internal/store"
 )
 
 func (h *handler) enforceAuthenticationPolicies(next http.Handler) http.Handler {
@@ -189,7 +190,7 @@ func (h *handler) beginStepUpPasskey(w http.ResponseWriter, r *http.Request) {
 		allowed = append(allowed, credential.ID)
 	}
 	next := safeNext(r.FormValue("next"))
-	challenge, err := h.backend.CreatePasskeyChallenge(r.Context(), session.User.ID, "authentication", next, 5*time.Minute)
+	challenge, err := h.backend.CreatePasskeyChallenge(r.Context(), session.User.ID, store.CeremonyStepUp, next, 5*time.Minute)
 	if err != nil {
 		h.internalError(w, err)
 		return
@@ -214,7 +215,7 @@ func (h *handler) finishStepUpPasskey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Passkey verification failed.", http.StatusBadRequest)
 		return
 	}
-	owner, next, err := h.backend.PasskeyChallenge(r.Context(), assertion.Challenge, "authentication")
+	owner, next, err := h.backend.PasskeyChallenge(r.Context(), assertion.Challenge, store.CeremonyStepUp)
 	if err != nil || owner.ID != session.User.ID {
 		http.Error(w, "Passkey challenge expired.", http.StatusBadRequest)
 		return

@@ -102,7 +102,16 @@ func (s *Store) DeleteSCIMSource(ctx context.Context, actorID, id, remote string
 		users = append(users, u)
 	}
 	rows.Close()
+	disabled := 0
 	for _, u := range users {
+		// Deleting a source must not be a way to lock out administrators or accounts the actor outranks: those are
+		// only unlinked and stay as they are.
+		if admin, aerr := effectiveAdminTx(ctx, tx, s, u); aerr != nil {
+			return aerr
+		} else if admin || s.requireAffectsUser(ctx, u) != nil {
+			continue
+		}
+		disabled++
 		if _, err = tx.ExecContext(ctx, s.query(`UPDATE users SET active=false,updated_at=CURRENT_TIMESTAMP WHERE id=$1`), u); err != nil {
 			return err
 		}
@@ -120,7 +129,7 @@ func (s *Store) DeleteSCIMSource(ctx context.Context, actorID, id, remote string
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return s.Audit(ctx, actorID, "scim_source.deleted", remote, map[string]any{"source_id": id, "disabled_users": len(users)})
+	return s.Audit(ctx, actorID, "scim_source.deleted", remote, map[string]any{"source_id": id, "disabled_users": disabled, "linked_users": len(users)})
 }
 
 // RecordSCIMSourceStatus stores the outcome of a test or synchronization.
@@ -142,6 +151,10 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 	// confer administrator rights unless an administrator started the run, and never deletes a group that carries
 	// role grants.
 	adminInitiated, err := s.syncAdminInitiated(ctx)
+	if err != nil {
+		return "", err
+	}
+	delegateInitiated, err := s.syncDelegateInitiated(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -334,6 +347,14 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 			if grants > 0 {
 				events = append(events, map[string]any{"source_id": sourceID, "group_id": groupID})
 				continue // membership of an administrator group changes only when an administrator runs the synchronization
+			}
+			if delegateInitiated {
+				if carries, cerr := groupCarriesRole(ctx, s, tx, groupID); cerr != nil {
+					return "", cerr
+				} else if carries {
+					events = append(events, map[string]any{"source_id": sourceID, "group_id": groupID, "reason": "carries roles"})
+					continue // a delegate's run does not change who holds a role through the directory
+				}
 			}
 		}
 		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM group_memberships WHERE group_id=$1`), groupID); err != nil {

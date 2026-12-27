@@ -39,6 +39,9 @@ func blocked(ip netip.Addr, allowPrivate bool) bool {
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
 		return true
 	}
+	if metadataAddrs[ip] || siteLocal.Contains(ip) {
+		return true
+	}
 	if allowPrivate {
 		return false
 	}
@@ -50,6 +53,17 @@ func blocked(ip netip.Addr, allowPrivate bool) bool {
 // RefusedWithoutPrivateEgress reports whether a call to addr is refused when NATIVESSO_ALLOW_PRIVATE_EGRESS is not set:
 // loopback, private and shared addresses, those the filter never allows, and IPv6 forms that embed one of them.
 func RefusedWithoutPrivateEgress(addr netip.Addr) bool { return blocked(addr, false) }
+
+// metadataAddrs are cloud metadata endpoints outside the link-local ranges. They are refused even when private
+// egress is allowed.
+var metadataAddrs = map[netip.Addr]bool{
+	netip.MustParseAddr("fd00:ec2::254"):   true, // AWS IMDS over IPv6
+	netip.MustParseAddr("100.100.100.200"): true, // Alibaba
+	netip.MustParseAddr("168.63.129.16"):   true, // Azure WireServer
+	netip.MustParseAddr("192.0.0.192"):     true, // Oracle
+}
+
+var siteLocal = netip.MustParsePrefix("fec0::/10")
 
 var (
 	nat64  = netip.MustParsePrefix("64:ff9b::/96")

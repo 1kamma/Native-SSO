@@ -223,13 +223,20 @@ func (s *Store) missingUser(ctx context.Context, tx *sql.Tx, sourceID, userID st
 		err = fmt.Errorf("this user is not on the list of users missing from the directory")
 		return
 	}
-	err = tx.QueryRowContext(ctx, s.query(`SELECT username,active,is_admin FROM users WHERE id=$1`), userID).Scan(&username, &active, &admin)
+	if err = tx.QueryRowContext(ctx, s.query(`SELECT username,active FROM users WHERE id=$1`), userID).Scan(&username, &active); err != nil {
+		return
+	}
+	// An administrator through an admin group counts, not just the is_admin flag.
+	admin, err = effectiveAdminTx(ctx, tx, s, userID)
 	return
 }
 
 // DisableMissingLDAPUser disables the account of a user that has disappeared from the directory, for example
 // one the safety check held back. The user is enabled again by a later synchronization that finds them.
 func (s *Store) DisableMissingLDAPUser(ctx context.Context, actorID, sourceID, userID, remote string) error {
+	if err := s.requireAffectsUser(ctx, userID); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -307,6 +314,9 @@ func (s *Store) DismissMissingLDAPUser(ctx context.Context, actorID, sourceID, u
 
 // DeleteMissingLDAPUser removes the account of a user that is gone from the directory and already disabled.
 func (s *Store) DeleteMissingLDAPUser(ctx context.Context, actorID, sourceID, userID, remote string) error {
+	if err := s.requireAffectsUser(ctx, userID); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

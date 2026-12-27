@@ -77,6 +77,14 @@ func (s *Store) CreateRADIUSClient(ctx context.Context, actorID, name, network s
 	if !allowPAP && !allowAccounting {
 		return domain.RADIUSClient{}, "", fmt.Errorf("enable PAP or accounting")
 	}
+	// Policy and challenge lookups match client names case-insensitively, so "VPN" and "vpn" must not coexist.
+	var clash int
+	if err = s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM radius_clients WHERE lower(name)=lower($1)`), name).Scan(&clash); err != nil {
+		return domain.RADIUSClient{}, "", err
+	}
+	if clash != 0 {
+		return domain.RADIUSClient{}, "", fmt.Errorf("a RADIUS client with that name already exists")
+	}
 	id, err := randomUUID()
 	if err != nil {
 		return domain.RADIUSClient{}, "", err

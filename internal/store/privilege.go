@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -261,6 +262,41 @@ func (s *Store) sourceLinksAdministrator(ctx context.Context, table, sourceID st
 	return false, nil
 }
 
+// requireCoversSourceUsers refuses unless the actor holds at least the rights of every account linked through table
+// (external_ldap_users or external_radius_users) to the source. Administrators are covered only by administrators.
+func (s *Store) requireCoversSourceUsers(ctx context.Context, table, sourceID string) error {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT user_id FROM `+table+` WHERE source_id=$1`), sourceID)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		if err = s.requireAffectsUser(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncDelegateInitiated reports whether a delegated (non-administrator) user, as opposed to an administrator or a
+// scheduled run, started the running synchronization.
+func (s *Store) syncDelegateInitiated(ctx context.Context) (bool, error) {
+	rights, _, trusted, err := s.actorRights(ctx)
+	if err != nil || trusted {
+		return false, err
+	}
+	return !rights.Admin, nil
+}
+
 // syncAdminInitiated reports whether an administrator started the running synchronization. A scheduled run (no
 // actor) and one started by a delegated user are not: they must not change who holds administrator rights.
 func (s *Store) syncAdminInitiated(ctx context.Context) (bool, error) {
@@ -313,4 +349,13 @@ func (s *Store) requireGroupChange(ctx context.Context, groupID string) error {
 		return err
 	}
 	return s.requireCovers(ctx, want)
+}
+
+// groupCarriesRole reports whether the group, or a group that contains it, is granted any role.
+func groupCarriesRole(ctx context.Context, s *Store, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, groupID string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, s.query(`WITH RECURSIVE up(id) AS (SELECT $1 UNION SELECT p.parent_group_id FROM group_parents p JOIN up ON p.child_group_id=up.id) SELECT COUNT(*) FROM up JOIN group_roles gr ON gr.group_id=up.id`), groupID).Scan(&n)
+	return n > 0, err
 }

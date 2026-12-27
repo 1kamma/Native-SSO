@@ -27,6 +27,18 @@ func ProxyHost(external string) (string, error) {
 	return strings.ToLower(u.Host), nil
 }
 
+// sameProxyHost compares two host[:port] values ignoring case, a trailing dot and a default port (80 or 443).
+func sameProxyHost(a, b string) bool {
+	norm := func(v string) string {
+		v = strings.ToLower(strings.TrimSpace(v))
+		for _, port := range []string{":443", ":80"} {
+			v = strings.TrimSuffix(v, port)
+		}
+		return strings.TrimSuffix(v, ".")
+	}
+	return norm(a) == norm(b)
+}
+
 func (s *Store) CreateProxyApp(ctx context.Context, actorID string, app domain.ProxyApp, issuer, remote string) error {
 	app.Name = strings.TrimSpace(app.Name)
 	if app.Name == "" || len(app.Name) > 100 {
@@ -36,8 +48,24 @@ func (s *Store) CreateProxyApp(ctx context.Context, actorID string, app domain.P
 	if err != nil {
 		return err
 	}
-	if iu, perr := url.Parse(issuer); perr == nil && strings.EqualFold(iu.Host, host) {
+	// The proxy forwards every request for its host before the IdP's own routes, so a host the IdP answers on
+	// (its issuer or a brand hostname) would hand logins to the upstream.
+	own := func(v string) bool { return sameProxyHost(v, host) }
+	if iu, perr := url.Parse(issuer); perr == nil && issuer != "" && own(iu.Host) {
 		return fmt.Errorf("the application cannot be served on the NativeSSO host itself")
+	}
+	if rows, qerr := s.db.QueryContext(ctx, `SELECT host FROM brand_profiles WHERE host<>''`); qerr == nil {
+		clash := false
+		for rows.Next() {
+			var brandHost string
+			if rows.Scan(&brandHost) == nil && own(brandHost) {
+				clash = true
+			}
+		}
+		rows.Close()
+		if clash {
+			return fmt.Errorf("the application cannot be served on a NativeSSO brand hostname")
+		}
 	}
 	if app.Mode != "forward" && app.Mode != "proxy" {
 		return fmt.Errorf("mode must be forward or proxy")
@@ -246,9 +274,17 @@ func (s *Store) ConsumeProxyLogin(ctx context.Context, state, code, appID string
 // session must belong to appID, be unexpired, and the user must still be active.
 func (s *Store) ProxySessionUser(ctx context.Context, token, appID string) (domain.User, error) {
 	var u domain.User
+	// The IdP session's idle timeout applies too: an idle session is only deleted when its cookie is next presented,
+	// so an application session must not outlive it just because nobody came back. Sessions without an origin
+	// (created before the origin was recorded) are no longer accepted.
+	now := time.Now().UTC()
+	idleCutoff := time.Unix(0, 0).UTC() // no idle limit
+	if ss, err := s.SessionSettings(ctx); err == nil && ss.IdleTimeoutMinutes > 0 {
+		idleCutoff = now.Add(-time.Duration(ss.IdleTimeoutMinutes) * time.Minute)
+	}
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at FROM proxy_sessions p JOIN users u ON u.id=p.user_id WHERE p.token_hash=$1 AND p.app_id=$2 AND p.expires_at>$3 AND u.active=true
-		AND (NOT EXISTS (SELECT 1 FROM proxy_session_origin o WHERE o.token_hash=p.token_hash)
-		     OR EXISTS (SELECT 1 FROM proxy_session_origin o JOIN sessions s ON s.token_hash=o.idp_session_hash WHERE o.token_hash=p.token_hash AND s.expires_at>$3))`), hash(token), appID, time.Now().UTC()).
+		AND EXISTS (SELECT 1 FROM proxy_session_origin o JOIN sessions s ON s.token_hash=o.idp_session_hash WHERE o.token_hash=p.token_hash AND s.expires_at>$3
+		     AND NOT EXISTS (SELECT 1 FROM session_idle i WHERE i.session_hash=s.token_hash AND i.idle_reset_at IS NOT NULL AND i.idle_reset_at<$4))`), hash(token), appID, now, idleCutoff).
 		Scan(&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.IsAdmin, &u.Active, &u.CreatedAt)
 	if err == sql.ErrNoRows {
 		return u, fmt.Errorf("no session")
@@ -259,4 +295,45 @@ func (s *Store) ProxySessionUser(ctx context.Context, token, appID string) (doma
 func (s *Store) DeleteProxySession(ctx context.Context, token string) error {
 	_, err := s.db.ExecContext(ctx, s.query(`DELETE FROM proxy_sessions WHERE token_hash=$1`), hash(token))
 	return err
+}
+
+// ProxySessionMeetsAccess re-checks, on every use of an application session, the sign-in method and assurance
+// (MFA, passkey) the application currently requires against the NativeSSO session the application session came
+// from. Raising an application's requirement therefore takes effect for sessions already open (FE-11). A session
+// without a recorded origin cannot be evaluated and is left to ProxyUserAllowed.
+func (s *Store) ProxySessionMeetsAccess(ctx context.Context, token string, app domain.ProxyApp, userID string) (bool, error) {
+	decision, err := s.CheckAppAccess(ctx, userID, domain.AppProxy, app.ID)
+	if err != nil || !decision.Allowed {
+		return false, nil
+	}
+	if decision.Requirement == domain.AuthAny && len(decision.Methods) == 0 {
+		return true, nil
+	}
+	var authMethod, source string
+	var mfaAt sql.NullTime
+	err = s.db.QueryRowContext(ctx, s.query(`SELECT COALESCE(a.auth_method,'unknown'),a.mfa_at,COALESCE(src.source,'') FROM proxy_session_origin o LEFT JOIN session_assurance a ON a.session_hash=o.idp_session_hash LEFT JOIN session_sources src ON src.session_hash=o.idp_session_hash WHERE o.token_hash=$1`), hash(token)).Scan(&authMethod, &mfaAt, &source)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(decision.Methods) > 0 {
+		ok := false
+		for _, m := range decision.Methods {
+			if m == source || (m == "passkey" && authMethod == "passkey" && mfaAt.Valid) {
+				ok = true
+			}
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	switch decision.Requirement {
+	case domain.AuthMFA:
+		return mfaAt.Valid, nil
+	case domain.AuthPasskey:
+		return mfaAt.Valid && authMethod == "passkey", nil
+	}
+	return true, nil
 }

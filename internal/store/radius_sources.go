@@ -65,12 +65,8 @@ func (s *Store) CreateRADIUSSource(ctx context.Context, actorID string, source d
 func (s *Store) UpdateRADIUSSource(ctx context.Context, actorID string, source domain.RADIUSSource, remote string) error {
 	// The RADIUS server decides the password of every account linked to the source (see LinkRADIUSUser).
 	if existing, err := s.RADIUSSource(ctx, source.ID); err == nil && !strings.EqualFold(strings.TrimSpace(existing.Server), strings.TrimSpace(source.Server)) {
-		if linked, lerr := s.sourceLinksAdministrator(ctx, "external_radius_users", source.ID); lerr != nil {
-			return lerr
-		} else if linked {
-			if err = s.requireAdminActor(ctx); err != nil {
-				return fmt.Errorf("an administrator is signed in through this source: only an administrator may change its server")
-			}
+		if err = s.requireCoversSourceUsers(ctx, "external_radius_users", source.ID); err != nil {
+			return fmt.Errorf("accounts signed in through this source hold rights you do not: only someone holding those rights may change its server: %w", err)
 		}
 	}
 	stored, err := s.sealSecret("RADIUS source:"+source.ID, source.Secret)

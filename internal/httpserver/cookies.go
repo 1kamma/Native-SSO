@@ -31,10 +31,10 @@ import (
 // hostPrefix is added to site-wide cookies over HTTPS.
 const hostPrefix = "__Host-"
 
-// unprefixedCookie names cookies that stay as they are: the idle hint is read by script, and the SAML state
-// cookie is scoped to a path (the __Host- prefix requires Path=/).
+// unprefixedCookie names cookies that stay as they are: the idle hint is read by script. The SAML state cookie is
+// __Host- prefixed too (Path=/), so a sibling subdomain cannot plant it (FE-6).
 func unprefixedCookie(name string) bool {
-	return name == "nativesso_idle_hint" || name == "nativesso_saml_state"
+	return name == "nativesso_idle_hint"
 }
 
 // quarantinePrefix is put in front of an unprefixed outpost cookie that arrived over an HTTPS identity provider. Such a
@@ -171,6 +171,7 @@ func csrfMAC(random []byte) string {
 		key = csrfKey.Load()
 	}
 	mac := hmac.New(sha256.New, *key)
+	mac.Write([]byte("csrf:")) // a purpose label, so a MAC made for another purpose (the decoy credential ID) never verifies
 	mac.Write(random)
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
 }
@@ -194,17 +195,32 @@ func validSignedToken(value string) bool {
 	return err == nil && len(raw) == 32 && hmac.Equal([]byte(mac), []byte(csrfMAC(raw)))
 }
 
-// decoyCredentialID is the credential ID offered for a name that has no passkeys: stable per name (so repeated
-// requests do not reveal it is fake) and unguessable without the server key.
-func decoyCredentialID(username string) string {
+// decoyCredentialIDs are the credential IDs offered for a name that has no passkeys: stable per name (so repeated
+// requests do not reveal they are fake) and unguessable without the server key. Their number (one to three) and
+// lengths (16 to 64 bytes) vary per name like those of real authenticators, so the list does not tell accounts
+// with passkeys apart from the rest.
+func decoyCredentialIDs(username string) []string {
 	key := csrfKey.Load()
 	if key == nil {
 		setCSRFKey(nil)
 		key = csrfKey.Load()
 	}
-	mac := hmac.New(sha256.New, *key)
-	mac.Write([]byte("decoy-credential:" + strings.ToLower(strings.TrimSpace(username))))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	name := strings.ToLower(strings.TrimSpace(username))
+	derive := func(label string) []byte {
+		mac := hmac.New(sha256.New, *key)
+		mac.Write([]byte("decoy-credential:" + label + ":" + name))
+		return mac.Sum(nil)
+	}
+	shape := derive("shape")
+	lengths := []int{16, 20, 32, 32, 48, 64}
+	count := 1 + int(shape[0])%3
+	ids := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		size := lengths[int(shape[1+i])%len(lengths)]
+		raw := append(derive("id0"+string(rune('a'+i))), derive("id1"+string(rune('a'+i)))...)
+		ids = append(ids, base64.RawURLEncoding.EncodeToString(raw[:size]))
+	}
+	return ids
 }
 
 // ---- SAML sign-in return marker ----

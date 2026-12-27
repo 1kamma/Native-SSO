@@ -9,6 +9,7 @@ import (
 	"nativesso/internal/domain"
 	"nativesso/internal/ldapsource"
 	"nativesso/internal/radiussource"
+	"nativesso/internal/store"
 )
 
 func (h *handler) directorySources(w http.ResponseWriter, r *http.Request) {
@@ -390,23 +391,28 @@ func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusForbidden, "insufficient_scope", "ldap.manage or sources.sync is required")
 		return
 	}
-	source, err := h.backend.LDAPSource(r.Context(), r.PathValue("id"))
+	// Audit rows reference users, so a service account is named in the request details instead of as the actor
+	// (an account id as actor_id fails the foreign key and loses the row). The sync runs under the account's own
+	// rights, not as a trusted job.
+	ctx := store.WithRequestMeta(r.Context(), map[string]string{"service_account": account.ID, "service_account_name": account.Name})
+	ctx = store.WithActor(ctx, store.Actor{ServiceAccount: true, ServiceAccountPermissions: permissions})
+	source, err := h.backend.LDAPSource(ctx, r.PathValue("id"))
 	if err != nil {
 		writeObject(w, http.StatusNotFound, map[string]any{"error": "LDAP source not found"})
 		return
 	}
 	snapshot, err := ldapsource.Fetch(source)
 	if err != nil {
-		_ = h.backend.RecordLDAPSourceInspection(r.Context(), account.ID, source.ID, 0, 0, err.Error(), r.RemoteAddr)
+		_ = h.backend.RecordLDAPSourceInspection(ctx, "", source.ID, 0, 0, err.Error(), r.RemoteAddr)
 		writeObject(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
-	if err = h.backend.SyncLDAPSource(r.Context(), account.ID, source.ID, snapshot, r.RemoteAddr); err != nil {
+	if err = h.backend.SyncLDAPSource(ctx, "", source.ID, snapshot, r.RemoteAddr); err != nil {
 		writeObject(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	status := "trusted connection; directory synchronization succeeded"
-	_ = h.backend.RecordLDAPSourceInspection(r.Context(), account.ID, source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr)
+	_ = h.backend.RecordLDAPSourceInspection(ctx, "", source.ID, len(snapshot.Users), len(snapshot.Groups), status, r.RemoteAddr)
 	writeObject(w, http.StatusOK, map[string]any{"source_id": source.ID, "users": len(snapshot.Users), "groups": len(snapshot.Groups), "status": status})
 }
 

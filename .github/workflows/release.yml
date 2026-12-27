@@ -75,6 +75,7 @@ jobs:
           UPDATE_KEY_FINGERPRINT: ${{ vars.UPDATE_KEY_FINGERPRINT }}
         run: |
           # The tree must be exactly what was tagged and tested: nothing earlier in the job may have changed it.
+          test -n "${UPDATE_KEY_FINGERPRINT}" || { echo "UPDATE_KEY_FINGERPRINT is empty: a release binary without a built-in update trust anchor must not ship" >&2; exit 1; }
           test -z "$(git status --porcelain)" || { git status --porcelain >&2; echo "the working tree is not clean before the build" >&2; exit 1; }
           mkdir -p dist
           go build -trimpath -buildvcs=true \
@@ -138,9 +139,34 @@ jobs:
               --key "$keyfile" --os linux --arch "${arch}" --channel stable --valid-days 90
           done
           rm -f "$keyfile"
+      # Build provenance needs GitHub's Sigstore OIDC issuer; Gitea Actions has none (and no `gh` for its API), so the
+      # attestation is produced on GitHub only. Elsewhere the release carries .sha256 files and the signed update
+      # manifests (verified against the release key built into the binary) instead. See SECURITY.md.
+      - name: Detect the forge
+        id: forge
+        run: |
+          if [ "${GITEA_ACTIONS:-}" = "true" ] || [ "${GITHUB_SERVER_URL}" != "https://github.com" ]; then
+            echo "github=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "github=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        if: steps.forge.outputs.github == 'true'
         with:
           subject-path: 'dist/*'
-      - run: gh release create --repo "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
+      - name: Create the GitHub release
+        if: steps.forge.outputs.github == 'true'
+        run: gh release create --repo "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Create the Gitea release
+        if: steps.forge.outputs.github != 'true'
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+        run: |
+          api="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
+          release_id="$(curl -fsS -X POST -H "Authorization: token ${GITEA_TOKEN}" -H 'Content-Type: application/json' \
+            -d "{\"tag_name\":\"${GITHUB_REF_NAME}\",\"name\":\"${GITHUB_REF_NAME}\"}" "${api}/releases" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+          for f in dist/*; do
+            curl -fsS -X POST -H "Authorization: token ${GITEA_TOKEN}" -F "attachment=@${f}" "${api}/releases/${release_id}/assets?name=$(basename "$f")" > /dev/null
+          done

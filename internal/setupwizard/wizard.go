@@ -112,7 +112,8 @@ func Run(args []string) error {
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	setupURL := "http://" + *listen + "/?token=" + url.QueryEscape(token)
-	slog.Info("NativeSSO setup page ready", "url", setupURL)
+	// The URL carries the one-time token: print it to the terminal only, never to the log or journal (CR-11).
+	slog.Info("NativeSSO setup page ready", "listen", *listen)
 	fmt.Fprintln(os.Stderr, "Open this one-time setup URL:")
 	fmt.Fprintln(os.Stderr, setupURL)
 	select {

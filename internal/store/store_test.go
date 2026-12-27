@@ -605,6 +605,11 @@ func TestSQLiteOIDCLifecycle(t *testing.T) {
 	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "sub", "username", "", ""); err == nil {
 		t.Fatal("reserved claim accepted")
 	}
+	for _, claim := range []string{"email", "email_verified", "preferred_username", "Name", "groups"} { // AZ-5
+		if err = database.SetClaimMapping(ctx, admin.ID, client.ID, claim, "static", "x", ""); err == nil {
+			t.Fatalf("static identity claim %q accepted", claim)
+		}
+	}
 	if err = database.SetClaimMapping(ctx, admin.ID, client.ID, "department", "static", "physics", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1192,7 +1197,11 @@ func TestSQLitePasswordRecoveryRules(t *testing.T) {
 	}
 	mk("noemail", "")
 	mk("shared1", "shared@example.com")
-	mk("shared2", "shared@example.com")
+	mk("shared2", "other@example.com")
+	// directory synchronization can still leave two accounts with one address, which recovery must treat as ambiguous
+	if _, err = database.db.ExecContext(ctx, database.tq(`UPDATE users SET email='shared@example.com' WHERE username='shared2'`)); err != nil {
+		t.Fatal(err)
+	}
 	disabled := mk("gone", "gone@example.com")
 	if err = database.SetUserActive(ctx, admin.ID, disabled.ID, false, ""); err != nil {
 		t.Fatal(err)

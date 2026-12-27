@@ -478,7 +478,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 			root["supportedExtension"] = []string{"1.3.6.1.4.1.1466.20037"}
 		}
 		entry := directoryEntry{"": root}
-		if err = sendEntries(writer, messageID, entry, filter, requested, sizeLimit); err != nil {
+		if err = sendEntries(ctx, writer, messageID, entry, filter, requested, sizeLimit); err != nil {
 			return err
 		}
 		return writeMessage(writer, messageID, resultResponse(0x65, 0, ""))
@@ -490,6 +490,12 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	// A user who was disabled after binding loses access at the next search.
 	if boundUserID != "" && !activeUsers[boundUserID] {
 		return writeMessage(writer, messageID, resultResponse(0x65, 50, "account no longer permitted"))
+	}
+	// Leaving the bind group takes effect at the next search, not when the cached directory expires.
+	if boundUserID != "" && s.config.BindGroupID != "" {
+		if ok, gerr := s.backend.LDAPBindAllowed(ctx, boundUserID, s.config.BindGroupID); gerr != nil || !ok {
+			return writeMessage(writer, messageID, resultResponse(0x65, 50, "account no longer permitted"))
+		}
 	}
 	if anonymous {
 		attrs := s.config.AnonAttributes
@@ -512,7 +518,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 		return writeMessage(writer, messageID, resultResponse(0x65, 2, pagedErr.Error()))
 	}
 	if !paged {
-		if err = sendEntries(writer, messageID, selected, filter, requested, sizeLimit); err != nil {
+		if err = sendEntries(ctx, writer, messageID, selected, filter, requested, sizeLimit); err != nil {
 			return err
 		}
 		return writeMessage(writer, messageID, resultResponse(0x65, 0, ""))
@@ -523,6 +529,9 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	}
 	matched := []string{}
 	for dn, values := range selected {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
 		if filter.match(values) {
 			matched = append(matched, dn)
 		}
@@ -539,7 +548,7 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	for _, dn := range matched[offset:end] {
 		page[dn] = selected[dn]
 	}
-	if err = sendEntries(writer, messageID, page, nil, requested, 0); err != nil {
+	if err = sendEntries(ctx, writer, messageID, page, nil, requested, 0); err != nil {
 		return err
 	}
 	cookie := ""
@@ -632,7 +641,7 @@ func (s *Server) entries(snapshot domain.DirectorySnapshot) directoryEntry {
 	return result
 }
 
-func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter *filterNode, requested map[string]bool, limit int) error {
+func sendEntries(ctx context.Context, writer io.Writer, messageID int, entries directoryEntry, filter *filterNode, requested map[string]bool, limit int) error {
 	count := 0
 	dns := make([]string, 0, len(entries))
 	for dn := range entries {
@@ -642,6 +651,9 @@ func sendEntries(writer io.Writer, messageID int, entries directoryEntry, filter
 	for _, dn := range dns {
 		if limit > 0 && count >= limit {
 			break // stop matching as soon as the size limit is reached
+		}
+		if err := ctx.Err(); err != nil {
+			return err // the search ran past its time limit
 		}
 		values := entries[dn]
 		if !filter.match(values) {
@@ -709,11 +721,21 @@ func firstDC(base string) string {
 	return strings.TrimPrefix(first, "dc=")
 }
 func escapeDN(value string) string {
-	replacer := strings.NewReplacer("\\", "\\5c", ",", "\\2c", "=", "\\3d", "+", "\\2b", "<", "\\3c", ">", "\\3e", ";", "\\3b")
-	return replacer.Replace(value)
+	replacer := strings.NewReplacer("\\", "\\5c", ",", "\\2c", "=", "\\3d", "+", "\\2b", "<", "\\3c", ">", "\\3e", ";", "\\3b", "\"", "\\22", "\x00", "\\00")
+	escaped := replacer.Replace(value)
+	// RFC 4514 2.4: a leading '#' or space, and a trailing space, are escaped too.
+	if strings.HasPrefix(escaped, "#") {
+		escaped = "\\23" + escaped[1:]
+	} else if strings.HasPrefix(escaped, " ") {
+		escaped = "\\20" + escaped[1:]
+	}
+	if strings.HasSuffix(escaped, " ") {
+		escaped = escaped[:len(escaped)-1] + "\\20"
+	}
+	return escaped
 }
 func unescapeDN(value string) string {
-	replacer := strings.NewReplacer("\\2c", ",", "\\2C", ",", "\\3d", "=", "\\3D", "=", "\\2b", "+", "\\2B", "+", "\\3c", "<", "\\3C", "<", "\\3e", ">", "\\3E", ">", "\\3b", ";", "\\3B", ";", "\\5c", "\\", "\\5C", "\\")
+	replacer := strings.NewReplacer("\\22", "\"", "\\23", "#", "\\20", " ", "\\00", "\x00","\\2c", ",", "\\2C", ",", "\\3d", "=", "\\3D", "=", "\\2b", "+", "\\2B", "+", "\\3c", "<", "\\3C", "<", "\\3e", ">", "\\3E", ">", "\\3b", ";", "\\3B", ";", "\\5c", "\\", "\\5C", "\\")
 	return replacer.Replace(value)
 }
 

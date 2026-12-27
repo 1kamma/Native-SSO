@@ -347,7 +347,7 @@ func TestCertificateExpiryAnnouncedOnce(t *testing.T) {
 	rand.Read(key)
 	database.SetEncryptionKey(key)
 	admin, _ := database.UserByUsername(ctx, "admin")
-	database.CreateUser(ctx, admin.ID, "ann", "a@example.com", "Ann", "ann original password", "")
+	database.CreateUser(ctx, admin.ID, "ann", "ann@example.com", "Ann", "ann original password", "")
 	ann, _ := database.UserByUsername(ctx, "ann")
 	caID, err := database.CreateCA(ctx, admin.ID, CAParams{Name: "Short CA", Subject: pki.Subject{CN: "Short CA"}, ValidityDays: 20, PathLen: 0}, "")
 	if err != nil {

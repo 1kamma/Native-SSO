@@ -185,6 +185,16 @@ func TestSAMLSignedRequestsAndSingleLogout(t *testing.T) {
 	if resp, _ := f.page("/saml/slo?SAMLRequest=" + url.QueryEscape(deflateB64(logoutRequestXML("_x", spEntity, "admin@example.com")))); resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("unsigned logout: %d", resp.StatusCode)
 	}
+	// FE-16: an over-long RelayState is refused on single logout, as on sign-in
+	if resp, _ := logout(logoutRequestXML("_long", spEntity, "admin@example.com"), strings.Repeat("r", 600), rsaKey); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("long RelayState: %d", resp.StatusCode)
+	}
+	// FE-1: a signed SAMLResponse must not vouch for an unsigned SAMLRequest in the same query
+	signedResp := signedQuery("SAMLResponse", deflateB64("<x/>"), "", rsaKey)
+	fe1Forged := "SAMLRequest=" + url.QueryEscape(deflateB64(logoutRequestXML("_forged", spEntity, "admin@example.com"))) + "&" + signedResp
+	if resp, _ := f.page("/saml/slo?" + fe1Forged); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("fe1Forged request under a signed response: %d", resp.StatusCode)
+	}
 	resp, _ = logout(logoutRequestXML("_y", spEntity, "someone-else@example.com"), "", rsaKey)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("mismatched logout: %d", resp.StatusCode)

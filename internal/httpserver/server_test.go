@@ -157,6 +157,9 @@ func (fakeBackend) ContinueRADIUSChallenge(context.Context, string, string) (dom
 func (fakeBackend) LoginBlocked(context.Context, string, string) (time.Duration, error) {
 	return 0, nil
 }
+func (fakeBackend) ReserveLogin(context.Context, string, string) (time.Duration, *store.AttemptReservation, error) {
+	return 0, nil, nil
+}
 func (fakeBackend) RecordLoginFailure(context.Context, string, string) error { return nil }
 func (fakeBackend) RecordLoginSuccess(context.Context, string, string, string, string, bool) error {
 	return nil
@@ -272,6 +275,9 @@ func (fakeBackend) ProxyAppByHost(context.Context, string) (domain.ProxyApp, err
 }
 func (fakeBackend) ProxyAppByID(context.Context, string) (domain.ProxyApp, error) {
 	return domain.ProxyApp{}, sql.ErrNoRows
+}
+func (fakeBackend) ProxySessionMeetsAccess(context.Context, string, domain.ProxyApp, string) (bool, error) {
+	return false, nil
 }
 func (fakeBackend) ProxyUserAllowed(context.Context, domain.ProxyApp, string) (bool, error) {
 	return false, nil

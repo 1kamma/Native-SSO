@@ -44,6 +44,18 @@ func TestEvictionDoesNotForgetEveryone(t *testing.T) {
 	}
 }
 
+func TestCoarseKey(t *testing.T) {
+	if CoarseKey("[2001:db8:1:2::1]:5") != CoarseKey("[2001:db8:1:9::1]:5") {
+		t.Error("two /64s in one /48 must share a coarse key")
+	}
+	if CoarseKey("[2001:db8:1::1]:5") == CoarseKey("[2001:db8:2::1]:5") {
+		t.Error("different /48s must not share a coarse key")
+	}
+	if CoarseKey("192.0.2.7:99") != "" {
+		t.Error("IPv4 has no coarse key")
+	}
+}
+
 func TestClientKey(t *testing.T) {
 	if ClientKey("[2001:db8:1:2:aaaa::1]:5") != ClientKey("[2001:db8:1:2:bbbb::9]:6") {
 		t.Error("one /64 must be one client")

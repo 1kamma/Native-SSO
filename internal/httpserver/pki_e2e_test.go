@@ -71,7 +71,7 @@ func TestPKIWebWorkflowAndPublicEndpoints(t *testing.T) {
 	f.db.SetEncryptionKey(key)
 	f.db.SetPublicBaseURL(f.issuer)
 	admin, _ := f.db.UserByUsername(ctx, "admin")
-	for _, name := range []string{"ann", "ben", "cy", "dee"} {
+	for _, name := range []string{"ann", "ben", "cy", "dee", "eve"} {
 		f.db.CreateUser(ctx, admin.ID, name, name+"@example.com", name, name+" original password", "")
 	}
 	grant(t, f, "ann", "pki.request")
@@ -180,6 +180,12 @@ func TestPKIWebWorkflowAndPublicEndpoints(t *testing.T) {
 	_, listing := ann.page("/admin/pki/certificates")
 	if !strings.Contains(listing, "app.example.com") || strings.Contains(listing, "cy.example.com") {
 		t.Error("a requester must see only her own certificates")
+	}
+
+	// AZ-12: a signed-in user with no PKI permission cannot reach the inspector
+	eve := f.asUser("eve", "eve original password")
+	if resp, _ = eve.page("/admin/pki/inspect"); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a user without a PKI permission reached the inspector: %d", resp.StatusCode)
 	}
 
 	// inspect: leaf + intermediate chain to the trust bundle

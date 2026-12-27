@@ -146,14 +146,39 @@ func TestCreatePosixUserAllocatesIDs(t *testing.T) {
 		}
 	}
 	source.Provision.DefaultGID = 500
-	dn, err = CreateUser(source, domain.LDAPNewUser{Username: "carol", DisplayName: "Carol", HomeDirectory: "/srv/{username}", LoginShell: "/bin/zsh"})
+	dn, err = CreateUser(source, domain.LDAPNewUser{Username: "carol", DisplayName: "Carol", HomeDirectory: "/home/staff/{username}", LoginShell: "/bin/zsh"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for attr, want := range map[string]string{"uidNumber": "10042", "gidNumber": "500", "homeDirectory": "/srv/carol", "loginShell": "/bin/zsh"} {
+	for attr, want := range map[string]string{"uidNumber": "10042", "gidNumber": "500", "homeDirectory": "/home/staff/carol", "loginShell": "/bin/zsh"} {
 		if got := server.Get(dn, attr); len(got) != 1 || got[0] != want {
 			t.Errorf("%s = %v, want %s", attr, got, want)
 		}
+	}
+}
+
+// LD-3: a request cannot choose privileged or duplicate POSIX ids, a home outside the template root, an unlisted shell
+// or identity attributes.
+func TestCreateRefusesPrivilegedPosixValues(t *testing.T) {
+	server, source := provisionSource(t)
+	source.Provision.UserClasses = "inetOrgPerson,posixAccount,shadowAccount"
+	server.Add("uid=old,ou=users,dc=example,dc=com", map[string][]string{"uid": {"old"}, "uidNumber": {"10040"}}, false)
+	for name, in := range map[string]domain.LDAPNewUser{
+		"low uid":      {Username: "m1", DisplayName: "M", UIDNumber: 1000},
+		"taken uid":    {Username: "m2", DisplayName: "M", UIDNumber: 10040},
+		"sudo gid":     {Username: "m3", DisplayName: "M", GIDNumber: 27},
+		"root home":    {Username: "m4", DisplayName: "M", HomeDirectory: "/root"},
+		"traversal":    {Username: "m5", DisplayName: "M", HomeDirectory: "/home/../root"},
+		"odd shell":    {Username: "m6", DisplayName: "M", LoginShell: "/tmp/evil"},
+		"uid override": {Username: "m7", DisplayName: "M", ExtraAttrs: "uid=alice"},
+		"mail":         {Username: "m8", DisplayName: "M", ExtraAttrs: "mail=ceo@example.com"},
+	} {
+		if _, err := CreateUser(source, in); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if _, _, err := CreateGroup(source, domain.LDAPNewGroup{Name: "wheelish", Kind: domain.LDAPPosixGroup, GIDNumber: 27}); err == nil {
+		t.Error("a posixGroup with gidNumber 27 was accepted")
 	}
 }
 

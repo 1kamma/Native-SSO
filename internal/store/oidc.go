@@ -154,6 +154,16 @@ func (s *Store) SetOIDCClientScopes(ctx context.Context, actorID, id string, sco
 		}
 	}
 	joined := strings.Join(list, " ")
+	// Releasing group names is directory data: newly granting the groups scope needs users.read (FE-8).
+	if want["groups"] {
+		var current string
+		_ = s.db.QueryRowContext(ctx, s.query(`SELECT scopes FROM oidc_client_scopes WHERE client_id=$1`), id).Scan(&current)
+		if !hasScope(current, "groups") {
+			if err := s.requireDirectoryDataRight(ctx, "groups"); err != nil {
+				return fmt.Errorf("the groups scope releases directory data: it needs the users.read permission")
+			}
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_scopes(client_id,scopes) VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET scopes=excluded.scopes`), id, joined); err != nil {
 		return err
 	}
@@ -546,6 +556,11 @@ var claimSources = map[string]bool{"user_id": true, "username": true, "email": t
 // reservedClaims cannot be overridden because relying parties validate them.
 var reservedClaims = map[string]bool{"iss": true, "sub": true, "aud": true, "exp": true, "iat": true, "nbf": true, "nonce": true, "auth_time": true, "azp": true, "at_hash": true, "c_hash": true, "jti": true}
 
+// identityClaims describe who the user is. A relying party often keys its account on them, so they may be mapped
+// from the user's own data but never set to a constant: a static value would let whoever edits one application
+// sign in as anybody at it.
+var identityClaims = map[string]bool{"email": true, "email_verified": true, "preferred_username": true, "name": true, "given_name": true, "family_name": true, "phone_number": true, "phone_number_verified": true, "groups": true}
+
 func (s *Store) listClaimMappings(ctx context.Context) (map[string][]domain.ClaimMapping, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT client_id,claim,source,value FROM oidc_claim_mappings ORDER BY client_id,claim`)
 	if err != nil {
@@ -577,6 +592,9 @@ func (s *Store) SetClaimMapping(ctx context.Context, actorID, clientID, claim, s
 	}
 	if !claimSources[source] {
 		return fmt.Errorf("unknown claim source %q", source)
+	}
+	if source == "static" && identityClaims[strings.ToLower(claim)] {
+		return fmt.Errorf("claim %q describes the user and cannot be set to a fixed value", claim)
 	}
 	value, err := mappingValue(source, value)
 	if err != nil {

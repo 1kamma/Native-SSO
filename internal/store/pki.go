@@ -196,6 +196,11 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 		if prow.Status != "active" {
 			return "", fmt.Errorf("the parent CA is retired")
 		}
+		if revoked, rerr := s.caChainRevoked(ctx, p.ParentID); rerr != nil {
+			return "", rerr
+		} else if revoked {
+			return "", fmt.Errorf("the parent CA, or a CA above it, is revoked")
+		}
 	}
 	var key crypto.Signer
 	if p.Backend == "external" {
@@ -212,7 +217,10 @@ func (s *Store) CreateCA(ctx context.Context, actorID string, p CAParams, remote
 	if err != nil {
 		return "", err
 	}
-	cert, _ := x509.ParseCertificate(der)
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return "", fmt.Errorf("the generated CA certificate is invalid: %w", err)
+	}
 	var keyPEM []byte
 	if p.Backend != "external" {
 		if keyPEM, err = pki.MarshalKeyPEM(key); err != nil {
@@ -294,8 +302,19 @@ func (s *Store) ListCAs(ctx context.Context) ([]domain.PKICA, error) {
 }
 
 func (s *Store) SetCAStatus(ctx context.Context, actorID, id, status, remote string) error {
+	// "revoked:<reason>" revokes a subordinate CA's certificate (see RevokeCA); it cannot be undone.
+	if plain, reason := parseCAStatus(status); plain == "revoked" {
+		return s.RevokeCA(ctx, actorID, id, reason, remote)
+	}
 	if status != "active" && status != "retired" {
 		return fmt.Errorf("invalid status")
+	}
+	if status == "active" {
+		if revoked, err := s.caChainRevoked(ctx, id); err != nil {
+			return err
+		} else if revoked {
+			return fmt.Errorf("the CA, or a CA above it, is revoked and cannot be reactivated")
+		}
 	}
 	result, err := s.db.ExecContext(ctx, s.query(`UPDATE pki_cas SET status=$1 WHERE id=$2`), status, id)
 	if err != nil {
@@ -355,6 +374,9 @@ func (s *Store) CreateOIDDef(ctx context.Context, actorID string, d domain.PKIOI
 	}
 	if _, err := pki.ParseOID(d.OID); err != nil {
 		return err
+	}
+	if pki.ReservedOID(d.OID) {
+		return fmt.Errorf("extension %s is set by the issuing CA and cannot be defined", d.OID)
 	}
 	known := false
 	for _, t := range pki.ValueTypes {
@@ -462,6 +484,9 @@ func (s *Store) CreateProfile(ctx context.Context, actorID string, p domain.PKIP
 		var d domain.PKIOIDDef
 		if err := s.db.QueryRowContext(ctx, s.query(`SELECT id,oid,value_type,default_value FROM pki_oid_defs WHERE id=$1`), e.OIDDefID).Scan(&d.ID, &d.OID, &d.ValueType, &d.DefaultValue); err != nil {
 			return fmt.Errorf("unknown extension definition")
+		}
+		if pki.ReservedOID(d.OID) {
+			return fmt.Errorf("extension %s is set by the issuing CA and cannot be overridden", d.OID)
 		}
 		value := e.Value
 		if value == "" {
@@ -652,6 +677,11 @@ func (s *Store) ApproveCertRequest(ctx context.Context, approverID, requestID, r
 	if crow.Status != "active" {
 		return "", fmt.Errorf("the CA is retired")
 	}
+	if revoked, rerr := s.caChainRevoked(ctx, r.CAID); rerr != nil {
+		return "", rerr
+	} else if revoked {
+		return "", fmt.Errorf("the CA, or a CA above it, is revoked")
+	}
 	prof, err := s.loadProfile(ctx, r.ProfileID)
 	if err != nil {
 		return "", err
@@ -675,7 +705,10 @@ func (s *Store) ApproveCertRequest(ctx context.Context, approverID, requestID, r
 	if err != nil {
 		return "", err
 	}
-	cert, _ := x509.ParseCertificate(der)
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return "", fmt.Errorf("the issued certificate is invalid and was discarded: %w", err)
+	}
 	certID, err := randomUUID()
 	if err != nil {
 		return "", err
