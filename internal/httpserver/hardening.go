@@ -51,6 +51,7 @@ func (h *handler) rateLimit(next http.Handler) http.Handler {
 				allowed = h.limiter.Allow(class.name+"|"+coarse, class.burst*64, class.rate*64)
 			}
 			if !allowed {
+				h.logRejection(r, http.StatusTooManyRequests, "too many requests ("+class.name+")")
 				w.Header().Set("Retry-After", "30")
 				http.Error(w, "too many requests", http.StatusTooManyRequests)
 				return

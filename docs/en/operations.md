@@ -102,7 +102,19 @@ Configuration caches (hosts, branding) refresh within ~5 seconds. Stop all roles
 
 ## 9. Monitoring and logs
 * `GET /health/live` (process alive), `GET /health/ready` (database reachable → 200, else 503).
-* Logs go to the journal (structured). Security-relevant events are in the audit log
+* Logs go to standard error: with the systemd units from `nativesso setup`, read them with
+  `journalctl -u nativesso-server -f` (one unit per role: `nativesso-worker`, `nativesso-ldap`,
+  `nativesso-radius`); in a container, with the runtime's log command. Reading the system journal needs root or
+  membership of the `systemd-journal` or `adm` group; without it `journalctl` shows nothing.
+* `NATIVESSO_LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`) and `NATIVESSO_LOG_FORMAT` (`text` or
+  `json`; default `text`) can be set in the environment file. A bad value stops the start with a message.
+* Every request that NativeSSO refuses on a protocol endpoint (`/saml/`, `/oauth2/`, `/scim/`, `/api/`, the
+  `/outpost.nativesso/` endpoints and the key server) is one `request rejected` line with the method, the path, the
+  status, the client address and the start of the error text. The query string is never logged, because it carries
+  SAML requests, authorization codes and state. At most twenty such lines a minute are written per client address.
+  An unknown SAML provider shows the `Issuer` that was received: register an enabled SAML application with exactly
+  that Entity ID.
+* Security-relevant events are in the audit log
   (`/admin/audit`): `auth.login_blocked`, `auth.new_location`, `ldap.bind_denied_by_policy`,
   `pki.certificate_expiring`, `*.created/deleted`, …
 * Use notification rules to mail or webhook events you care about.
@@ -116,6 +128,8 @@ Configuration caches (hosts, branding) refresh within ~5 seconds. Stop all roles
 | No emails | *Email* page (`/admin/email`: settings in use, *Send a test message*) or `NATIVESSO_SMTP_*`, worker running, `nativesso admin test-email`, outbox errors in logs |
 | SCIM/SAML/OIDC paths return 404 | The matching `NATIVESSO_*_ENABLED=true` is not set on that node |
 | Outpost loops to sign-in | `/outpost.nativesso/` not routed to NativeSSO on the app host; cookies blocked; clock skew |
+| "unknown or disabled service provider" at the SAML sign-in | The `request rejected` log line and the error show the `Issuer` that was received; the application's Entity ID must be exactly that (port, trailing slash and case count) and the application must be enabled |
+| The service restarts in a loop with `NATIVESSO_DATABASE_URL is required` | The unit's `EnvironmentFile=` line has quotes around the path (units written by an older `nativesso setup`): remove them, `systemctl daemon-reload`, restart |
 | SAML source "social_failed" | Check logs for the exact reason (signature, audience, time); clocks within a minute |
 | LDAP bind fails for a valid user | Bind-group policy; TLS mode (StartTLS required before bind) |
 | RADIUS device cannot log in with MFA | Device does not support Access-Challenge; use a different method |

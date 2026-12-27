@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -458,5 +459,32 @@ func TestForwardedHostTakesTheProxysValue(t *testing.T) {
 	r.Header.Set("X-Forwarded-Host", "app.example.com")
 	if got := forwardedHost(r); got != "app.example.com" {
 		t.Errorf("forwardedHost = %q", got)
+	}
+}
+
+// A proxied application's own error responses are not NativeSSO's: they are not logged (they can hold user data),
+// and they do not use up the client's allowance of rejection lines.
+func TestProxiedApplicationErrorsAreNotLogged(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no such item","owner":"ann@example.com","secret":"UPSTREAM-BODY"}`))
+	}))
+	defer upstream.Close()
+	e := newOutpostEnv(t, "proxy", upstream.URL)
+	ctx := context.Background()
+	admin, _ := e.f.db.UserByUsername(ctx, "admin")
+	_ = e.f.db.AddGroupMember(ctx, admin.ID, e.groupID, admin.ID, "")
+	if resp, _ := e.signIn("/"); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("sign in: %d", resp.StatusCode)
+	}
+	logs := captureLogs(t)
+	for i := 0; i < 30; i++ {
+		resp, body := e.get(e.appURL+"/api/items/"+strconv.Itoa(i), map[string]string{"Cookie": "nativesso_outpost=" + e.outpostCookie()})
+		if resp.StatusCode != http.StatusNotFound || !strings.Contains(body, "UPSTREAM-BODY") {
+			t.Fatalf("the application's answer was changed: %d %s", resp.StatusCode, body)
+		}
+	}
+	if out := logs.String(); strings.Contains(out, "UPSTREAM-BODY") || strings.Contains(out, "request rejected") {
+		t.Errorf("a proxied application's responses were logged:\n%.400s", out)
 	}
 }

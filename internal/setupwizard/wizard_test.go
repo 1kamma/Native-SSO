@@ -47,7 +47,7 @@ func TestEnvironmentFileQuotesSecrets(t *testing.T) {
 func TestSystemdUnitUsesSelectedPaths(t *testing.T) {
 	values := validForm()
 	unit := systemdUnit("server", values)
-	for _, expected := range []string{"User=nativesso", "EnvironmentFile=\"/etc/nativesso/nativesso.env\"", "ExecStart=/usr/local/bin/nativesso server", "NoNewPrivileges=yes"} {
+	for _, expected := range []string{"User=nativesso", "\nEnvironmentFile=/etc/nativesso/nativesso.env\n", "ExecStart=/usr/local/bin/nativesso server", "NoNewPrivileges=yes"} {
 		if !strings.Contains(unit, expected) {
 			t.Fatalf("unit missing %q:\n%s", expected, unit)
 		}
@@ -101,4 +101,38 @@ func templateForTest(t *testing.T) *template.Template {
 		t.Fatal(err)
 	}
 	return parsed
+}
+
+// systemd ignores a quoted EnvironmentFile= path ("path is not absolute"), so the service starts with no settings.
+func TestSystemdUnitEnvironmentFileIsNotQuoted(t *testing.T) {
+	unit := systemdUnit("server", validForm())
+	for _, line := range strings.Split(unit, "\n") {
+		if strings.HasPrefix(line, "EnvironmentFile=") && strings.ContainsAny(line, `"'`) {
+			t.Errorf("quoted path: %s", line)
+		}
+	}
+}
+
+func TestInstalledUnitPathsMustBeWrittableAsTheyAre(t *testing.T) {
+	for _, bad := range []string{"/etc/native sso/nativesso.env", "/etc/nativesso/n\"x.env", "/etc/%h/nativesso.env", "/etc/$X/nativesso.env", "/etc/a\\b.env"} {
+		values := validForm()
+		values.InstallServices = true
+		values.EnvironmentPath = bad
+		if _, _, _, err := validate(values); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, bad := range []string{"/opt/ns%h/nativesso", "/opt/$X/nativesso", "/opt/n\"s/nativesso", "/opt/a\\b/nativesso"} {
+		values := validForm()
+		values.InstallServices = true
+		values.BinaryPath = bad
+		if _, _, _, err := validate(values); err == nil {
+			t.Errorf("accepted the binary path %q", bad)
+		}
+	}
+	values := validForm()
+	values.InstallServices = true
+	if _, _, _, err := validate(values); err != nil {
+		t.Errorf("rejected the default path: %v", err)
+	}
 }
