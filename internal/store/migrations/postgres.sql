@@ -684,21 +684,4 @@ CREATE TABLE IF NOT EXISTS oidc_refresh_assurance (
     auth_method TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', mfa_at timestamptz
 );
 INSERT INTO nativesso_schema(version) VALUES (65) ON CONFLICT (version) DO NOTHING;
--- Names are unique ignoring case, as on SQLite (RG-17). Two concurrent creates that differ only in case could
--- otherwise both pass the application's COUNT check. The index is created only when no duplicate exists yet, so an
--- existing installation with one still starts; it then keeps a warning and the index can be added by hand after the
--- duplicate is renamed.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM users GROUP BY lower(username) HAVING COUNT(*) > 1) THEN
-        CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_idx ON users (lower(username));
-    ELSE
-        RAISE WARNING 'users_username_lower_idx not created: two usernames differ only in case';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM groups GROUP BY lower(name) HAVING COUNT(*) > 1) THEN
-        CREATE UNIQUE INDEX IF NOT EXISTS groups_name_lower_idx ON groups (lower(name));
-    ELSE
-        RAISE WARNING 'groups_name_lower_idx not created: two group names differ only in case';
-    END IF;
-END $$;
 INSERT INTO nativesso_schema(version) VALUES (66) ON CONFLICT (version) DO NOTHING;

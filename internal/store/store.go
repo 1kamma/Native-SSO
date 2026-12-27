@@ -145,6 +145,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("migration: %w", err)
 		}
 	}
+	if err = s.ensureCaseInsensitiveNames(ctx); err != nil {
+		return err
+	}
 	if err = s.invalidatePlaceholderPasswords(ctx, firstFullPlaceholderSweep); err != nil {
 		return err
 	}
@@ -687,4 +690,31 @@ func (s *Store) query(statement string) string {
 		statement = strings.ReplaceAll(statement, fmt.Sprintf("$%d", index), fmt.Sprintf("?%d", index))
 	}
 	return statement
+}
+
+// ensureCaseInsensitiveNames makes user names and group names unique ignoring case on PostgreSQL (RG-17), as they
+// are on SQLite. Two concurrent creates that differ only in case could otherwise both pass the COUNT check. An index
+// is created only when no duplicate exists yet, so an installation that has one still starts: it logs a warning, and
+// the index can be added by hand after the duplicate is renamed.
+func (s *Store) ensureCaseInsensitiveNames(ctx context.Context) error {
+	if s.dialect != "postgres" {
+		return nil
+	}
+	for _, index := range []struct{ name, table, column string }{
+		{"users_username_lower_idx", "users", "username"},
+		{"groups_name_lower_idx", "groups", "name"},
+	} {
+		var duplicates int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM `+index.table+` GROUP BY lower(`+index.column+`) HAVING COUNT(*) > 1) d`).Scan(&duplicates); err != nil {
+			return err
+		}
+		if duplicates > 0 {
+			slog.Warn("a unique index on lower("+index.column+") was not created because two names differ only in case; rename one and restart", "index", index.name, "table", index.table)
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS `+index.name+` ON `+index.table+` (lower(`+index.column+`))`); err != nil {
+			return fmt.Errorf("migration: %w", err)
+		}
+	}
+	return nil
 }

@@ -15,7 +15,7 @@ func TestSyncByServiceAccountIsAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE payload LIKE '%svc-1%'`).Scan(&n); err != nil || n == 0 {
+	if err := database.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE CAST(payload AS TEXT) LIKE '%svc-1%'`).Scan(&n); err != nil || n == 0 {
 		t.Errorf("no audit rows name the service account: %d %v", n, err)
 	}
 }
