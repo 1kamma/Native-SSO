@@ -339,6 +339,12 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 		if groupID == "" {
 			continue
 		}
+		if adminInitiated {
+			// an administrator's run approves the group with the rights it has now, for unattended runs (LD-9)
+			if err = s.approveSyncedGroup(ctx, tx, sourceID, groupID, actorUserID(ctx)); err != nil {
+				return "", err
+			}
+		}
 		if !adminInitiated {
 			var grants int
 			if err = tx.QueryRowContext(ctx, s.query(`WITH RECURSIVE up(id) AS (SELECT $1 UNION SELECT p.parent_group_id FROM group_parents p JOIN up ON p.child_group_id=up.id) SELECT COUNT(*) FROM up JOIN admin_groups a ON a.group_id=up.id`), groupID).Scan(&grants); err != nil {
@@ -354,6 +360,14 @@ func (s *Store) SyncSCIMSource(ctx context.Context, sourceID string, snap domain
 				} else if carries {
 					events = append(events, map[string]any{"source_id": sourceID, "group_id": groupID, "reason": "carries roles"})
 					continue // a delegate's run does not change who holds a role through the directory
+				}
+			}
+			if !delegateInitiated {
+				if approved, aerr := s.syncGroupApproved(ctx, tx, sourceID, groupID); aerr != nil {
+					return "", aerr
+				} else if !approved {
+					events = append(events, map[string]any{"source_id": sourceID, "group_id": groupID, "reason": "rights not approved by an administrator's run"})
+					continue // an unattended run changes a group with rights only after an administrator's run approved it
 				}
 			}
 		}

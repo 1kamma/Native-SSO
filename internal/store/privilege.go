@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 )
 
 // The privilege rule, in one place: nobody may grant, assign or change more than
@@ -358,4 +362,78 @@ func groupCarriesRole(ctx context.Context, s *Store, q interface {
 	var n int
 	err := q.QueryRowContext(ctx, s.query(`WITH RECURSIVE up(id) AS (SELECT $1 UNION SELECT p.parent_group_id FROM group_parents p JOIN up ON p.child_group_id=up.id) SELECT COUNT(*) FROM up JOIN group_roles gr ON gr.group_id=up.id`), groupID).Scan(&n)
 	return n > 0, err
+}
+
+type syncQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// groupRightsDigest summarises what membership of a group confers: the roles of the group and of every group that
+// contains it, their permissions, and administrator designation. It is empty for a group that confers nothing. It
+// takes the transaction of the sync, because a SQLite database has a single connection.
+func (s *Store) groupRightsDigest(ctx context.Context, q syncQuerier, groupID string) (string, error) {
+	const up = `WITH RECURSIVE up(id) AS (SELECT $1 UNION SELECT p.parent_group_id FROM group_parents p JOIN up ON p.child_group_id=up.id) `
+	var parts []string
+	for _, query := range []string{
+		up + `SELECT 'role:'||gr.role_id FROM group_roles gr JOIN up ON up.id=gr.group_id`,
+		up + `SELECT 'perm:'||gr.role_id||':'||rp.permission FROM group_roles gr JOIN up ON up.id=gr.group_id JOIN role_permissions rp ON rp.role_id=gr.role_id`,
+		up + `SELECT 'scope:'||gr.role_id||':'||sc.permission||'@'||sc.resource_kind||':'||sc.resource_id FROM group_roles gr JOIN up ON up.id=gr.group_id JOIN role_permission_scopes sc ON sc.role_id=gr.role_id`,
+		up + `SELECT 'admin:'||a.group_id FROM admin_groups a JOIN up ON up.id=a.group_id`,
+	} {
+		rows, err := q.QueryContext(ctx, s.query(query), groupID)
+		if err != nil {
+			return "", err
+		}
+		for rows.Next() {
+			var part string
+			if err = rows.Scan(&part); err != nil {
+				rows.Close()
+				return "", err
+			}
+			parts = append(parts, part)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return "", err
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	sort.Strings(parts)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// syncGroupApproved reports whether an unattended (scheduled) sync may change the membership of a group. A group
+// that confers nothing needs no approval. One that carries roles or administrator rights needs an administrator to
+// have run the synchronization with the group's rights as they are now: the approval is recorded by such a run and
+// ends when a role is added to the group or a role's permissions change (LD-9).
+func (s *Store) syncGroupApproved(ctx context.Context, q syncQuerier, sourceID, groupID string) (bool, error) {
+	digest, err := s.groupRightsDigest(ctx, q, groupID)
+	if err != nil || digest == "" {
+		return true, err
+	}
+	var approved string
+	err = q.QueryRowContext(ctx, s.query(`SELECT rights_digest FROM sync_group_approvals WHERE source_id=$1 AND group_id=$2`), sourceID, groupID).Scan(&approved)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil && approved == digest, err
+}
+
+// approveSyncedGroup records that an administrator's synchronization applied the group with its current rights.
+func (s *Store) approveSyncedGroup(ctx context.Context, q syncQuerier, sourceID, groupID, actorID string) error {
+	digest, err := s.groupRightsDigest(ctx, q, groupID)
+	if err != nil {
+		return err
+	}
+	if digest == "" {
+		_, err = q.ExecContext(ctx, s.query(`DELETE FROM sync_group_approvals WHERE source_id=$1 AND group_id=$2`), sourceID, groupID)
+		return err
+	}
+	_, err = q.ExecContext(ctx, s.query(`INSERT INTO sync_group_approvals(source_id,group_id,rights_digest,approved_by,approved_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(source_id,group_id) DO UPDATE SET rights_digest=excluded.rights_digest,approved_by=excluded.approved_by,approved_at=excluded.approved_at`), sourceID, groupID, digest, actorID, time.Now().UTC())
+	return err
 }
