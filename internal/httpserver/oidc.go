@@ -520,6 +520,9 @@ func (h *handler) applicationsData(r *http.Request, session domain.Session) (pag
 	if err = h.attachAccess(r, session, "/admin/applications", &data); err != nil {
 		return page{}, err
 	}
+	if data.EndpointProtection, err = h.backend.EndpointProtections(r.Context()); err != nil {
+		return page{}, err
+	}
 	return data, nil
 }
 

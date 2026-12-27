@@ -757,6 +757,18 @@ func (s *Store) UpdateOIDCClient(ctx context.Context, actorID, id, name string, 
 			return fmt.Errorf("invalid redirect URI %q", raw)
 		}
 	}
+	// A failed lookup must not let the change through unchecked. A missing application is reported by the UPDATE below.
+	existing, gerr := s.OIDCClient(ctx, id)
+	if gerr != nil && !errors.Is(gerr, sql.ErrNoRows) {
+		return gerr
+	}
+	var auditEndpoint func()
+	if gerr == nil && !sameStrings(existing.RedirectURIs, redirectURIs) {
+		var err error
+		if auditEndpoint, err = s.requireEndpointChange(ctx, actorID, domain.AppOIDC, id, "redirect URIs", remote); err != nil {
+			return err
+		}
+	}
 	encoded, err := json.Marshal(redirectURIs)
 	if err != nil {
 		return err
@@ -771,6 +783,9 @@ func (s *Store) UpdateOIDCClient(ctx context.Context, actorID, id, name string, 
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
 		return fmt.Errorf("application not found")
+	}
+	if auditEndpoint != nil {
+		auditEndpoint()
 	}
 	_ = s.Audit(ctx, actorID, "oidc.client_updated", remote, map[string]any{"client_id": id, "name": name})
 	return nil

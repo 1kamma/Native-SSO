@@ -398,6 +398,10 @@ func (fakeBackend) SigningPublicKeys(context.Context) ([]store.PublicSigningKey,
 func (fakeBackend) SetSAMLServiceProviderVerifiedEmailOnly(context.Context, string, string, bool, string) error {
 	return nil
 }
+func (fakeBackend) SetEndpointProtection(context.Context, string, string, string, string, string) error {
+	return nil
+}
+func (fakeBackend) EndpointProtections(context.Context) (map[string]string, error) { return nil, nil }
 func (fakeBackend) SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error {
 	return nil
 }
