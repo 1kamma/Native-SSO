@@ -122,6 +122,14 @@ func TestInstalledUnitPathsMustBeWrittableAsTheyAre(t *testing.T) {
 			t.Errorf("accepted %q", bad)
 		}
 	}
+	for _, bad := range []string{"/opt/ns%h/nativesso", "/opt/$X/nativesso", "/opt/n\"s/nativesso", "/opt/a\\b/nativesso"} {
+		values := validForm()
+		values.InstallServices = true
+		values.BinaryPath = bad
+		if _, _, _, err := validate(values); err == nil {
+			t.Errorf("accepted the binary path %q", bad)
+		}
+	}
 	values := validForm()
 	values.InstallServices = true
 	if _, _, _, err := validate(values); err != nil {

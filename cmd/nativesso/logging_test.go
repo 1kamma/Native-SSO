@@ -39,3 +39,19 @@ func TestNewLoggerLevelAndFormat(t *testing.T) {
 		}
 	}
 }
+
+// A typo in the log settings stops a service, but never a command-line command used to recover.
+func TestBadLogSettingsOnlyStopServices(t *testing.T) {
+	t.Setenv("NATIVESSO_LOG_LEVEL", "verbose")
+	if err := configureLogging(true); err == nil {
+		t.Error("a service started with a bad log level")
+	}
+	if err := configureLogging(false); err != nil {
+		t.Errorf("a command-line command was stopped: %v", err)
+	}
+	for command, want := range map[string]bool{"server": true, "worker": true, "ldap": true, "radius": true, "admin": false, "backup": false, "restore": false, "update": false, "blueprint": false, "version": false} {
+		if longRunning(command) != want {
+			t.Errorf("%s: %v", command, !want)
+		}
+	}
+}

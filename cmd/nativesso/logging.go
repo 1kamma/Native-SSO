@@ -34,13 +34,28 @@ func newLogger(level, format string, w io.Writer) (*slog.Logger, error) {
 	return nil, fmt.Errorf("NATIVESSO_LOG_FORMAT %q is not text or json", format)
 }
 
-// configureLogging applies NATIVESSO_LOG_LEVEL and NATIVESSO_LOG_FORMAT. A bad value stops the start with a clear
-// message: silently logging at the wrong level would hide exactly what the operator tried to see.
-func configureLogging() error {
+// configureLogging applies NATIVESSO_LOG_LEVEL and NATIVESSO_LOG_FORMAT. For the long-running roles a bad value stops
+// the start with a clear message: silently logging at the wrong level would hide exactly what the operator tried to
+// see. A command-line command (admin, backup, restore, update, blueprint) never fails on it, so a typo in the
+// environment file cannot block the tools used to recover: it keeps the defaults and says so.
+func configureLogging(strict bool) error {
 	logger, err := newLogger(os.Getenv("NATIVESSO_LOG_LEVEL"), os.Getenv("NATIVESSO_LOG_FORMAT"), os.Stderr)
 	if err != nil {
-		return err
+		if strict {
+			return err
+		}
+		slog.Warn("ignoring the log settings", "error", err)
+		return nil
 	}
 	slog.SetDefault(logger)
 	return nil
+}
+
+// longRunning lists the commands that run as services.
+func longRunning(command string) bool {
+	switch command {
+	case "server", "worker", "ldap", "radius":
+		return true
+	}
+	return false
 }

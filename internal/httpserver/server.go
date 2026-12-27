@@ -357,6 +357,7 @@ type handler struct {
 	templates         *template.Template
 	mux               *http.ServeMux
 	limiter           *ratelimit.Limiter
+	logLimiter        *ratelimit.Limiter // throttles the rejection log, apart from the rate-limit buckets
 	samlIDs           idCache
 	crlMu             sync.Mutex
 	crlCache          map[string]crlCacheEntry
@@ -504,7 +505,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h := &handler{
 		config: cfg, backend: backend,
 		templates: template.Must(template.New("").Funcs(template.FuncMap{"kindLabel": kindLabel, "hasPrefix": strings.HasPrefix, "requirementLabel": requirementLabel, "join": strings.Join, "mappingSourceLabel": mappingSourceLabel, "splitScopes": func(s string) []string { return strings.Fields(s) }, "scopeChecked": func(c domain.OIDCClient, scope string) bool { return c.ScopeAllowed(scope) }, "ldapPresets": ldapsource.Presets, "endpointLevel": endpointLevel}).ParseFS(assets, "templates/*.html")),
-		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: ratelimit.New(),
+		mux:       http.NewServeMux(), proxyHosts: map[string]proxyHostEntry{}, limiter: ratelimit.New(), logLimiter: ratelimit.NewWithMax(5000),
 	}
 	h.mux.HandleFunc("GET /static/app.css", h.css)
 	h.mux.HandleFunc("GET /static/passkeys.js", h.passkeyJS)
@@ -691,7 +692,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
 	setCSRFKey(cfg.EncryptionKey)
-	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.logRejected(h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))))
+	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(h.logRejected(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }

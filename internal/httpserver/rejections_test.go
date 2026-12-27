@@ -5,10 +5,12 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 )
 
 type lockedBuffer struct {
@@ -97,5 +99,44 @@ func TestSAMLIssuerWhitespaceIsTrimmed(t *testing.T) {
 	resp, body := f.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest("_9", "\n    "+spEntity+"\n  ", spACS, false)}}.Encode())
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("a padded Issuer was refused: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestCutRunesNeverSplitsACharacter(t *testing.T) {
+	got := cutRunes(strings.Repeat("ש", 400), 300)
+	if !utf8.ValidString(got) || utf8.RuneCountInString(got) != 301 { // 300 characters and the mark
+		t.Errorf("%d runes, valid %v", utf8.RuneCountInString(got), utf8.ValidString(got))
+	}
+	if cutRunes("short", 300) != "short" {
+		t.Error("a short string was changed")
+	}
+}
+
+// The wrapper used for the rejection log must not take away what a response writer can do.
+func TestTraceWriterKeepsStreamingAndUpgrades(t *testing.T) {
+	rec := httptest.NewRecorder()
+	tw := &traceWriter{ResponseWriter: rec}
+	if err := http.NewResponseController(tw).Flush(); err != nil || !rec.Flushed {
+		t.Errorf("flush through the wrapper: %v flushed=%v", err, rec.Flushed)
+	}
+	if tw.Unwrap() != http.ResponseWriter(rec) {
+		t.Error("Unwrap does not return the wrapped writer")
+	}
+	if _, _, err := tw.Hijack(); err == nil {
+		t.Error("a recorder cannot be hijacked, and the wrapper must say so")
+	}
+}
+
+// A very long path is cut in the log line.
+func TestRejectionLogCutsALongPath(t *testing.T) {
+	f := newOIDCFixture(t)
+	logs := captureLogs(t)
+	resp, _ := f.page("/outpost.nativesso/auth/" + strings.Repeat("x", 8000))
+	if resp.StatusCode < 400 {
+		t.Fatalf("the request was not refused: %d", resp.StatusCode)
+	}
+	line := logs.String()
+	if !strings.Contains(line, "request rejected") || len(line) > 2000 {
+		t.Errorf("%d bytes logged:\n%.300s", len(line), line)
 	}
 }

@@ -307,8 +307,10 @@ func validate(values form) (config.Config, domain.LDAPSettings, domain.RADIUSSet
 		return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("environment path must be an absolute POSIX path without control characters")
 	}
 	if values.InstallServices {
-		if problem := unitPathProblem(values.EnvironmentPath); problem != "" {
-			return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("environment path %s: it is written into the systemd unit as it is", problem)
+		for label, value := range map[string]string{"environment path": values.EnvironmentPath, "installed binary path": values.BinaryPath} {
+			if problem := unitPathProblem(value); problem != "" {
+				return config.Config{}, domain.LDAPSettings{}, domain.RADIUSSettings{}, fmt.Errorf("%s %s: it is written into the systemd unit as it is", label, problem)
+			}
 		}
 	}
 	if values.InstallServices && (!path.IsAbs(values.BinaryPath) || containsControl(values.BinaryPath) || strings.ContainsAny(values.BinaryPath, " \t")) {

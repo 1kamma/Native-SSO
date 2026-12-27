@@ -1,9 +1,11 @@
 package httpserver
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -51,6 +53,23 @@ type traceWriter struct {
 }
 
 func (t *traceWriter) WriteHeader(code int) { t.status = code; t.ResponseWriter.WriteHeader(code) }
+
+// Unwrap, Flush and Hijack keep the wrapped writer's abilities (http.ResponseController, streaming responses,
+// protocol upgrades) available to whatever runs inside the wrapper.
+func (t *traceWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
+func (t *traceWriter) Flush() {
+	if f, ok := t.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (t *traceWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := t.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, http.ErrNotSupported
+}
 
 func (t *traceWriter) Write(b []byte) (int, error) {
 	if t.status == 0 {

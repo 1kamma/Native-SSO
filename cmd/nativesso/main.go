@@ -52,7 +52,7 @@ func run() error {
 			return err
 		}
 	}
-	if err := configureLogging(); err != nil {
+	if err := configureLogging(longRunning(command)); err != nil {
 		return err
 	}
 	switch command {
