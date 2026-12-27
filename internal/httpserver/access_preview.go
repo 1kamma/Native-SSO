@@ -109,11 +109,10 @@ func (h *handler) previewRelease(ctx context.Context, user domain.User, kind, id
 				break
 			}
 		}
-		attrs, order := samlAttributes(user, groups, directory, sp.Attributes)
+		attrs, order, withheld := samlReleasedAttributes(sp, user, groups, directory)
 		p := &releasePreview{Kind: kind, Subject: user.ID, Format: "persistent"}
-		if sp.VerifiedEmailOnly && !user.EmailVerified {
+		if withheld {
 			p.Notes = append(p.Notes, "This provider releases only verified email addresses and this user's address is not verified: no email is sent and the NameID is the persistent user ID.")
-			user.Email = ""
 		} else if sp.NameIDFormat == "email" {
 			p.Subject, p.Format = user.Email, "emailAddress"
 			if user.Email == "" {
