@@ -507,3 +507,45 @@ document.addEventListener('DOMContentLoaded', function () {
     } catch (e) { /* ignore */ }
   });
 });
+
+// ── Debug logs: copy a message, expand or collapse all ───────────────────────────────────────────────────────────
+// [data-copy-target="<id>"] copies the text of that element; [data-details-all="open|close"] opens or closes every
+// <details> inside the element named by data-details-scope.
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('[data-copy-target]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var source = document.getElementById(button.dataset.copyTarget);
+      if (!source) { return; }
+      var text = source.textContent;
+      var done = function () {
+        var label = button.textContent;
+        button.textContent = 'Copied';
+        setTimeout(function () { button.textContent = label; }, 1500);
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done, function () { fallback(text); done(); });
+      } else {
+        fallback(text);
+        done();
+      }
+    });
+  });
+  function fallback(text) {
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand('copy'); } catch (e) { /* nothing more to try */ }
+    document.body.removeChild(area);
+  }
+  document.querySelectorAll('[data-details-all]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var scope = document.querySelector(button.dataset.detailsScope);
+      if (!scope) { return; }
+      var open = button.dataset.detailsAll === 'open';
+      scope.querySelectorAll('details').forEach(function (d) { d.open = open; });
+    });
+  });
+});

@@ -306,6 +306,10 @@ type Backend interface {
 	UpdateSAMLServiceProvider(context.Context, string, string, string, string, []string, string, string) error
 	SetSAMLAttributeMapping(context.Context, string, string, string, string, string, string) error
 	DeleteSAMLAttributeMapping(context.Context, string, string, string, string) error
+	SetDebug(context.Context, string, string, string, *time.Time, string) error
+	DebugUntil(context.Context, string, string) (*time.Time, error)
+	ListDebug(context.Context, string, string, int) ([]domain.DebugEvent, error)
+	ClearDebug(context.Context, string, string, string, string) error
 	SAMLDebugUntil(context.Context) (*time.Time, error)
 	SetSAMLDebug(context.Context, string, *time.Time, string) error
 	RecordSAMLDebug(context.Context, domain.SAMLDebugMessage) error
@@ -485,6 +489,7 @@ type page struct {
 	AccessMethodNames         []string
 	SAMLDebug                 []samlDebugEntry
 	SAMLDebugUntil            *time.Time
+	Debug                     *debugView
 	SAMLStaged                bool
 	SAMLFingerprints          []string
 	Recovery                  bool
@@ -517,6 +522,16 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /saml/slo", h.samlTrace(h.samlSLO))
 	h.mux.HandleFunc("POST /saml/slo", h.samlTrace(h.samlSLO))
 	h.mux.HandleFunc("GET /admin/saml/debug", h.samlDebugPage)
+	h.mux.HandleFunc("GET /admin/oidc/debug", h.oidcDebugPage)
+	h.mux.HandleFunc("POST /admin/oidc/debug", h.oidcDebugControl)
+	h.mux.HandleFunc("GET /admin/debug/source", h.sourceDebugPage)
+	h.mux.HandleFunc("POST /admin/debug/source", h.sourceDebugControl)
+	h.mux.HandleFunc("GET /saml/debug", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/saml/debug", http.StatusSeeOther)
+	})
+	h.mux.HandleFunc("GET /oidc/debug", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/oidc/debug", http.StatusSeeOther)
+	})
 	h.mux.HandleFunc("POST /admin/saml/debug", h.samlDebugControl)
 	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
 	h.mux.HandleFunc("POST /admin/applications/protection", h.endpointProtection)
@@ -569,12 +584,12 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /health/ready", h.ready)
 	h.mux.HandleFunc("GET /.well-known/openid-configuration", h.discovery)
 	h.mux.HandleFunc("GET /oauth2/jwks", h.jwks)
-	h.mux.HandleFunc("GET /oauth2/authorize", h.authorizeGet)
-	h.mux.HandleFunc("POST /oauth2/authorize", h.authorizePost)
-	h.mux.HandleFunc("POST /oauth2/token", h.token)
-	h.mux.HandleFunc("POST /oauth2/revoke", h.revoke)
-	h.mux.HandleFunc("GET /oauth2/userinfo", h.userinfo)
-	h.mux.HandleFunc("POST /oauth2/userinfo", h.userinfo)
+	h.mux.HandleFunc("GET /oauth2/authorize", h.oidcTrace(h.authorizeGet))
+	h.mux.HandleFunc("POST /oauth2/authorize", h.oidcTrace(h.authorizePost))
+	h.mux.HandleFunc("POST /oauth2/token", h.oidcTrace(h.token))
+	h.mux.HandleFunc("POST /oauth2/revoke", h.oidcTrace(h.revoke))
+	h.mux.HandleFunc("GET /oauth2/userinfo", h.oidcTrace(h.userinfo))
+	h.mux.HandleFunc("POST /oauth2/userinfo", h.oidcTrace(h.userinfo))
 	h.mux.HandleFunc("GET /", h.home)
 	h.mux.HandleFunc("GET /setup", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "An operator must run nativesso admin create on the server before sign-in.", http.StatusServiceUnavailable)

@@ -35,6 +35,7 @@ type Store struct {
 	encryptionKey      []byte
 	publicBaseURL      string
 	releaseMaintenance func()
+	debug              debugState
 }
 
 // SetPublicBaseURL sets the externally reachable URL of this server; it is

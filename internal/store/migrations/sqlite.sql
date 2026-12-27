@@ -701,3 +701,14 @@ CREATE TABLE IF NOT EXISTS app_endpoint_protection (
     PRIMARY KEY (kind, app_id)
 );
 INSERT INTO nativesso_schema(version) VALUES (69) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS debug_settings (
+    category TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', record_until TIMESTAMP NOT NULL,
+    PRIMARY KEY (category, subject)
+);
+CREATE TABLE IF NOT EXISTS debug_events (
+    id TEXT PRIMARY KEY, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    category TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', event TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS debug_events_lookup_idx ON debug_events(category, subject, created_at);
+INSERT INTO nativesso_schema(version) VALUES (70) ON CONFLICT (version) DO NOTHING;

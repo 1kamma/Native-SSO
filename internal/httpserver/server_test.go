@@ -669,9 +669,17 @@ func (fakeBackend) UserDirectoryAttributes(context.Context, string) ([]domain.Di
 func (fakeBackend) SessionIdleRemaining(context.Context, string, int) (time.Duration, bool, error) {
 	return 0, true, nil
 }
-func (fakeBackend) SAMLDebugUntil(context.Context) (*time.Time, error)             { return nil, nil }
-func (fakeBackend) SetSAMLDebug(context.Context, string, *time.Time, string) error { return nil }
-func (fakeBackend) RecordSAMLDebug(context.Context, domain.SAMLDebugMessage) error { return nil }
+func (fakeBackend) SetDebug(context.Context, string, string, string, *time.Time, string) error {
+	return nil
+}
+func (fakeBackend) DebugUntil(context.Context, string, string) (*time.Time, error) { return nil, nil }
+func (fakeBackend) ListDebug(context.Context, string, string, int) ([]domain.DebugEvent, error) {
+	return nil, nil
+}
+func (fakeBackend) ClearDebug(context.Context, string, string, string, string) error { return nil }
+func (fakeBackend) SAMLDebugUntil(context.Context) (*time.Time, error)               { return nil, nil }
+func (fakeBackend) SetSAMLDebug(context.Context, string, *time.Time, string) error   { return nil }
+func (fakeBackend) RecordSAMLDebug(context.Context, domain.SAMLDebugMessage) error   { return nil }
 func (fakeBackend) ListSAMLDebug(context.Context, int) ([]domain.SAMLDebugMessage, error) {
 	return nil, nil
 }

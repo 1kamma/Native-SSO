@@ -839,3 +839,11 @@ type EmailReview struct {
 	// At is when it was verified or denied, or when the outstanding link was sent.
 	At time.Time
 }
+
+// DebugEvent is one recorded step of a debug log: a protocol message (category "oidc") or a step of a connection to
+// a source (category "source", subject the source's ID). Detail is text for an administrator to read, with secrets
+// already removed.
+type DebugEvent struct {
+	ID, Category, Subject, Event, Outcome, Detail string
+	CreatedAt                                     time.Time
+}

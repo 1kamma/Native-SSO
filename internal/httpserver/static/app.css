@@ -32,3 +32,7 @@ html[data-theme="light"]{color-scheme:light}html[data-theme="light"] body{backgr
 .table-scroll{overflow-x:auto;max-width:100%}.table-scroll>table{margin:0}
 th{position:relative}.col-resizer{position:absolute;top:0;right:0;bottom:0;width:9px;cursor:col-resize;touch-action:none;user-select:none}.col-resizer::after{content:'';position:absolute;top:22%;bottom:22%;right:3px;width:2px;border-radius:1px;background:var(--line)}.col-resizer:hover::after,.col-resizer:focus-visible::after,.col-resizing::after{background:var(--accent)}.col-resizer:focus-visible{outline:none}
 @media(max-width:760px){.table-scroll>table{display:table}}
+
+.debug-events{display:grid}.debug-event{border-top:1px solid var(--line)}.debug-event>summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .9rem;padding:.65rem 1.2rem;cursor:pointer}.debug-event>summary:hover{background:#1a2035}html[data-theme="light"] .debug-event>summary:hover{background:#eef0f6}.debug-event>summary::before{content:'▸';color:var(--muted)}.debug-event[open]>summary::before{content:'▾'}.debug-event>summary time{color:var(--muted);font-variant-numeric:tabular-nums}.debug-event>summary .muted{overflow-wrap:anywhere;font-size:.85rem}
+.debug-body{padding:.4rem 1.2rem 1.1rem}.debug-body>button{margin-bottom:.6rem}.debug-body pre{margin:0;max-height:36rem;overflow:auto;white-space:pre;tab-size:2}
+.panel-head .row-actions{margin:0;padding:0;border:0}

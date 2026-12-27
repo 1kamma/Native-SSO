@@ -50,6 +50,9 @@ type traceWriter struct {
 	http.ResponseWriter
 	status int
 	body   []byte
+	// all makes the writer keep the start of any body, not only of an error, up to limit bytes (default 2048).
+	all   bool
+	limit int
 }
 
 func (t *traceWriter) WriteHeader(code int) { t.status = code; t.ResponseWriter.WriteHeader(code) }
@@ -75,8 +78,12 @@ func (t *traceWriter) Write(b []byte) (int, error) {
 	if t.status == 0 {
 		t.status = http.StatusOK
 	}
-	if t.status >= 400 && len(t.body) < 2048 {
-		t.body = append(t.body, b[:min(len(b), 2048-len(t.body))]...)
+	limit := t.limit
+	if limit == 0 {
+		limit = 2048
+	}
+	if (t.status >= 400 || t.all) && len(t.body) < limit {
+		t.body = append(t.body, b[:min(len(b), limit-len(t.body))]...)
 	}
 	return t.ResponseWriter.Write(b)
 }

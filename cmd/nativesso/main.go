@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"nativesso/internal/config"
+	"nativesso/internal/debugtrace"
 	"nativesso/internal/httpserver"
 	"nativesso/internal/ldapserver"
 	"nativesso/internal/ldapsource"
@@ -307,6 +308,9 @@ func openLockedDatabase(ctx context.Context, cfg config.Config, maintenance bool
 		} else if n > 0 {
 			slog.Info("sealed values that were stored in plain text", "count", n)
 		}
+		// Debug traces of sources and of the OpenID Connect endpoints are written by the process that does the work:
+		// the server, and the worker for scheduled synchronizations.
+		debugtrace.Install(database)
 	}
 	return database, nil
 }
