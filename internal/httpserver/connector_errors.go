@@ -1,19 +1,13 @@
 package httpserver
 
 import (
-	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/textproto"
-	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
@@ -28,37 +22,53 @@ import (
 // fails, and are rate limited per user.
 
 const (
-	problemUnreachable = "could not connect to the server"
-	problemTLS         = "the TLS connection or the server certificate was not accepted"
+	problemUnreachable = "could not connect to the server, or it did not answer as expected"
 	problemNotAllowed  = "the address is not allowed by this server's outbound connection policy"
+	problemTLSTrust    = "the server's TLS certificate is not signed by a trusted CA: add its CA chain to the source"
+	problemTLSHost     = "the server's TLS certificate does not match the host name used to connect"
+	problemTLSInvalid  = "the server's TLS certificate is expired or not valid"
 )
 
-// connectorFailureFloor is the least time a failed connection takes to be reported, so a refused connection and a
-// timeout cannot be told apart by how fast the answer came.
+// connectorFailureFloor is the least time a failed action takes to be reported, whatever the cause, so a refusal, a
+// timeout and a service that answered with something unexpected cannot be told apart by how fast the answer came.
 var connectorFailureFloor = 3 * time.Second
 
+// Connector actions allow ten runs per administrator, refilling ten a minute. The synchronization API used by
+// automation has a larger allowance.
+const (
+	connectorTestBurst = 10
+	connectorTestRate  = 10.0 / 60
+	connectorSyncBurst = 60
+	connectorSyncRate  = 1.0
+)
+
 // connectorProblem turns an error from a connector into a message that says what kind of failure it was without
-// saying which network condition caused it. Errors that are the application's own (a missing field, a bad value)
-// pass through unchanged.
+// saying which network condition caused it, and without showing what answered. Only failures that are about the
+// intended service, and that the administrator can act on, keep their own message: a certificate that is not
+// trusted, does not match the name or is expired (the handshake already happened, so they say nothing about a port
+// that is not a TLS service), a rejected bind, and an LDAP, SMTP or RADIUS reply. Every other error, including one
+// that is not recognised, is reported as "could not connect": a closed port, a filtered one, and an open one that
+// speaks something else all look the same. The caller validates the source's own settings first and shows those
+// errors as they are.
 func connectorProblem(err error) (message string, network bool) {
 	if err == nil {
 		return "", false
 	}
 	var ldapErr *ldap.Error
-	var tlsVerify *tls.CertificateVerificationError
 	var unknownAuthority x509.UnknownAuthorityError
 	var hostname x509.HostnameError
 	var invalid x509.CertificateInvalidError
-	var recordHeader tls.RecordHeaderError
 	var smtpErr *textproto.Error
-	var netErr net.Error
-	var opErr *net.OpError
 	text := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(text, "refusing to connect"):
 		return problemNotAllowed, false
-	case errors.As(err, &tlsVerify), errors.As(err, &unknownAuthority), errors.As(err, &hostname), errors.As(err, &invalid), errors.As(err, &recordHeader), strings.Contains(text, "tls:"), strings.Contains(text, "x509:"):
-		return problemTLS, true
+	case errors.As(err, &unknownAuthority):
+		return problemTLSTrust, false
+	case errors.As(err, &hostname):
+		return problemTLSHost, false
+	case errors.As(err, &invalid):
+		return problemTLSInvalid, false
 	case errors.As(err, &ldapErr):
 		switch ldapErr.ResultCode {
 		case ldap.ErrorNetwork, ldap.LDAPResultTimeLimitExceeded:
@@ -71,26 +81,19 @@ func connectorProblem(err error) (message string, network bool) {
 		return fmt.Sprintf("the mail server answered with an error (code %d)", smtpErr.Code), false
 	case strings.Contains(text, "radius access-reject"):
 		return "the RADIUS server rejected the login", false
-	case errors.As(err, &netErr), errors.As(err, &opErr),
-		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded),
-		errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH),
-		strings.Contains(text, "connection refused"), strings.Contains(text, "i/o timeout"), strings.Contains(text, "no such host"), strings.Contains(text, "no route to host"), strings.Contains(text, "connection reset"), strings.Contains(text, "network is unreachable"), strings.Contains(text, "timed out"), strings.Contains(text, "unexpected eof"):
-		return problemUnreachable, true
 	}
-	return err.Error(), false
+	return problemUnreachable, true
 }
 
 // connectorFailure reports a failed connector action: the raw error goes to the log, the caller gets the category,
 // and a failed connection is held to connectorFailureFloor counted from start.
 func (h *handler) connectorFailure(r *http.Request, start time.Time, action string, err error) string {
-	message, network := connectorProblem(err)
+	message, _ := connectorProblem(err)
 	slog.Warn("connector action failed", "action", action, "error", err)
-	if network {
-		if wait := connectorFailureFloor - time.Since(start); wait > 0 {
-			select {
-			case <-time.After(wait):
-			case <-r.Context().Done():
-			}
+	if wait := connectorFailureFloor - time.Since(start); wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-r.Context().Done():
 		}
 	}
 	return message
@@ -99,10 +102,15 @@ func (h *handler) connectorFailure(r *http.Request, start time.Time, action stri
 // connectorTestAllowed limits how often one administrator can run connector actions, so they cannot be used to sweep
 // a network quickly. It answers 429 and returns false when the allowance is used up.
 func (h *handler) connectorTestAllowed(w http.ResponseWriter, session domain.Session) bool {
-	if h.limiter.Allow("connector-test|"+session.User.ID, 10, 10.0/60) {
+	if h.connectorAllow(session.User.ID) {
 		return true
 	}
 	w.Header().Set("Retry-After", "30")
 	http.Error(w, "too many connection tests; wait a moment", http.StatusTooManyRequests)
 	return false
+}
+
+// connectorAllow takes one token from an administrator's connector-action allowance.
+func (h *handler) connectorAllow(userID string) bool {
+	return h.limiter.Allow("connector-test|"+userID, connectorTestBurst, connectorTestRate)
 }

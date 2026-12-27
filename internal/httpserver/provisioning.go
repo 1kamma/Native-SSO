@@ -123,7 +123,7 @@ func (h *handler) provisioningSave(w http.ResponseWriter, r *http.Request) {
 func (h *handler) provisioningTest(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	h.provisioningAction(w, r, "", func(kind, id string) (*domain.AppSCIMPlan, string, error) {
-		if session, ok := currentSession(r); ok && !h.limiter.Allow("connector-test|"+session.User.ID, 10, 10.0/60) {
+		if session, ok := currentSession(r); ok && !h.connectorAllow(session.User.ID) {
 			return nil, "", fmt.Errorf("too many connection tests; wait a moment")
 		}
 		msg, err := h.backend.TestAppSCIMTarget(r.Context(), kind, id)

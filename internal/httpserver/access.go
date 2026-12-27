@@ -645,14 +645,20 @@ func (h *handler) emailTest(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		sender, err = mailer.New(cfg)
 	}
+	sent := false
 	if err == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
+		sent = true
 		err = sender.Send(ctx, mailer.Message{To: to, Subject: "NativeSSO test message", Body: "This message confirms that NativeSSO can deliver email.\n"})
 	}
 	_ = h.backend.Audit(r.Context(), session.User.ID, "smtp.test_sent", r.RemoteAddr, map[string]any{"to": to, "ok": err == nil})
 	if err != nil {
-		data.Error = "Test message failed: " + h.connectorFailure(r, start, "smtp.test", err)
+		if sent {
+			data.Error = "Test message failed: " + h.connectorFailure(r, start, "smtp.test", err)
+		} else {
+			data.Error = "Test message failed: " + err.Error() // the settings themselves, before any connection
+		}
 		w.WriteHeader(http.StatusBadGateway)
 	} else {
 		data.SourceMessage = "Test message accepted by the relay for " + to + "."

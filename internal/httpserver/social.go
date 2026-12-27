@@ -225,7 +225,7 @@ func (h *handler) socialDelete(w http.ResponseWriter, r *http.Request) {
 func (h *handler) socialTest(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	h.socialAction(w, r, "Connection test passed", func(s domain.Session) error {
-		if !h.limiter.Allow("connector-test|"+s.User.ID, 10, 10.0/60) {
+		if !h.connectorAllow(s.User.ID) {
 			return fmt.Errorf("too many connection tests; wait a moment")
 		}
 		if err := h.backend.TestSocialSource(r.Context(), r.FormValue("id")); err != nil {
