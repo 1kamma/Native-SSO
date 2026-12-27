@@ -684,3 +684,9 @@ CREATE TABLE IF NOT EXISTS oidc_refresh_assurance (
 );
 INSERT INTO nativesso_schema(version) VALUES (65) ON CONFLICT (version) DO NOTHING;
 INSERT INTO nativesso_schema(version) VALUES (66) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS sync_group_approvals (
+    source_id TEXT NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    rights_digest TEXT NOT NULL, approved_by TEXT NOT NULL DEFAULT '', approved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (source_id, group_id)
+);
+INSERT INTO nativesso_schema(version) VALUES (67) ON CONFLICT (version) DO NOTHING;

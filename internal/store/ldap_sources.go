@@ -392,6 +392,16 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 		managedGroups[groupID] = true
 	}
 	heldGroups := map[string]bool{}
+	// An unattended run (no actor) changes a group that carries rights only while an administrator's run approved the
+	// group with those rights; an administrator's run records that approval (LD-9).
+	unattended := !adminInitiated && !delegateInitiated
+	if adminInitiated {
+		for groupID := range managedGroups {
+			if err = s.approveSyncedGroup(ctx, tx, sourceID, groupID, actorID); err != nil {
+				return err
+			}
+		}
+	}
 	// A run started by a delegated user also holds back every group that carries a role: the delegate may not hand out
 	// rights through the directory that they could not grant themselves.
 	if !adminInitiated {
@@ -409,6 +419,14 @@ func (s *Store) SyncLDAPSource(ctx context.Context, actorID, sourceID string, sn
 				} else if carries {
 					heldGroups[groupID] = true
 					events = append(events, ldapSyncEvent{"ldap_source.admin_group_held", map[string]any{"source_id": sourceID, "group_id": groupID, "reason": "carries roles"}})
+				}
+			}
+			if !heldGroups[groupID] && unattended {
+				if approved, aerr := s.syncGroupApproved(ctx, tx, sourceID, groupID); aerr != nil {
+					return aerr
+				} else if !approved {
+					heldGroups[groupID] = true
+					events = append(events, ldapSyncEvent{"ldap_source.admin_group_held", map[string]any{"source_id": sourceID, "group_id": groupID, "reason": "rights not approved by an administrator's run"}})
 				}
 			}
 		}
