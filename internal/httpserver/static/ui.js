@@ -130,11 +130,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Build / update pagination controls
     var table = tbody.closest('table');
-    var ctrl = table.nextElementSibling;
+    // A wide table is wrapped in .table-scroll (below), and the controls belong after the wrapper.
+    var anchor = table.closest('.table-scroll') || table;
+    var ctrl = anchor.nextElementSibling;
     if (!ctrl || !ctrl.classList.contains('pagination')) {
       ctrl = document.createElement('div');
       ctrl.className = 'pagination';
-      table.insertAdjacentElement('afterend', ctrl);
+      anchor.insertAdjacentElement('afterend', ctrl);
     }
     ctrl.innerHTML = '';
     if (totalPages <= 1) { return; }
@@ -411,3 +413,97 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 })();
+
+// ── Wide tables scroll sideways, and columns can be resized ─────────────────────────────────────────────────────
+// Every table with a header row sits in a .table-scroll wrapper that scrolls sideways when the columns do not fit.
+// A handle on the right edge of each header cell resizes that column by dragging (or with the arrow keys when the
+// handle has the focus); a double click on it restores the automatic width. Widths are remembered per page and table.
+document.addEventListener('DOMContentLoaded', function () {
+  var MIN = 48;
+  var tables = Array.prototype.slice.call(document.querySelectorAll('.content table, main table'));
+  var seen = [];
+  tables.forEach(function (table, index) {
+    if (seen.indexOf(table) !== -1) { return; }
+    seen.push(table);
+    var head = table.tHead && table.tHead.rows[0];
+    if (!head || head.cells.length < 2 || table.hasAttribute('data-no-resize')) { return; }
+
+    var wrap = table.closest('.table-scroll');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'table-scroll';
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    }
+
+    var key = 'colw:' + location.pathname + ':' + (table.id || index);
+    var cells = Array.prototype.slice.call(head.cells);
+
+    function widths() { return cells.map(function (c) { return c.getBoundingClientRect().width; }); }
+    function apply(ws) {
+      cells.forEach(function (c, i) { c.style.width = ws[i] + 'px'; c.style.minWidth = ws[i] + 'px'; });
+      table.style.tableLayout = 'fixed';
+      table.style.width = ws.reduce(function (a, b) { return a + b; }, 0) + 'px';
+    }
+    function reset() {
+      cells.forEach(function (c) { c.style.width = ''; c.style.minWidth = ''; });
+      table.style.tableLayout = '';
+      table.style.width = '';
+      try { localStorage.removeItem(key); } catch (e) { /* storage may be blocked */ }
+    }
+    function save() {
+      try { localStorage.setItem(key, JSON.stringify(cells.map(function (c) { return parseFloat(c.style.width) || 0; }))); } catch (e) { /* ignore */ }
+    }
+
+    cells.forEach(function (cell, i) {
+      var handle = document.createElement('span');
+      handle.className = 'col-resizer';
+      handle.setAttribute('role', 'separator');
+      handle.setAttribute('aria-orientation', 'vertical');
+      handle.setAttribute('aria-label', 'Resize column');
+      handle.tabIndex = 0;
+      cell.appendChild(handle);
+
+      function setWidth(width, ws) {
+        ws[i] = Math.max(MIN, width);
+        apply(ws);
+      }
+      handle.addEventListener('pointerdown', function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        var ws = widths();
+        var startX = event.clientX, startW = ws[i];
+        apply(ws);
+        handle.classList.add('col-resizing');
+        try { handle.setPointerCapture(event.pointerId); } catch (e) { /* synthetic events */ }
+        function move(e) { setWidth(startW + (e.clientX - startX), ws); }
+        function up() {
+          handle.classList.remove('col-resizing');
+          handle.removeEventListener('pointermove', move);
+          handle.removeEventListener('pointerup', up);
+          handle.removeEventListener('pointercancel', up);
+          save();
+        }
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+        handle.addEventListener('pointercancel', up);
+      });
+      handle.addEventListener('click', function (event) { event.stopPropagation(); });
+      handle.addEventListener('dblclick', function (event) { event.stopPropagation(); reset(); });
+      handle.addEventListener('keydown', function (event) {
+        var step = event.shiftKey ? 40 : 10;
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') { return; }
+        event.preventDefault();
+        var ws = widths();
+        apply(ws);
+        setWidth(ws[i] + (event.key === 'ArrowRight' ? step : -step), ws);
+        save();
+      });
+    });
+
+    try {
+      var saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (saved && saved.length === cells.length && saved.every(function (w) { return w >= MIN; })) { apply(saved); }
+    } catch (e) { /* ignore */ }
+  });
+});
