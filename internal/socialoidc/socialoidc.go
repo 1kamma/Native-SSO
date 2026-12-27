@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"nativesso/internal/debugtrace"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,7 +23,11 @@ import (
 	"nativesso/internal/safehttp"
 )
 
-var client = safehttp.New(15 * time.Second)
+var client = func() *http.Client {
+	c := safehttp.New(15 * time.Second)
+	c.Transport = debugtrace.ContextTransport(c.Transport)
+	return c
+}()
 
 var raw = base64.RawURLEncoding
 

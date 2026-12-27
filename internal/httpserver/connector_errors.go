@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"nativesso/internal/debugtrace"
 	"net/http"
 	"net/textproto"
 	"strings"
@@ -86,10 +87,16 @@ func connectorProblem(err error) (message string, network bool) {
 }
 
 // connectorFailure reports a failed connector action: the raw error goes to the log, the caller gets the category,
-// and a failed connection is held to connectorFailureFloor counted from start.
-func (h *handler) connectorFailure(r *http.Request, start time.Time, action string, err error) string {
+// and a failed connection is held to connectorFailureFloor counted from start. When an administrator has switched
+// debugging on for the source (sourceID, "" for an action that has none), the failure is also written to that
+// source's trace and the caller gets the real error: the person asking is the one who opted in to seeing it.
+func (h *handler) connectorFailure(r *http.Request, start time.Time, action, sourceID string, err error) string {
 	message, _ := connectorProblem(err)
 	slog.Warn("connector action failed", "action", action, "error", err)
+	if sourceID != "" && debugtrace.Active(debugtrace.CategorySource, sourceID) {
+		debugtrace.Source(sourceID, "Action failed: "+action, "error", fmt.Sprintf("The action %s failed after %s.\nExact error:\n  %v\nShown to a user without debugging on: %s\n", action, time.Since(start).Round(time.Millisecond), err, message))
+		message = "debugging is on for this source, so this is the exact error: " + err.Error()
+	}
 	if wait := connectorFailureFloor - time.Since(start); wait > 0 {
 		select {
 		case <-time.After(wait):

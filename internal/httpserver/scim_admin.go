@@ -70,7 +70,7 @@ func (h *handler) scimSourceTest(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("too many connection tests; wait a moment")
 		}
 		if _, _, err := h.backend.TestSCIMSource(r.Context(), r.FormValue("id")); err != nil {
-			return fmt.Errorf("connection test failed: %s", h.connectorFailure(r, start, "scim.test", err))
+			return fmt.Errorf("connection test failed: %s", h.connectorFailure(r, start, "scim.test", r.FormValue("id"), err))
 		}
 		return nil
 	})

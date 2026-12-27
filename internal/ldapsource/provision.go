@@ -255,7 +255,7 @@ func firstWord(text string) string {
 // nextID returns the next free numeric ID for attr under base: one above the
 // largest in use, and at least first. Two simultaneous creations can race for
 // the same number; directories with a uniqueness plugin then reject the second.
-func nextID(connection *ldap.Conn, base, attr string, first int) (int, error) {
+func nextID(connection *conn, base, attr string, first int) (int, error) {
 	if first <= 0 {
 		first = 10000
 	}
@@ -275,7 +275,7 @@ func nextID(connection *ldap.Conn, base, attr string, first int) (int, error) {
 // checkRequestedID refuses a uidNumber or gidNumber taken from a request unless it is in the range NativeSSO
 // allocates from (at least FirstID, so never root, wheel, sudo or an existing system account) and, when unique is
 // set, not already used under base.
-func checkRequestedID(connection *ldap.Conn, base, attr string, value, first int, unique bool) error {
+func checkRequestedID(connection *conn, base, attr string, value, first int, unique bool) error {
 	if first <= 0 {
 		first = 10000
 	}
@@ -313,7 +313,7 @@ func checkRequestedHomeShell(p domain.LDAPProvisioning, home, shell string, home
 	return nil
 }
 
-func exists(connection *ldap.Conn, base, filter string) (bool, error) {
+func exists(connection *conn, base, filter string) (bool, error) {
 	request := ldap.NewSearchRequest(base, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 1, 10, false, filter, []string{"1.1"}, nil)
 	result, err := connection.Search(request)
 	if err != nil && !ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
@@ -478,7 +478,7 @@ func CreateUser(source domain.LDAPSource, in domain.LDAPNewUser) (string, error)
 
 // setPasswordOn writes a password with the source's mode; without one, the
 // Password Modify operation, which nearly every directory except AD supports.
-func setPasswordOn(connection *ldap.Conn, source domain.LDAPSource, dn, newPassword string) error {
+func setPasswordOn(connection *conn, source domain.LDAPSource, dn, newPassword string) error {
 	if source.PasswordWrite == domain.LDAPPasswordAD || hasClass(splitList(source.Provision.UserClasses), "user") && !hasClass(splitList(source.Provision.UserClasses), "inetOrgPerson") {
 		request := ldap.NewModifyRequest(dn, nil)
 		request.Replace("unicodePwd", []string{adPassword(newPassword)})
@@ -710,7 +710,7 @@ func dnEqual(a, b string) bool {
 
 var groupAttrs = []string{"objectClass", "member", "uniqueMember", "memberUid"}
 
-func readEntry(connection *ldap.Conn, dn string, attrs []string) (*ldap.Entry, error) {
+func readEntry(connection *conn, dn string, attrs []string) (*ldap.Entry, error) {
 	request := ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 10, false, "(objectClass=*)", attrs, nil)
 	result, err := connection.Search(request)
 	if err != nil {
@@ -729,7 +729,7 @@ func readEntry(connection *ldap.Conn, dn string, attrs []string) (*ldap.Entry, e
 // attributes (member, uniqueMember) cannot be empty on groupOfNames, so the
 // group's own DN is kept as the placeholder, as NativeSSO's own LDAP server
 // and the synchronization already do; memberUid may be empty.
-func memberChange(connection *ldap.Conn, entry *ldap.Entry, attr, value string, add bool) error {
+func memberChange(connection *conn, entry *ldap.Entry, attr, value string, add bool) error {
 	dnValued := !strings.EqualFold(attr, "memberUid")
 	same := func(a, b string) bool {
 		if dnValued {

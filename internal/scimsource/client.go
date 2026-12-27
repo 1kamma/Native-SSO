@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"nativesso/internal/debugtrace"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,7 +26,11 @@ const (
 	maxFieldBytes = 256
 )
 
-var client = safehttp.New(30 * time.Second)
+var client = func() *http.Client {
+	c := safehttp.New(30 * time.Second)
+	c.Transport = debugtrace.ContextTransport(c.Transport)
+	return c
+}()
 
 // Validate checks the base URL and token.
 func Validate(source domain.SCIMSource) error {
@@ -43,6 +48,7 @@ func Validate(source domain.SCIMSource) error {
 }
 
 func get(ctx context.Context, source domain.SCIMSource, path string, query url.Values, into any) error {
+	ctx = debugtrace.WithSource(ctx, source.ID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(source.BaseURL, "/")+path+"?"+query.Encode(), nil)
 	if err != nil {
 		return err

@@ -128,7 +128,7 @@ func (h *handler) provisioningTest(w http.ResponseWriter, r *http.Request) {
 		}
 		msg, err := h.backend.TestAppSCIMTarget(r.Context(), kind, id)
 		if err != nil {
-			return nil, "", errors.New(h.connectorFailure(r, start, "provisioning.test", err))
+			return nil, "", errors.New(h.connectorFailure(r, start, "provisioning.test", "", err))
 		}
 		return nil, msg, nil
 	})

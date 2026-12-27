@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"nativesso/internal/debugtrace"
 	"regexp"
 	"strings"
 	"time"
@@ -159,7 +160,7 @@ func (s *Store) TestSocialSource(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = socialoidc.Discover(ctx, src.Issuer)
+	_, err = socialoidc.Discover(debugtrace.WithSource(ctx, src.ID), src.Issuer)
 	return err
 }
 

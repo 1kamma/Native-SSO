@@ -153,7 +153,7 @@ func (h *handler) testRADIUSSource(w http.ResponseWriter, r *http.Request) {
 	err = radiussource.Authenticate(source, username, r.FormValue("password"))
 	status := "Access-Accept received for " + username
 	if err != nil {
-		status = h.connectorFailure(r, start, "radius.test", err)
+		status = h.connectorFailure(r, start, "radius.test", source.ID, err)
 	}
 	_ = h.backend.RecordRADIUSSourceTest(r.Context(), session.User.ID, source.ID, status, r.RemoteAddr)
 	if err != nil {
@@ -307,7 +307,7 @@ func (h *handler) inspectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	inspection, err := ldapsource.Inspect(source)
 	status := "trusted connection and searches succeeded"
 	if err != nil {
-		status = h.connectorFailure(r, start, "ldap.inspect", err)
+		status = h.connectorFailure(r, start, "ldap.inspect", source.ID, err)
 		_ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, status, r.RemoteAddr)
 		h.renderSourcesError(w, r, session, status)
 		return
@@ -353,7 +353,7 @@ func (h *handler) detectLDAPSource(w http.ResponseWriter, r *http.Request) {
 	}
 	notes, err := h.backend.DetectLDAPSource(r.Context(), session.User.ID, id, r.RemoteAddr)
 	if err != nil {
-		h.renderSourcesError(w, r, session, h.connectorFailure(r, start, "ldap.detect", err))
+		h.renderSourcesError(w, r, session, h.connectorFailure(r, start, "ldap.detect", id, err))
 		return
 	}
 	h.flash(w, "Detected from the directory: "+strings.Join(notes, "; ")+". Review the settings below.")
@@ -393,7 +393,7 @@ func (h *handler) syncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot, err := ldapsource.Fetch(source)
 	if err != nil {
-		problem := h.connectorFailure(r, start, "ldap.sync", err)
+		problem := h.connectorFailure(r, start, "ldap.sync", source.ID, err)
 		_ = h.backend.RecordLDAPSourceInspection(r.Context(), session.User.ID, source.ID, 0, 0, problem, r.RemoteAddr)
 		h.renderSourcesError(w, r, session, problem)
 		return
@@ -450,7 +450,7 @@ func (h *handler) apiSyncLDAPSource(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot, err := ldapsource.Fetch(source)
 	if err != nil {
-		problem := h.connectorFailure(r, start, "ldap.sync", err)
+		problem := h.connectorFailure(r, start, "ldap.sync", source.ID, err)
 		_ = h.backend.RecordLDAPSourceInspection(ctx, "", source.ID, 0, 0, problem, r.RemoteAddr)
 		writeObject(w, http.StatusBadGateway, map[string]any{"error": problem})
 		return

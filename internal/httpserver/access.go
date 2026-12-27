@@ -655,7 +655,7 @@ func (h *handler) emailTest(w http.ResponseWriter, r *http.Request) {
 	_ = h.backend.Audit(r.Context(), session.User.ID, "smtp.test_sent", r.RemoteAddr, map[string]any{"to": to, "ok": err == nil})
 	if err != nil {
 		if sent {
-			data.Error = "Test message failed: " + h.connectorFailure(r, start, "smtp.test", err)
+			data.Error = "Test message failed: " + h.connectorFailure(r, start, "smtp.test", "", err)
 		} else {
 			data.Error = "Test message failed: " + err.Error() // the settings themselves, before any connection
 		}

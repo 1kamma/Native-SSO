@@ -8,6 +8,7 @@ package debugtrace
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -249,3 +250,36 @@ func indent(text string) string {
 
 // Indent is indent for callers that build multi-line details.
 func Indent(text string) string { return indent(text) }
+
+type sourceKey struct{}
+
+// WithSource marks the requests made with ctx as belonging to a source, so that a shared HTTP client (see
+// ContextTransport) can trace them for that source.
+func WithSource(ctx context.Context, sourceID string) context.Context {
+	return context.WithValue(ctx, sourceKey{}, sourceID)
+}
+
+// SourceFrom returns the source a context was marked with, or "".
+func SourceFrom(ctx context.Context) string {
+	id, _ := ctx.Value(sourceKey{}).(string)
+	return id
+}
+
+// ContextTransport traces the requests whose context names a source (WithSource) while debugging is on for it. For
+// an HTTP client shared by all sources of a kind.
+func ContextTransport(next http.RoundTripper) http.RoundTripper {
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return contextTransport{next: next}
+}
+
+type contextTransport struct{ next http.RoundTripper }
+
+func (c contextTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	id := SourceFrom(req.Context())
+	if id == "" || !Active(CategorySource, id) {
+		return c.next.RoundTrip(req)
+	}
+	return (&tracingTransport{sourceID: id, next: c.next}).RoundTrip(req)
+}

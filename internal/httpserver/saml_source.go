@@ -2,8 +2,11 @@ package httpserver
 
 import (
 	"encoding/base64"
+	"fmt"
 	"log/slog"
+	"nativesso/internal/debugtrace"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -102,10 +105,20 @@ func (h *handler) samlSPMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) samlSPACS(w http.ResponseWriter, r *http.Request) {
+	traceID := r.PathValue("id")
+	validated := false
 	fail := func(code string, err error) {
 		if err != nil {
 			slog.Warn("SAML source sign-in failed", "reason", code, "error", err)
 		}
+		reason := "the response was refused before it was validated: the RelayState or its cookie did not match, the login state was unknown or expired, or the source is disabled"
+		if validated && err == nil {
+			reason = "the identity provider's response was valid, but this server's account rules refused it (see the Account decision event before this one)"
+		}
+		if err != nil {
+			reason = err.Error()
+		}
+		debugtrace.Source(traceID, "Sign-in failed", code, "Reason: "+reason+"\n")
 		h.setSAMLStateCookie(w, "", -time.Hour)
 		http.Redirect(w, r, "/login?error="+code, http.StatusSeeOther)
 	}
@@ -113,6 +126,7 @@ func (h *handler) samlSPACS(w http.ResponseWriter, r *http.Request) {
 		fail("social_failed", err)
 		return
 	}
+	debugtrace.Source(traceID, "Response received", "from "+r.RemoteAddr, fmt.Sprintf("POST to the assertion consumer URL\n  SAMLResponse: %d characters\n  RelayState: %q\n(the decoded response is in the SAML message log while it is recording)\n", len(r.FormValue("SAMLResponse")), r.FormValue("RelayState")))
 	state := r.FormValue("RelayState")
 	cookie, err := r.Cookie(samlStateCookie)
 	if state == "" || err != nil || cookie.Value != state {
@@ -145,6 +159,21 @@ func (h *handler) samlSPACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.setSAMLStateCookie(w, "", -time.Hour)
+	validated = true
+	if debugtrace.Active(debugtrace.CategorySource, traceID) {
+		var d strings.Builder
+		fmt.Fprintf(&d, "The response passed every check\n  signature: valid for the certificate configured for this source\n  issuer: %s\n  audience: %s\n  destination: %s\n  InResponseTo: %s\n  within its validity window\nNameID: %s\nSessionIndex: %s\nAttributes\n", src.IdPEntityID, h.spEntityID(src.ID), h.spACS(src.ID), st.RequestID, result.NameID, result.SessionIndex)
+		names := make([]string, 0, len(result.Attributes))
+		for name := range result.Attributes {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			fmt.Fprintf(&d, "  %s: %s\n", name, strings.Join(result.Attributes[name], " | "))
+		}
+		fmt.Fprintf(&d, "Mapped by this source: username %q, email %q, display name %q; allowed email domains %q; create accounts %v\n", src.UsernameAttr, src.EmailAttr, src.DisplayAttr, src.AllowedDomains, src.AllowCreate)
+		debugtrace.Source(traceID, "Response validated", "NameID "+result.NameID, d.String())
+	}
 
 	if st.LinkUserID != "" {
 		session, ok := currentSession(r)
@@ -161,6 +190,11 @@ func (h *handler) samlSPACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.backend.SAMLSourceSignIn(r.Context(), src, result, r.RemoteAddr)
+	if err == nil {
+		debugtrace.Source(traceID, "Account decision", "signed in as "+user.Username, "The identity is linked to, or was just created as, the local account "+user.Username+"\n")
+	} else {
+		debugtrace.Source(traceID, "Account decision", "refused: "+err.Error(), "No account was signed in: "+err.Error()+"\n  (unlinked: no local account is linked to this identity and one cannot be created; denied: the email domain is not allowed; disabled: the account is disabled)\n")
+	}
 	switch {
 	case err == nil:
 	case err == store.ErrSocialUnlinked:

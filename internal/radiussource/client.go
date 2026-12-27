@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"nativesso/internal/debugtrace"
 	"nativesso/internal/domain"
 	"nativesso/internal/safehttp"
 )
@@ -61,33 +62,78 @@ func Exchange(source domain.RADIUSSource, username, password string, state []byt
 	if strings.TrimSpace(username) == "" || password == "" {
 		return Outcome{}, fmt.Errorf("username and password are required")
 	}
+	tracing := debugtrace.Active(debugtrace.CategorySource, source.ID)
+	started := time.Now()
+	var trace strings.Builder
+	finish := func(outcome string) {
+		if tracing {
+			debugtrace.Source(source.ID, "RADIUS Access-Request for "+username, outcome, trace.String())
+		}
+	}
+	if tracing {
+		kind := "first request"
+		if len(state) > 0 {
+			kind = fmt.Sprintf("answer to an Access-Challenge (State, %d bytes)", len(state))
+		}
+		fmt.Fprintf(&trace, "Request to %s (UDP), timeout %ds, %s\n  User-Name: %s\n  User-Password: %s (encrypted with the shared secret, which is %s)\n", source.Server, source.TimeoutSecs, kind, username, debugtrace.Redacted, debugtrace.Redacted)
+	}
 	connection, err := safehttp.ConnectorDialer(time.Duration(source.TimeoutSecs)*time.Second).Dial("udp", source.Server)
 	if err != nil {
+		if tracing {
+			fmt.Fprintf(&trace, "Error after %s\n  %v\n", time.Since(started).Round(time.Millisecond), err)
+		}
+		finish("error: " + err.Error())
 		return Outcome{}, fmt.Errorf("connect to RADIUS server: %w", err)
 	}
 	defer connection.Close()
 	_ = connection.SetDeadline(time.Now().Add(time.Duration(source.TimeoutSecs) * time.Second))
 	packet, identifier, authenticator, err := accessRequest(username, password, []byte(source.Secret), state)
 	if err != nil {
+		finish("error: " + err.Error())
 		return Outcome{}, err
 	}
+	if tracing {
+		fmt.Fprintf(&trace, "  packet: identifier %d, %d bytes, sent from %s\n", identifier, len(packet), connection.LocalAddr())
+	}
 	if _, err = connection.Write(packet); err != nil {
+		if tracing {
+			fmt.Fprintf(&trace, "Error sending\n  %v\n", err)
+		}
+		finish("error: " + err.Error())
 		return Outcome{}, fmt.Errorf("send RADIUS Access-Request: %w", err)
 	}
 	buffer := make([]byte, 4096)
 	length, err := connection.Read(buffer)
 	if err != nil {
+		if tracing {
+			fmt.Fprintf(&trace, "No answer after %s\n  %v\n  (UDP gives no answer for a wrong address, a firewall, or a server that does not know this client; a refusal message means nothing listens on the port)\n", time.Since(started).Round(time.Millisecond), err)
+		}
+		finish("error: " + err.Error())
 		return Outcome{}, fmt.Errorf("receive RADIUS response: %w", err)
 	}
 	response := buffer[:length]
+	if tracing {
+		fmt.Fprintf(&trace, "Response after %s\n  %d bytes from %s, code %d (%s)\n", time.Since(started).Round(time.Millisecond), length, connection.RemoteAddr(), response[0], codeName(int(response[0])))
+	}
 	if err = validateResponse(response, identifier, authenticator, []byte(source.Secret)); err != nil {
+		if tracing {
+			fmt.Fprintf(&trace, "  the response did not validate: %v\n  (a wrong shared secret is the usual cause: the Response Authenticator is computed with it)\n", err)
+		}
+		finish("error: " + err.Error())
 		return Outcome{}, err
+	}
+	if tracing {
+		trace.WriteString("  the Response Authenticator is valid, so the shared secret is right\n")
 	}
 	out := Outcome{Code: int(response[0])}
 	for offset := 20; offset+2 <= len(response); {
 		l := int(response[offset+1])
 		if l < 2 || offset+l > len(response) {
+			finish("error: invalid attribute in RADIUS response")
 			return Outcome{}, fmt.Errorf("invalid attribute in RADIUS response")
+		}
+		if tracing {
+			fmt.Fprintf(&trace, "  attribute %d (%s): %s\n", response[offset], attributeName(response[offset]), attributeValue(response[offset], response[offset+2:offset+l]))
 		}
 		switch response[offset] {
 		case 18:
@@ -101,14 +147,61 @@ func Exchange(source domain.RADIUSSource, username, password string, state []byt
 	}
 	switch out.Code {
 	case Accept, Reject:
+		finish(codeName(out.Code))
 		return out, nil
 	case Challenge:
 		if len(out.State) == 0 {
+			finish("error: Access-Challenge without a State attribute")
 			return Outcome{}, fmt.Errorf("RADIUS Access-Challenge without a State attribute")
 		}
+		finish(codeName(out.Code))
 		return out, nil
 	}
+	finish(fmt.Sprintf("error: unexpected response code %d", response[0]))
 	return Outcome{}, fmt.Errorf("unexpected RADIUS response code %d", response[0])
+}
+
+func codeName(code int) string {
+	switch code {
+	case Accept:
+		return "Access-Accept"
+	case Reject:
+		return "Access-Reject"
+	case Challenge:
+		return "Access-Challenge"
+	}
+	return "unknown"
+}
+
+var attributeNames = map[byte]string{1: "User-Name", 18: "Reply-Message", 24: "State", 25: "Class", 26: "Vendor-Specific", 27: "Session-Timeout", 28: "Idle-Timeout", 79: "EAP-Message", 80: "Message-Authenticator"}
+
+func attributeName(code byte) string {
+	if name, ok := attributeNames[code]; ok {
+		return name
+	}
+	return "other"
+}
+
+// attributeValue shows an attribute of a response: text when it is printable, otherwise its start in hex.
+func attributeValue(code byte, value []byte) string {
+	if code == 2 {
+		return debugtrace.Redacted
+	}
+	printable := len(value) > 0
+	for _, b := range value {
+		if b < 32 || b > 126 {
+			printable = false
+			break
+		}
+	}
+	if printable {
+		return string(value)
+	}
+	head := value
+	if len(head) > 32 {
+		head = head[:32]
+	}
+	return fmt.Sprintf("%d bytes, hex %x", len(value), head)
 }
 
 // sanitizeMessage keeps printable text from a server-supplied Reply-Message.

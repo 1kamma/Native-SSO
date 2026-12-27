@@ -12,6 +12,7 @@ import (
 
 	ber "github.com/go-asn1-ber/asn1-ber"
 	ldap "github.com/go-ldap/ldap/v3"
+	"nativesso/internal/debugtrace"
 	"nativesso/internal/domain"
 	"nativesso/internal/safehttp"
 )
@@ -166,6 +167,12 @@ func Fetch(source domain.LDAPSource) (domain.ExternalLDAPSnapshot, error) {
 		}
 		result.Groups = append(result.Groups, domain.ExternalLDAPGroup{DN: entry.DN, Name: name, Members: groupMembers(entry, source.GroupMemberAttr)})
 	}
+	if debugtrace.Active(debugtrace.CategorySource, source.ID) {
+		skippedUsers, skippedGroups := len(users.Entries)-len(result.Users), len(groups.Entries)-len(result.Groups)
+		detail := fmt.Sprintf("User search returned %d entries, %d imported%s\n", len(users.Entries), len(result.Users), skipNote(skippedUsers, "the username attribute %q was missing or a name was too long", source.UsernameAttr))
+		detail += fmt.Sprintf("Group search returned %d entries, %d imported%s\n", len(groups.Entries), len(result.Groups), skipNote(skippedGroups, "the group name attribute %q was missing or a name was too long", source.GroupNameAttr))
+		debugtrace.Source(source.ID, "LDAP fetch summary", fmt.Sprintf("%d users, %d groups", len(result.Users), len(result.Groups)), detail)
+	}
 	result.Diagnose = func(dns []string) map[string]string { return Diagnose(source, dns) }
 	return result, nil
 }
@@ -222,7 +229,7 @@ func AuthenticateDN(source domain.LDAPSource, dn, password string) error {
 }
 
 // userDN finds the one entry for username under the source's user base and filter.
-func userDN(connection *ldap.Conn, source domain.LDAPSource, username string) (string, error) {
+func userDN(connection *conn, source domain.LDAPSource, username string) (string, error) {
 	filter := fmt.Sprintf("(&%s(%s=%s))", source.UserFilter, source.UsernameAttr, ldap.EscapeFilter(username))
 	request := ldap.NewSearchRequest(source.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false, filter, []string{source.UsernameAttr, "adminCount", "memberOf"}, nil)
 	result, err := connection.Search(request)
@@ -344,7 +351,7 @@ func UpdateProfile(source domain.LDAPSource, username string, change ProfileChan
 	return nil
 }
 
-func connect(source domain.LDAPSource) (*ldap.Conn, error) {
+func connect(source domain.LDAPSource) (*conn, error) {
 	parsed, _ := url.Parse(source.URL)
 	roots, err := x509.SystemCertPool()
 	if err != nil || roots == nil {
@@ -354,10 +361,34 @@ func connect(source domain.LDAPSource) (*ldap.Conn, error) {
 		return nil, fmt.Errorf("custom CA bundle does not contain a valid PEM certificate")
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname(), RootCAs: roots}
-	connection, err := ldap.DialURL(source.URL, ldap.DialWithDialer(safehttp.ConnectorDialer(10*time.Second)), ldap.DialWithTLSConfig(tlsConfig))
+	started := time.Now()
+	raw, err := ldap.DialURL(source.URL, ldap.DialWithDialer(safehttp.ConnectorDialer(10*time.Second)), ldap.DialWithTLSConfig(tlsConfig))
+	if debugtrace.Active(debugtrace.CategorySource, source.ID) {
+		mode := "plain LDAP"
+		switch {
+		case parsed != nil && parsed.Scheme == "ldaps":
+			mode = "LDAPS (TLS from the first byte)"
+		case source.StartTLS:
+			mode = "LDAP, then StartTLS"
+		}
+		trusted := "system roots"
+		if strings.TrimSpace(source.CAPEM) != "" {
+			trusted += " and the source's own CA chain"
+		}
+		detail := fmt.Sprintf("Connect to %s\n  mode: %s\n  TLS server name: %s\n  trusted CAs: %s\n  dial timeout: 10s, operation timeout: 20s\n", source.URL, mode, tlsConfig.ServerName, trusted)
+		outcome := "connected"
+		if err != nil {
+			outcome = "error: " + describeError(err)
+			detail += fmt.Sprintf("Error after %s\n  %s\n%s", time.Since(started).Round(time.Millisecond), describeError(err), describeTLSError(err))
+		} else {
+			detail += fmt.Sprintf("Connected after %s\n%s", time.Since(started).Round(time.Millisecond), (&conn{Conn: raw}).tlsSummary())
+		}
+		debugtrace.Source(source.ID, "LDAP connect", outcome, detail)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("connect or verify LDAP TLS certificate: %w", err)
 	}
+	connection := &conn{Conn: raw, id: source.ID}
 	connection.SetTimeout(20 * time.Second)
 	if source.StartTLS {
 		if err = connection.StartTLS(tlsConfig); err != nil {
@@ -374,7 +405,7 @@ func connect(source domain.LDAPSource) (*ldap.Conn, error) {
 	return connection, nil
 }
 
-func search(connection *ldap.Conn, baseDN, filter string, attributes []string) (*ldap.SearchResult, error) {
+func search(connection *conn, baseDN, filter string, attributes []string) (*ldap.SearchResult, error) {
 	clean := make([]string, 0, len(attributes))
 	seen := map[string]bool{}
 	for _, attribute := range attributes {
@@ -456,7 +487,7 @@ func Diagnose(source domain.LDAPSource, dns []string) map[string]string {
 	return out
 }
 
-func diagnoseEntry(connection *ldap.Conn, source domain.LDAPSource, dn string) string {
+func diagnoseEntry(connection *conn, source domain.LDAPSource, dn string) string {
 	read := ldap.NewSearchRequest(dn, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 10, false, "(objectClass=*)", []string{source.UsernameAttr}, nil)
 	result, err := connection.Search(read)
 	switch {
@@ -504,4 +535,12 @@ func privilegedEntry(entry *ldap.Entry) bool {
 		}
 	}
 	return false
+}
+
+// skipNote explains entries that were left out of a synchronization.
+func skipNote(skipped int, reason string, attribute string) string {
+	if skipped <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d skipped: %s)", skipped, fmt.Sprintf(reason, attribute))
 }

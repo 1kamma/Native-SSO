@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"nativesso/internal/debugtrace"
 	"net/http"
 	"time"
 
@@ -46,7 +47,7 @@ func (h *handler) beginSocial(w http.ResponseWriter, r *http.Request, sourceID, 
 		http.NotFound(w, r)
 		return
 	}
-	md, err := socialoidc.Discover(r.Context(), src.Issuer)
+	md, err := socialoidc.Discover(debugtrace.WithSource(r.Context(), src.ID), src.Issuer)
 	if err != nil {
 		slog.Error("social discovery failed", "source", src.Name, "error", err)
 		http.Redirect(w, r, failTo, http.StatusSeeOther)
@@ -94,10 +95,21 @@ func (h *handler) socialUnlink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
+	traceID := r.PathValue("id")
+	validated := false
+	debugtrace.Source(traceID, "Callback received", "from "+r.RemoteAddr, "Query parameters (the code is not shown)\n"+debugtrace.Indent(debugtrace.Form(r.URL.Query())))
 	fail := func(code string, err error) {
 		if err != nil {
 			slog.Warn("social sign-in failed", "reason", code, "error", err)
 		}
+		reason := "the callback was refused before the provider was asked: the state or its cookie did not match, the provider reported an error, or there was no code"
+		if validated && err == nil {
+			reason = "the identity provider's response was valid, but this server's account rules refused it (see the Account decision event before this one)"
+		}
+		if err != nil {
+			reason = err.Error()
+		}
+		debugtrace.Source(traceID, "Sign-in failed", code, "Reason: "+reason+"\n")
 		h.setCookie(w, socialCookie, "", -time.Hour, true)
 		http.Redirect(w, r, "/login?error="+code, http.StatusSeeOther)
 	}
@@ -125,22 +137,24 @@ func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 		fail("social_failed", err)
 		return
 	}
-	md, err := socialoidc.Discover(r.Context(), src.Issuer)
+	md, err := socialoidc.Discover(debugtrace.WithSource(r.Context(), src.ID), src.Issuer)
 	if err != nil {
 		fail("social_failed", err)
 		return
 	}
-	idToken, err := socialoidc.Exchange(r.Context(), md, src.ClientID, src.ClientSecret, r.URL.Query().Get("code"), h.socialRedirectURI(src.ID), st.CodeVerifier)
+	idToken, err := socialoidc.Exchange(debugtrace.WithSource(r.Context(), src.ID), md, src.ClientID, src.ClientSecret, r.URL.Query().Get("code"), h.socialRedirectURI(src.ID), st.CodeVerifier)
 	if err != nil {
 		fail("social_failed", err)
 		return
 	}
-	claims, err := socialoidc.VerifyIDToken(r.Context(), md, idToken, src.ClientID, st.Nonce, time.Now())
+	claims, err := socialoidc.VerifyIDToken(debugtrace.WithSource(r.Context(), src.ID), md, idToken, src.ClientID, st.Nonce, time.Now())
 	if err != nil {
 		fail("social_failed", err)
 		return
 	}
 	h.setCookie(w, socialCookie, "", -time.Hour, true)
+	validated = true
+	debugtrace.Source(traceID, "ID token verified", "subject "+claims.Subject, fmt.Sprintf("Claims from the provider\n  sub: %s\n  email: %s (verified: %v)\n  name: %s\n  preferred_username: %s\nAllowed email domains: %q, create accounts: %v\n", claims.Subject, claims.Email, claims.EmailVerified, claims.Name, claims.PreferredUsername, src.AllowedDomains, src.AllowCreate))
 
 	if st.LinkUserID != "" {
 		session, ok := currentSession(r)
@@ -157,6 +171,11 @@ func (h *handler) socialCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.backend.SocialSignIn(r.Context(), src, claims, r.RemoteAddr)
+	if err == nil {
+		debugtrace.Source(traceID, "Account decision", "signed in as "+user.Username, "The identity is linked to, or was just created as, the local account "+user.Username+"\n")
+	} else {
+		debugtrace.Source(traceID, "Account decision", "refused: "+err.Error(), "No account was signed in: "+err.Error()+"\n  (unlinked: no local account is linked to this identity and one cannot be created; denied: the email domain is not allowed; disabled: the account is disabled)\n")
+	}
 	switch {
 	case err == nil:
 	case err == store.ErrSocialUnlinked:
@@ -229,7 +248,7 @@ func (h *handler) socialTest(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("too many connection tests; wait a moment")
 		}
 		if err := h.backend.TestSocialSource(r.Context(), r.FormValue("id")); err != nil {
-			return errors.New(h.connectorFailure(r, start, "social.test", err))
+			return errors.New(h.connectorFailure(r, start, "social.test", r.FormValue("id"), err))
 		}
 		return nil
 	})

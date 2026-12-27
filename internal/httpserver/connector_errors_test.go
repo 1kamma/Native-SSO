@@ -86,7 +86,7 @@ func TestConnectorFailureHasAMinimumTime(t *testing.T) {
 	h := &handler{}
 	for name, err := range map[string]error{"refused": syscall.ECONNREFUSED, "unexpected": errors.New("ber: invalid tag"), "bind": &ldap.Error{ResultCode: ldap.LDAPResultInvalidCredentials, Err: errors.New("x")}} {
 		start := time.Now()
-		h.connectorFailure(httptest.NewRequest("POST", "/", nil), start, "test", err)
+		h.connectorFailure(httptest.NewRequest("POST", "/", nil), start, "test", "", err)
 		if elapsed := time.Since(start); elapsed < 250*time.Millisecond {
 			t.Errorf("%s was reported after %v", name, elapsed)
 		}
