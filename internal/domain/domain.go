@@ -424,6 +424,9 @@ type SAMLServiceProvider struct {
 	ACSURLs []string
 	// Attributes, when set, replace the default attributes in assertions.
 	Attributes []SAMLAttributeMapping
+	// VerifiedEmailOnly withholds the email address (as NameID and as attribute) from a user whose address is not
+	// verified; the NameID then falls back to the persistent user ID (FE-5).
+	VerifiedEmailOnly bool
 }
 
 // SAMLDebugMessage is one SAML message recorded while debugging is on.

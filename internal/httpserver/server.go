@@ -173,6 +173,7 @@ type Backend interface {
 	SCIMDeleteGroup(context.Context, string, string) error
 	Audit(context.Context, string, string, string, map[string]any) error
 	SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error
+	SetSAMLServiceProviderVerifiedEmailOnly(context.Context, string, string, bool, string) error
 	StageSAMLKey(context.Context, string, string, string) error
 	RotateSigningKey(context.Context, string, string, string) (string, error)
 	StageSAMLCustomKey(context.Context, string, string, string, string) error
@@ -514,6 +515,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/saml/debug", h.samlDebugPage)
 	h.mux.HandleFunc("POST /admin/saml/debug", h.samlDebugControl)
 	h.mux.HandleFunc("POST /admin/saml/security", h.samlSecurity)
+	h.mux.HandleFunc("POST /admin/saml/email-policy", h.samlEmailPolicy)
 	h.mux.HandleFunc("POST /admin/saml/update", h.samlUpdate)
 	h.mux.HandleFunc("POST /admin/saml/attributes", h.samlAttributes)
 	h.mux.HandleFunc("POST /admin/saml/key/stage", h.samlKeyStage)

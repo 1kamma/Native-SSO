@@ -212,3 +212,47 @@ func TestSAMLDisabledByDefault(t *testing.T) {
 		}
 	}
 }
+
+// FE-5: with "release only verified email" a user whose address is not verified gets neither the email attribute
+// nor the email NameID, and one whose address is verified gets both.
+func TestSAMLVerifiedEmailOnly(t *testing.T) {
+	f := newOIDCFixture(t)
+	ctx := context.Background()
+	admin, _ := f.db.UserByUsername(ctx, "admin")
+	if err := f.db.CreateSAMLServiceProvider(ctx, admin.ID, spEntity, "Example SP", spACS, "email", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.publishTestApp("saml")
+	if err := f.db.CreateUser(ctx, admin.ID, "ann", "ann@example.com", "Ann", "ann long password", ""); err != nil {
+		t.Fatal(err)
+	}
+	ann, _ := f.db.UserByUsername(ctx, "ann")
+	sps, _ := f.db.ListSAMLServiceProviders(ctx)
+	if err := f.db.SetSAMLServiceProviderVerifiedEmailOnly(ctx, admin.ID, sps[0].ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	as := f.asUser("ann", "ann long password")
+	assertion := func(id string) string {
+		t.Helper()
+		resp, body := as.page("/saml/sso?" + url.Values{"SAMLRequest": {authnRequest(id, spEntity, spACS, true)}}.Encode())
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("sso status %d: %s", resp.StatusCode, body)
+		}
+		raw, err := base64.StdEncoding.DecodeString(html.UnescapeString(as.hidden(body, "SAMLResponse")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	if raw := assertion("_unverified"); strings.Contains(raw, "ann@example.com") {
+		t.Error("an unverified address was released")
+	} else if !strings.Contains(raw, ann.ID) {
+		t.Error("the NameID did not fall back to the persistent user ID")
+	}
+	if err := f.db.SetUserEmailVerified(ctx, admin.ID, ann.ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if raw := assertion("_verified"); !strings.Contains(raw, "ann@example.com") {
+		t.Error("a verified address was withheld")
+	}
+}

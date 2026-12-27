@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"nativesso/internal/domain"
 	"net/url"
@@ -344,6 +345,9 @@ func (s *Store) SAMLServiceProvider(ctx context.Context, id string) (SAMLService
 // loadSAMLExtras fills a provider's additional ACS URLs and attribute mappings.
 func (s *Store) loadSAMLExtras(ctx context.Context, p *SAMLServiceProvider) error {
 	p.ACSURLs = []string{p.ACSURL}
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT verified_only FROM saml_sp_email_policy WHERE sp_id=$1`), p.ID).Scan(&p.VerifiedEmailOnly); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	rows, err := s.db.QueryContext(ctx, s.query(`SELECT url FROM saml_sp_acs_urls WHERE sp_id=$1 ORDER BY position`), p.ID)
 	if err != nil {
 		return err
@@ -534,4 +538,20 @@ func (s *Store) DeleteSAMLAttributeMapping(ctx context.Context, actorID, spID, a
 		return fmt.Errorf("attribute mapping not found")
 	}
 	return s.Audit(ctx, actorID, "saml_sp.attribute_removed", remote, map[string]any{"sp_id": spID, "attribute": attribute})
+}
+
+// SetSAMLServiceProviderVerifiedEmailOnly turns the "release only verified email" option of a provider on or off. When
+// on, a user whose address is not verified gets no email attribute and the persistent NameID (FE-5).
+func (s *Store) SetSAMLServiceProviderVerifiedEmailOnly(ctx context.Context, actorID, id string, on bool, remote string) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM saml_service_providers WHERE id=$1`), id).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("unknown SAML application")
+	}
+	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO saml_sp_email_policy(sp_id,verified_only) VALUES($1,$2) ON CONFLICT(sp_id) DO UPDATE SET verified_only=excluded.verified_only`), id, on); err != nil {
+		return err
+	}
+	return s.Audit(ctx, actorID, "saml_sp.email_policy", remote, map[string]any{"sp_id": id, "verified_only": on})
 }

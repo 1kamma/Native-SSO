@@ -691,3 +691,8 @@ CREATE TABLE IF NOT EXISTS sync_group_approvals (
     PRIMARY KEY (source_id, group_id)
 );
 INSERT INTO nativesso_schema(version) VALUES (67) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS saml_sp_email_policy (
+    sp_id TEXT PRIMARY KEY REFERENCES saml_service_providers(id) ON DELETE CASCADE,
+    verified_only BOOLEAN NOT NULL DEFAULT false
+);
+INSERT INTO nativesso_schema(version) VALUES (68) ON CONFLICT (version) DO NOTHING;

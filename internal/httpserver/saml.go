@@ -144,6 +144,13 @@ func (h *handler) samlSecurity(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// samlEmailPolicy switches "release only verified email" for a provider.
+func (h *handler) samlEmailPolicy(w http.ResponseWriter, r *http.Request) {
+	h.samlSPAction(w, r, "Email release setting saved", func(s domain.Session) error {
+		return h.backend.SetSAMLServiceProviderVerifiedEmailOnly(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("verified_only") == "true", r.RemoteAddr)
+	})
+}
+
 // samlUpdate edits a provider's name, entity ID, ACS URLs and NameID format.
 func (h *handler) samlUpdate(w http.ResponseWriter, r *http.Request) {
 	h.samlSPAction(w, r, "SAML application updated", func(s domain.Session) error {
@@ -367,9 +374,9 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	attrs, order := samlAttributes(user, groups, directory, sp.Attributes)
+	attrs, order, emailWithheld := samlReleasedAttributes(sp, user, groups, directory)
 	nameID, format := user.ID, saml.NameIDPersistent
-	if sp.NameIDFormat == "email" {
+	if sp.NameIDFormat == "email" && !emailWithheld {
 		if user.Email == "" {
 			http.Error(w, "this account has no email address, which this service provider requires", http.StatusForbidden)
 			return
@@ -525,6 +532,38 @@ func (h *handler) oidcKeyImport(w http.ResponseWriter, r *http.Request) {
 		_, err := h.backend.ImportSigningKey(r.Context(), s.User.ID, r.FormValue("private_key"), r.RemoteAddr)
 		return err
 	})
+}
+
+// samlReleasedAttributes is samlAttributes plus the "release only verified email" option (FE-5): when the provider
+// has it on and the user's address is not verified, the address is left out wherever it would be released, whether
+// through the email source or through a directory attribute or username that happens to hold it, and the caller
+// must not use it as the NameID either (the second result).
+func samlReleasedAttributes(sp domain.SAMLServiceProvider, user domain.User, groups []string, directory []domain.DirectoryAttribute) (map[string][]string, []string, bool) {
+	withheld := sp.VerifiedEmailOnly && !user.EmailVerified
+	stored := user.Email
+	if withheld {
+		user.Email = ""
+	}
+	attrs, order := samlAttributes(user, groups, directory, sp.Attributes)
+	if !withheld || stored == "" {
+		return attrs, order, withheld
+	}
+	var kept []string
+	for _, name := range order {
+		var values []string
+		for _, v := range attrs[name] {
+			if !strings.EqualFold(strings.TrimSpace(v), stored) {
+				values = append(values, v)
+			}
+		}
+		if len(values) == 0 {
+			delete(attrs, name)
+			continue
+		}
+		attrs[name] = values
+		kept = append(kept, name)
+	}
+	return attrs, kept, withheld
 }
 
 // samlAttributes builds the attributes of an assertion. Without mappings the
