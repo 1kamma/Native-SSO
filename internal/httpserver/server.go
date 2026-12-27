@@ -691,7 +691,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
 	setCSRFKey(cfg.EncryptionKey)
-	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h))))))))
+	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.logRejected(h.rateLimit(h.proxyIntercept(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }

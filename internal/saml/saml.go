@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/beevik/etree"
@@ -68,7 +69,7 @@ func DecodeRequest(encoded string) (AuthnRequest, error) {
 	req := AuthnRequest{ID: root.SelectAttrValue("ID", ""), ACSURL: root.SelectAttrValue("AssertionConsumerServiceURL", ""), ForceAuthn: root.SelectAttrValue("ForceAuthn", "") == "true", IsPassive: root.SelectAttrValue("IsPassive", "") == "true",
 		Destination: root.SelectAttrValue("Destination", ""), IssueInstant: parseInstant(root.SelectAttrValue("IssueInstant", ""))}
 	if issuer := root.FindElement("./Issuer"); issuer != nil {
-		req.Issuer = issuer.Text()
+		req.Issuer = strings.TrimSpace(issuer.Text())
 	}
 	if req.ID == "" || req.Issuer == "" {
 		return AuthnRequest{}, fmt.Errorf("AuthnRequest needs an ID and Issuer")

@@ -220,7 +220,7 @@ StateDirectoryMode=0700
 %s
 [Install]
 WantedBy=multi-user.target
-`, description, values.ServiceUser, strconv.Quote(values.EnvironmentPath), values.BinaryPath, values.EnvironmentPath, values.BinaryPath, role, capabilities)
+`, description, values.ServiceUser, values.EnvironmentPath, values.BinaryPath, values.EnvironmentPath, values.BinaryPath, role, capabilities)
 }
 
 func configureServices(services []string, start bool) error {
@@ -311,4 +311,14 @@ func shareWithServiceGroup(path, serviceUser string) error {
 		return err
 	}
 	return os.Chmod(path, 0640)
+}
+
+// unitPathProblem says why path cannot be written into a systemd unit file as it is, or "" if it can. systemd does
+// not accept a quoted path in EnvironmentFile= (it logs "path is not absolute, ignoring" and starts the service with
+// no configuration), and whitespace, quotes, backslashes and the % and $ expansions would change what a path means.
+func unitPathProblem(path string) string {
+	if strings.ContainsAny(path, " \t\r\n\x00\"'\\%$") {
+		return "must not contain whitespace, quotes, backslashes, % or $"
+	}
+	return ""
 }

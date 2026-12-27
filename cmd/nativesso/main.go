@@ -52,6 +52,9 @@ func run() error {
 			return err
 		}
 	}
+	if err := configureLogging(); err != nil {
+		return err
+	}
 	switch command {
 	case "server":
 		return runServer()

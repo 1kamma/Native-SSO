@@ -282,7 +282,9 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	// Only registered, active providers get assertions, and only at their registered ACS.
 	sp, err := h.backend.SAMLServiceProviderByEntityID(r.Context(), req.Issuer)
 	if err != nil {
-		http.Error(w, "unknown service provider", http.StatusBadRequest)
+		// Say which Issuer was received: it is the value to register as the Entity ID, and the usual reason for this
+		// error is that the registered one differs from it by a port, a trailing slash or the case.
+		http.Error(w, "unknown or disabled service provider; the Issuer received was "+strconv.Quote(clean(req.Issuer, 300))+": register an enabled SAML application with exactly this Entity ID", http.StatusBadRequest)
 		return
 	}
 	if err = h.verifySAMLRequest(r, sp, requestXML); err != nil {
