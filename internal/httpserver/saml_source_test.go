@@ -83,7 +83,7 @@ func TestSAMLSourceSignInAndAttacks(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther || strings.Contains(resp.Header.Get("Location"), "error=") {
 		t.Fatalf("sign-in: %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	created, err := p.local.db.UserByUsername(ctx, "admin-2")
+	created, err := p.local.db.UserByUsername(ctx, "remote-idp-admin")
 	if err != nil || created.IsAdmin || created.Email != "" { // the address belongs to the local administrator, so the new account does not get it
 		t.Fatalf("expected a fresh non-admin account: %#v %v", created, err)
 	}
