@@ -127,9 +127,9 @@ func TestSocialSignInCreatesAccountWithoutTakingOverLocalOnes(t *testing.T) {
 	}
 
 	// the remote "admin" must NOT have been merged into the local administrator
-	created, err := p.local.db.UserByUsername(ctx, "admin-2")
+	created, err := p.local.db.UserByUsername(ctx, "remote-id-admin")
 	if err != nil || created.IsAdmin {
-		t.Fatalf("expected a fresh non-admin account admin-2, got %#v %v", created, err)
+		t.Fatalf("expected a fresh non-admin account remote-id-admin, got %#v %v", created, err)
 	}
 	if local, _ := p.local.db.UserByUsername(ctx, "admin"); !local.IsAdmin || local.ID == created.ID {
 		t.Fatal("the local administrator was touched")
@@ -174,7 +174,7 @@ func TestSocialSignInCreatesAccountWithoutTakingOverLocalOnes(t *testing.T) {
 	users, _ := p.local.db.ListUsers(ctx)
 	count := 0
 	for _, u := range users {
-		if strings.HasPrefix(u.Username, "admin") {
+		if u.Username == "admin" || u.Username == "remote-id-admin" {
 			count++
 		}
 	}

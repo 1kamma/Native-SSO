@@ -245,7 +245,7 @@ func (s *Store) SAMLSourceSignIn(ctx context.Context, src domain.SAMLSource, res
 	if err != nil {
 		return domain.User{}, err
 	}
-	base := socialUsername(claims)
+	base := socialUsername(src.Name, claims)
 	username := base
 	for i := 2; ; i++ {
 		var n int

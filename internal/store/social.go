@@ -209,7 +209,10 @@ func (s *Store) ConsumeSocialLoginState(ctx context.Context, state string) (Soci
 
 var usernameChars = regexp.MustCompile(`[^a-z0-9._-]+`)
 
-func socialUsername(c socialoidc.Claims) string {
+// socialUsername derives a JIT username. The name the identity provider sends is user-chosen at many providers,
+// so it is never used verbatim: it is prefixed with the source's own name (for example "gitlab-jdoe"). That keeps
+// a user at a social or SAML source from squatting the name of a directory user who has not been imported yet.
+func socialUsername(sourceName string, c socialoidc.Claims) string {
 	base := c.PreferredUsername
 	if base == "" {
 		base, _, _ = strings.Cut(c.Email, "@")
@@ -221,7 +224,14 @@ func socialUsername(c socialoidc.Claims) string {
 	if len(base) > 40 {
 		base = base[:40]
 	}
-	return base
+	prefix := strings.Trim(usernameChars.ReplaceAllString(strings.ToLower(sourceName), "-"), "-.")
+	if len(prefix) > 12 {
+		prefix = strings.Trim(prefix[:12], "-.")
+	}
+	if prefix == "" {
+		prefix = "ext"
+	}
+	return prefix + "-" + base
 }
 
 // emailInUse reports whether another account already has this address. Accounts created on first sign-in
@@ -312,7 +322,7 @@ func (s *Store) SocialSignIn(ctx context.Context, src domain.SocialSource, c soc
 	if err != nil {
 		return domain.User{}, err
 	}
-	base := socialUsername(c)
+	base := socialUsername(src.Name, c)
 	username := base
 	for i := 2; ; i++ {
 		var n int

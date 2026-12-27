@@ -288,3 +288,27 @@ func chownSQLite(databaseURL, serviceUser string) error {
 	}
 	return nil
 }
+
+// shareWithServiceGroup makes the environment file readable by the service account's group (root:<group> 0640), so
+// the documented `sudo -u nativesso nativesso ...` maintenance commands can read it and nobody has to run them as
+// root, which would leave root-owned SQLite sidecar files behind (CR-11). The directory is handed to the group
+// only when this run created it.
+func shareWithServiceGroup(path, serviceUser string) error {
+	account, err := user.Lookup(serviceUser)
+	if err != nil {
+		return err
+	}
+	gid, err := strconv.Atoi(account.Gid)
+	if err != nil {
+		return err
+	}
+	if directory := filepath.Dir(path); ownsDirectory(directory) {
+		if err = os.Chown(directory, -1, gid); err != nil {
+			return err
+		}
+	}
+	if err = os.Chown(path, -1, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0640)
+}

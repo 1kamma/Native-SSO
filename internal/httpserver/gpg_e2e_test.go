@@ -247,3 +247,21 @@ func TestOpenPGPPublishToLDAPWithTemporaryCredentials(t *testing.T) {
 		}
 	}
 }
+
+// CR-9: one client is limited on its own allowance, so it cannot use up the shared upload quota for everyone.
+func TestKeyUploadsAreLimitedPerClient(t *testing.T) {
+	f := newOIDCFixture(t)
+	f.login()
+	f.post("/admin/pki/gpg/settings", url.Values{"enabled": {"on"}, "upload_policy": {"anyone"}})
+	key := armoredKey(t, "Dave", "dave@example.org")
+	for i := 0; i < 40; i++ {
+		resp, body := f.postForm("/pks/add", url.Values{"keytext": {key.Public}}, false)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if !strings.Contains(body, "your address") {
+				t.Errorf("limited by the shared quota instead of the client's own allowance: %q", body)
+			}
+			return
+		}
+	}
+	t.Error("a single client was never limited")
+}

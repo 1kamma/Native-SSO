@@ -266,6 +266,9 @@ func (w *wizard) apply(parent context.Context, values form) (applyResult, error)
 		if err = installUnits(values, services); err != nil {
 			return applyResult{}, err
 		}
+		if err = shareWithServiceGroup(values.EnvironmentPath, values.ServiceUser); err != nil {
+			return applyResult{}, fmt.Errorf("let the service group read %s: %w", values.EnvironmentPath, err)
+		}
 		if cfg.DatabaseDriver == "sqlite" {
 			if err = chownSQLite(cfg.DatabaseURL, values.ServiceUser); err != nil {
 				return applyResult{}, fmt.Errorf("set SQLite ownership: %w", err)

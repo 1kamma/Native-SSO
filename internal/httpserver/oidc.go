@@ -176,7 +176,7 @@ func (h *handler) authorizeGet(w http.ResponseWriter, r *http.Request) {
 	}
 	// Skip the consent screen for trusted clients unless the client explicitly requests it.
 	if client.SkipConsent && !promptConsent {
-		code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"], session.AuthenticatedAt)
+		code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"], session.AuthenticatedAt, sessionAssurance(session))
 		if err != nil {
 			h.internalError(w, err)
 			return
@@ -214,7 +214,7 @@ func (h *handler) authorizePost(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"], session.AuthenticatedAt)
+	code, err := h.backend.CreateAuthorizationCode(r.Context(), session.User.ID, client.ID, params["redirect_uri"], params["scope"], params["nonce"], params["code_challenge"], session.AuthenticatedAt, sessionAssurance(session))
 	if err != nil {
 		h.internalError(w, err)
 		return
@@ -325,7 +325,7 @@ func (h *handler) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "the user no longer has access to this application")
 			return
 		}
-		access, refresh, err := h.backend.IssueOIDCTokens(r.Context(), grant.User.ID, client.ID, grant.Scope, grant.AuthTime)
+		access, refresh, err := h.backend.IssueOIDCTokens(r.Context(), grant.User.ID, client.ID, grant.Scope, grant.AuthTime, grant.Assurance)
 		if err != nil {
 			h.internalError(w, err)
 			return
@@ -717,4 +717,9 @@ func validLoginAfter(token, clientID string, now time.Time) (int64, bool) {
 		return 0, false
 	}
 	return at, true
+}
+
+// sessionAssurance records how a session was opened, so a token issued from it can be re-checked later.
+func sessionAssurance(session domain.Session) domain.Assurance {
+	return domain.Assurance{Known: true, AuthMethod: session.AuthMethod, Source: session.Source, MFAAt: session.MFAAt}
 }

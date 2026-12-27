@@ -44,6 +44,9 @@ func run() error {
 		command = args[0]
 	}
 	os.Args = append([]string{os.Args[0]}, args...)
+	if err := checkPlatform(command, lockingPlatform); err != nil {
+		return err
+	}
 	if command != "setup" && command != "version" && command != "migrate-env" {
 		if err := loadEnvironment(explicit); err != nil {
 			return err

@@ -674,3 +674,13 @@ CREATE TABLE IF NOT EXISTS email_verification_tokens (
 );
 CREATE INDEX IF NOT EXISTS email_verification_user_idx ON email_verification_tokens(user_id,created_at);
 INSERT INTO nativesso_schema(version) VALUES (64) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS oidc_code_assurance (
+    code_hash BLOB PRIMARY KEY REFERENCES oidc_authorization_codes(code_hash) ON DELETE CASCADE,
+    auth_method TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', mfa_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS oidc_refresh_assurance (
+    token_hash BLOB PRIMARY KEY REFERENCES oidc_refresh_tokens(token_hash) ON DELETE CASCADE,
+    auth_method TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', mfa_at TIMESTAMP
+);
+INSERT INTO nativesso_schema(version) VALUES (65) ON CONFLICT (version) DO NOTHING;
+INSERT INTO nativesso_schema(version) VALUES (66) ON CONFLICT (version) DO NOTHING;

@@ -13,6 +13,7 @@ import (
 
 	"nativesso/internal/domain"
 	"nativesso/internal/pgp"
+	"nativesso/internal/ratelimit"
 	"nativesso/internal/safehttp"
 )
 
@@ -285,6 +286,14 @@ func (h *handler) hkpAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if settings.UploadPolicy != "anyone" {
 		http.Error(w, "this key server does not accept uploads; ask an administrator to add your key", http.StatusForbidden)
+		return
+	}
+	// One client cannot use up the shared quota for everyone (CR-9): each address, and each /48, has its own small
+	// allowance first. The shared quota stays as the overall ceiling.
+	client := ratelimit.ClientKey(r.RemoteAddr)
+	if !h.limiter.Allow("hkp-upload|"+client, 10, 10.0/60) || (ratelimit.CoarseKey(r.RemoteAddr) != "" && !h.limiter.Allow("hkp-upload|"+ratelimit.CoarseKey(r.RemoteAddr), 40, 40.0/60)) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "upload quota reached for your address", http.StatusTooManyRequests)
 		return
 	}
 	if !h.allowPublicUpload(time.Now()) {
