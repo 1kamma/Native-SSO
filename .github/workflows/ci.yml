@@ -7,6 +7,22 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_USER: nativesso
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: nativesso_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nativesso -d nativesso_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      NATIVESSO_TEST_POSTGRES_URL: postgres://nativesso:test-password@127.0.0.1:5432/nativesso_test?sslmode=disable
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
