@@ -395,6 +395,9 @@ func (fakeBackend) Audit(context.Context, string, string, string, map[string]any
 func (fakeBackend) SigningPublicKeys(context.Context) ([]store.PublicSigningKey, error) {
 	return nil, context.Canceled
 }
+func (fakeBackend) SetSAMLServiceProviderVerifiedEmailOnly(context.Context, string, string, bool, string) error {
+	return nil
+}
 func (fakeBackend) SetSAMLServiceProviderSecurity(context.Context, string, string, string, string, string) error {
 	return nil
 }

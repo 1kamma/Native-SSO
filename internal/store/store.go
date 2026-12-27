@@ -480,8 +480,8 @@ func (s *Store) Session(ctx context.Context, token string) (domain.Session, erro
 	var authenticatedAt *time.Time
 	var sessionCreatedAt time.Time
 	digest := sha256.Sum256([]byte(token))
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,s.csrf_token,s.expires_at,COALESCE(a.auth_method,'unknown'),a.authenticated_at,s.created_at,a.mfa_at,COALESCE(src.source,'') FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN session_assurance a ON a.session_hash=s.token_hash LEFT JOIN session_sources src ON src.session_hash=s.token_hash WHERE s.token_hash=$1 AND s.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
-		Scan(&session.User.ID, &session.User.Username, &session.User.Email, &session.User.DisplayName, &session.User.IsAdmin, &session.User.Active, &session.User.CreatedAt, &session.CSRFToken, &session.ExpiresAt, &session.AuthMethod, &authenticatedAt, &sessionCreatedAt, &session.MFAAt, &session.Source)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT u.id,u.username,u.email,u.display_name,u.is_admin,u.active,u.created_at,`+emailVerifiedSQL("u")+`,s.csrf_token,s.expires_at,COALESCE(a.auth_method,'unknown'),a.authenticated_at,s.created_at,a.mfa_at,COALESCE(src.source,'') FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN session_assurance a ON a.session_hash=s.token_hash LEFT JOIN session_sources src ON src.session_hash=s.token_hash WHERE s.token_hash=$1 AND s.expires_at>CURRENT_TIMESTAMP AND u.active=true`), digest[:]).
+		Scan(&session.User.ID, &session.User.Username, &session.User.Email, &session.User.DisplayName, &session.User.IsAdmin, &session.User.Active, &session.User.CreatedAt, &session.User.EmailVerified, &session.CSRFToken, &session.ExpiresAt, &session.AuthMethod, &authenticatedAt, &sessionCreatedAt, &session.MFAAt, &session.Source)
 	if err == nil {
 		// Sessions opened before sign-in sources were recorded.
 		if session.Source == "" {

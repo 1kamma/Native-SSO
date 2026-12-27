@@ -144,6 +144,13 @@ func (h *handler) samlSecurity(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// samlEmailPolicy switches "release only verified email" for a provider.
+func (h *handler) samlEmailPolicy(w http.ResponseWriter, r *http.Request) {
+	h.samlSPAction(w, r, "Email release setting saved", func(s domain.Session) error {
+		return h.backend.SetSAMLServiceProviderVerifiedEmailOnly(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("verified_only") == "true", r.RemoteAddr)
+	})
+}
+
 // samlUpdate edits a provider's name, entity ID, ACS URLs and NameID format.
 func (h *handler) samlUpdate(w http.ResponseWriter, r *http.Request) {
 	h.samlSPAction(w, r, "SAML application updated", func(s domain.Session) error {
@@ -357,6 +364,12 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := session.User
+	// "Release only verified email": an unverified address is neither sent as an attribute nor used as the NameID,
+	// which falls back to the persistent user ID (FE-5).
+	emailWithheld := sp.VerifiedEmailOnly && !user.EmailVerified
+	if emailWithheld {
+		user.Email = ""
+	}
 	var directory []domain.DirectoryAttribute
 	for _, m := range sp.Attributes {
 		if strings.HasPrefix(m.Source, "ldap_") {
@@ -369,7 +382,7 @@ func (h *handler) samlSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	attrs, order := samlAttributes(user, groups, directory, sp.Attributes)
 	nameID, format := user.ID, saml.NameIDPersistent
-	if sp.NameIDFormat == "email" {
+	if sp.NameIDFormat == "email" && !emailWithheld {
 		if user.Email == "" {
 			http.Error(w, "this account has no email address, which this service provider requires", http.StatusForbidden)
 			return
