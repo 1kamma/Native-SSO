@@ -369,6 +369,9 @@ func CreateUser(source domain.LDAPSource, in domain.LDAPNewUser) (string, error)
 		rdnValue = display
 	}
 	dn := rdnAttr + "=" + ldap.EscapeDN(rdnValue) + "," + source.UserBaseDN
+	if err = checkCreateAllowed(source, dn); err != nil {
+		return "", err
+	}
 
 	person := hasClass(classes, "person", "organizationalPerson", "inetOrgPerson", "user")
 	posix := hasClass(classes, "posixAccount")
@@ -524,6 +527,12 @@ func CreateGroup(source domain.LDAPSource, in domain.LDAPNewGroup) (string, int,
 		return "", 0, fmt.Errorf("group %q already exists in the directory", name)
 	}
 	dn := source.GroupNameAttr + "=" + ldap.EscapeDN(name) + "," + source.GroupBaseDN
+	if err = checkCreateAllowed(source, dn); err != nil {
+		return "", 0, err
+	}
+	if reason := protectedGroupReason(source, dn); reason != "" {
+		return "", 0, fmt.Errorf("cannot create group %s: it %s", dn, reason)
+	}
 
 	b := newBuilder()
 	var classes []string
@@ -797,7 +806,21 @@ func SetGroupMember(source domain.LDAPSource, groupDN, username string, add bool
 		return err
 	}
 	defer connection.Close()
-	userEntryDN, err := writableUserDN(connection, source, username)
+	// Neither adding to nor removing from a protected group is allowed: an attacker must neither gain nor strip
+	// administrative membership. Removing a member from an ordinary group is always allowed, even a protected
+	// user (it only revokes privilege), so removal skips the user-protection check.
+	if err = checkGroupWritable(source, groupDN, "the directory group"); err != nil {
+		return err
+	}
+	var userEntryDN string
+	if add {
+		userEntryDN, err = writableUserDN(connection, source, username)
+	} else {
+		var userEntry *ldap.Entry
+		if userEntry, err = lookupUser(connection, source, username); err == nil {
+			userEntryDN = userEntry.DN
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -850,6 +873,14 @@ func SetGroupChild(source domain.LDAPSource, parentDN, childDN string, add bool)
 		return err
 	}
 	defer connection.Close()
+	if err = checkGroupWritable(source, parentDN, "the directory group"); err != nil {
+		return err
+	}
+	if add {
+		if err = checkGroupWritable(source, childDN, "the group to nest,"); err != nil {
+			return err
+		}
+	}
 	parent, err := readEntry(connection, parentDN, groupAttrs)
 	if err != nil {
 		return err
