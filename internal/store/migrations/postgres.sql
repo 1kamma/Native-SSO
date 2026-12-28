@@ -730,3 +730,8 @@ CREATE TABLE IF NOT EXISTS ldap_source_protection (
     protected_dns TEXT NOT NULL DEFAULT '', protected_groups TEXT NOT NULL DEFAULT ''
 );
 INSERT INTO nativesso_schema(version) VALUES (72) ON CONFLICT (version) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS saml_source_verified_trust (
+    source_id TEXT PRIMARY KEY REFERENCES saml_sources(id) ON DELETE CASCADE, email_verified_trusted BOOLEAN NOT NULL DEFAULT false
+);
+INSERT INTO nativesso_schema(version) VALUES (73) ON CONFLICT (version) DO NOTHING;
