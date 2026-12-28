@@ -244,6 +244,14 @@ func (s *Store) CreateMFAChallenge(ctx context.Context, userID, next, source str
 	return token, tx.Commit()
 }
 
+// MFAChallengeNext returns the return path of a pending second-factor challenge without consuming it ("" when none or expired).
+func (s *Store) MFAChallengeNext(ctx context.Context, token string) string {
+	var next string
+	digest := sha256.Sum256([]byte(token))
+	_ = s.db.QueryRowContext(ctx, s.query(`SELECT next_path FROM mfa_login_challenges WHERE token_hash=$1 AND expires_at>CURRENT_TIMESTAMP`), digest[:]).Scan(&next)
+	return next
+}
+
 func (s *Store) CompleteMFAChallenge(ctx context.Context, token, code, remote string) (domain.User, string, string, error) {
 	var user domain.User
 	var next, source string
