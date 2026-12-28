@@ -26,6 +26,8 @@ type Backend interface {
 	DirectorySnapshot(context.Context) (domain.DirectorySnapshot, error)
 	Audit(context.Context, string, string, string, map[string]any) error
 	LDAPBindAllowed(ctx context.Context, userID, groupID string) (bool, error)
+	// LDAPCredentialVersion changes whenever the user's password does, so a connection bound with the old one can be refused.
+	LDAPCredentialVersion(ctx context.Context, userID string) (string, error)
 }
 
 type Config struct {
@@ -187,6 +189,7 @@ func (s *Server) handleConnection(connection net.Conn) {
 	reader := bufio.NewReader(connection)
 	boundUserID := ""
 	boundDN := ""
+	boundVersion := ""
 	_, secure := connection.(*tls.Conn)
 	windowStart, windowOps := time.Now(), 0
 	for {
@@ -240,7 +243,17 @@ func (s *Server) handleConnection(connection net.Conn) {
 			userID, dn, result := s.bind(context.Background(), operation, connection.RemoteAddr().String(), secure)
 			if result == 0 {
 				boundUserID, boundDN = userID, dn
+				boundVersion = ""
 				if userID != "" {
+					// A password changed after this point ends the session at its next search.
+					if version, verr := s.backend.LDAPCredentialVersion(context.Background(), userID); verr == nil {
+						boundVersion = version
+					} else {
+						boundUserID, boundDN = "", ""
+						result = 49
+					}
+				}
+				if userID != "" && result == 0 {
 					lifetime = started.Add(10 * time.Minute)
 					_ = connection.SetDeadline(lifetime)
 				}
@@ -269,7 +282,7 @@ func (s *Server) handleConnection(connection net.Conn) {
 				controls, _ = children(parts[2].value)
 			}
 			searchContext, cancel := context.WithTimeout(context.Background(), searchTimeout)
-			err = s.search(searchContext, connection, messageID, operation, controls, boundUserID)
+			err = s.search(searchContext, connection, messageID, operation, controls, boundUserID, boundVersion)
 			cancel()
 			if err != nil {
 				if writeMessage(connection, messageID, resultResponse(0x65, 80, "search failed")) != nil {
@@ -452,7 +465,7 @@ func (s *Server) usernameFromDN(dn string) (string, bool) {
 	return username, username != ""
 }
 
-func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element, controls []element, boundUserID string) error {
+func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, operation element, controls []element, boundUserID, boundVersion string) error {
 	anonymous := boundUserID == ""
 	parts, err := children(operation.value)
 	if err != nil || len(parts) < 8 {
@@ -495,6 +508,12 @@ func (s *Server) search(ctx context.Context, writer io.Writer, messageID int, op
 	if boundUserID != "" && s.config.BindGroupID != "" {
 		if ok, gerr := s.backend.LDAPBindAllowed(ctx, boundUserID, s.config.BindGroupID); gerr != nil || !ok {
 			return writeMessage(writer, messageID, resultResponse(0x65, 50, "account no longer permitted"))
+		}
+	}
+	// A password change takes effect at the next search too, not when the connection ends.
+	if boundUserID != "" {
+		if version, verr := s.backend.LDAPCredentialVersion(ctx, boundUserID); verr != nil || version != boundVersion {
+			return writeMessage(writer, messageID, resultResponse(0x65, 50, "credentials changed"))
 		}
 	}
 	if anonymous {
@@ -735,7 +754,7 @@ func escapeDN(value string) string {
 	return escaped
 }
 func unescapeDN(value string) string {
-	replacer := strings.NewReplacer("\\22", "\"", "\\23", "#", "\\20", " ", "\\00", "\x00","\\2c", ",", "\\2C", ",", "\\3d", "=", "\\3D", "=", "\\2b", "+", "\\2B", "+", "\\3c", "<", "\\3C", "<", "\\3e", ">", "\\3E", ">", "\\3b", ";", "\\3B", ";", "\\5c", "\\", "\\5C", "\\")
+	replacer := strings.NewReplacer("\\22", "\"", "\\23", "#", "\\20", " ", "\\00", "\x00", "\\2c", ",", "\\2C", ",", "\\3d", "=", "\\3D", "=", "\\2b", "+", "\\2B", "+", "\\3c", "<", "\\3C", "<", "\\3e", ">", "\\3E", ">", "\\3b", ";", "\\3B", ";", "\\5c", "\\", "\\5C", "\\")
 	return replacer.Replace(value)
 }
 
