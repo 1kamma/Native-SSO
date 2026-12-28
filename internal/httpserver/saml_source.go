@@ -242,7 +242,7 @@ func (h *handler) samlSourceAction(w http.ResponseWriter, r *http.Request, msg s
 
 func (h *handler) samlSourceCreate(w http.ResponseWriter, r *http.Request) {
 	h.samlSourceAction(w, r, "SAML source created", func(s domain.Session) error {
-		return h.backend.CreateSAMLSource(r.Context(), s.User.ID, domain.SAMLSource{Name: r.FormValue("name"), IdPEntityID: r.FormValue("idp_entity_id"), SSOURL: r.FormValue("sso_url"), IdPCertPEM: r.FormValue("idp_cert"), UsernameAttr: r.FormValue("username_attr"), EmailAttr: r.FormValue("email_attr"), DisplayAttr: r.FormValue("display_attr"), AllowCreate: r.FormValue("allow_create") == "on", AllowedDomains: r.FormValue("allowed_domains"), EmailTrusted: r.FormValue("email_trusted") == "on"}, r.RemoteAddr)
+		return h.backend.CreateSAMLSource(r.Context(), s.User.ID, domain.SAMLSource{Name: r.FormValue("name"), IdPEntityID: r.FormValue("idp_entity_id"), SSOURL: r.FormValue("sso_url"), IdPCertPEM: r.FormValue("idp_cert"), UsernameAttr: r.FormValue("username_attr"), EmailAttr: r.FormValue("email_attr"), DisplayAttr: r.FormValue("display_attr"), AllowCreate: r.FormValue("allow_create") == "on", AllowedDomains: r.FormValue("allowed_domains"), EmailTrusted: r.FormValue("email_trusted") == "on", EmailVerifiedTrusted: r.FormValue("email_verified_trusted") == "on"}, r.RemoteAddr)
 	})
 }
 
@@ -255,6 +255,12 @@ func (h *handler) samlSourceStatus(w http.ResponseWriter, r *http.Request) {
 func (h *handler) samlSourceEmailTrust(w http.ResponseWriter, r *http.Request) {
 	h.samlSourceAction(w, r, "SAML source updated", func(s domain.Session) error {
 		return h.backend.SetSAMLSourceEmailTrusted(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("email_trusted") == "true", r.RemoteAddr)
+	})
+}
+
+func (h *handler) samlSourceEmailVerifiedTrust(w http.ResponseWriter, r *http.Request) {
+	h.samlSourceAction(w, r, "SAML source updated", func(s domain.Session) error {
+		return h.backend.SetSAMLSourceEmailVerifiedTrusted(r.Context(), s.User.ID, r.FormValue("id"), r.FormValue("email_verified_trusted") == "true", r.RemoteAddr)
 	})
 }
 

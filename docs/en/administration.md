@@ -360,6 +360,15 @@ the directory allows:** reset-password, the two profile attributes, and (if you 
 group membership and entry creation, on the subtrees NativeSSO manages only, never on privileged accounts
 such as Domain Admins. Every change is audited with the source's ID.
 
+**Protected accounts.** Write-back (password, profile and group membership) never touches a protected
+entry, and says so in the error. Protection is the union of two things. The built-in Active Directory check
+is always on: `adminCount=1` or membership of a well-known administrative group such as Domain Admins. On
+top of it, each source has **Protected DNs** (an entry at or beneath any listed DN is protected; matching
+ignores case and spacing) and **Protected groups** (members of a listed group, including nested groups under
+the group base DN, are protected), one DN per line on the source's edit page. Use them on OpenLDAP, 389
+Directory Server and FreeIPA, where the built-in check protects almost nothing. Protection applies to
+write-back only: a protected account can still sign in through NativeSSO.
+
 ### Writing groups and creating entries
 Also off by default and set on the source's edit page, under *Write to the directory*:
 

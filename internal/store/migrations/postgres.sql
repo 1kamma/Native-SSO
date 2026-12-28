@@ -725,3 +725,13 @@ CREATE TABLE IF NOT EXISTS ldap_user_keys (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ldap_user_keys_key_idx ON ldap_user_keys(source_id, external_key);
 INSERT INTO nativesso_schema(version) VALUES (71) ON CONFLICT (version) DO NOTHING;
+CREATE TABLE IF NOT EXISTS ldap_source_protection (
+    source_id TEXT PRIMARY KEY REFERENCES ldap_sources(id) ON DELETE CASCADE,
+    protected_dns TEXT NOT NULL DEFAULT '', protected_groups TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO nativesso_schema(version) VALUES (72) ON CONFLICT (version) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS saml_source_verified_trust (
+    source_id TEXT PRIMARY KEY REFERENCES saml_sources(id) ON DELETE CASCADE, email_verified_trusted BOOLEAN NOT NULL DEFAULT false
+);
+INSERT INTO nativesso_schema(version) VALUES (73) ON CONFLICT (version) DO NOTHING;

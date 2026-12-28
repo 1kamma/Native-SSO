@@ -383,6 +383,9 @@ func (s *Store) SetUserAdmin(ctx context.Context, actorID, userID string, admin 
 	event := "user.admin_granted"
 	if !admin {
 		event = "user.admin_revoked"
+		if err = s.revokeUserAPITokens(ctx, userID); err != nil {
+			return err
+		}
 	}
 	return s.Audit(ctx, actorID, event, remote, map[string]any{"user_id": userID})
 }
@@ -407,6 +410,9 @@ func (s *Store) SetGroupAdmin(ctx context.Context, actorID, groupID string, admi
 	event := "group.admin_granted"
 	if !admin {
 		event = "group.admin_revoked"
+		if err := s.revokeGroupAPITokens(ctx, groupID); err != nil {
+			return err
+		}
 	}
 	return s.Audit(ctx, actorID, event, remote, map[string]any{"group_id": groupID})
 }

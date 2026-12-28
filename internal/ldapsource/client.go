@@ -56,6 +56,9 @@ func Validate(source domain.LDAPSource) error {
 			return fmt.Errorf("%q is not an LDAP attribute name", name)
 		}
 	}
+	if err := validateProtection(source); err != nil {
+		return err
+	}
 	if (source.BindDN == "") != (source.BindPassword == "") {
 		return fmt.Errorf("bind DN and password must be configured together, or both left empty for anonymous search")
 	}
@@ -203,10 +206,13 @@ func Authenticate(source domain.LDAPSource, username, password string) error {
 		return err
 	}
 	defer connection.Close()
-	dn, err := userDN(connection, source, username)
+	// Sign-in only needs the entry to bind as. Being privileged in the directory does not block it: that check
+	// guards write-back (writableUserDN) only.
+	entry, err := lookupUser(connection, source, username)
 	if err != nil {
 		return err
 	}
+	dn := entry.DN
 	if err = connection.Bind(dn, password); err != nil {
 		return fmt.Errorf("LDAP user bind failed: %w", err)
 	}
@@ -242,24 +248,42 @@ func AuthenticateDN(source domain.LDAPSource, dn, password string) error {
 	return nil
 }
 
-// userDN finds the one entry for username under the source's user base and filter.
-func userDN(connection *conn, source domain.LDAPSource, username string) (string, error) {
+// lookupUser finds the one entry for username under the source's user base and filter. It does not judge the
+// entry: sign-in uses it as is, write-back goes through writableUserDN.
+func lookupUser(connection *conn, source domain.LDAPSource, username string) (*ldap.Entry, error) {
 	filter := fmt.Sprintf("(&%s(%s=%s))", source.UserFilter, source.UsernameAttr, ldap.EscapeFilter(username))
 	request := ldap.NewSearchRequest(source.UserBaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false, filter, []string{source.UsernameAttr, "adminCount", "memberOf"}, nil)
 	result, err := connection.Search(request)
 	if err != nil {
-		return "", fmt.Errorf("LDAP user lookup failed: %w", err)
+		return nil, fmt.Errorf("LDAP user lookup failed: %w", err)
 	}
 	if len(result.Entries) != 1 {
-		return "", fmt.Errorf("LDAP user lookup did not return exactly one entry")
+		return nil, fmt.Errorf("LDAP user lookup did not return exactly one entry")
 	}
-	// Write-back uses the source's service account, which can reset any password it has rights over, bypassing the
-	// directory's own password history and minimum age. It must not become a way to take over a directory
-	// administrator, so privileged accounts are changed in the directory only.
-	if privilegedEntry(result.Entries[0]) {
+	return result.Entries[0], nil
+}
+
+// writableUserDN finds the entry for username and refuses it when it is protected. Write-back uses the source's
+// service account, which can reset any password it has rights over, bypassing the directory's own password history
+// and minimum age. It must not become a way to take over a directory administrator, so protected accounts are
+// changed in the directory only. An entry is protected by the built-in Active Directory heuristic (adminCount,
+// well-known administrative groups) or by the source's own protected DNs and groups.
+func writableUserDN(connection *conn, source domain.LDAPSource, username string) (string, error) {
+	entry, err := lookupUser(connection, source, username)
+	if err != nil {
+		return "", err
+	}
+	if privilegedEntry(entry) {
 		return "", fmt.Errorf("this account is privileged in the directory (adminCount or a protected group): change it in the directory")
 	}
-	return result.Entries[0].DN, nil
+	protected, err := configuredProtection(connection, source, entry, username)
+	if err != nil {
+		return "", err
+	}
+	if protected {
+		return "", fmt.Errorf("this account is protected by the source's protected DNs or groups: change it in the directory")
+	}
+	return entry.DN, nil
 }
 
 // SetPassword writes a new password for username to the directory with the
@@ -280,7 +304,7 @@ func SetPassword(source domain.LDAPSource, username, newPassword string) error {
 		return err
 	}
 	defer connection.Close()
-	dn, err := userDN(connection, source, username)
+	dn, err := writableUserDN(connection, source, username)
 	if err != nil {
 		return err
 	}
@@ -356,7 +380,7 @@ func UpdateProfile(source domain.LDAPSource, username string, change ProfileChan
 		return err
 	}
 	defer connection.Close()
-	if request.DN, err = userDN(connection, source, username); err != nil {
+	if request.DN, err = writableUserDN(connection, source, username); err != nil {
 		return err
 	}
 	if err = connection.Modify(request); err != nil {
@@ -539,10 +563,12 @@ var protectedGroupNames = map[string]bool{
 // privilegedEntry reports whether a directory entry is a protected account: Active Directory marks those with
 // adminCount=1, and membership of the well-known administrative groups is checked by name as well.
 func privilegedEntry(entry *ldap.Entry) bool {
-	if strings.TrimSpace(entry.GetAttributeValue("adminCount")) == "1" {
+	// Attribute names are matched ignoring case: a directory may echo them in its own spelling, and a miss here
+	// would leave a privileged account unprotected.
+	if values := entry.GetEqualFoldAttributeValues("adminCount"); len(values) > 0 && strings.TrimSpace(values[0]) == "1" {
 		return true
 	}
-	for _, dn := range entry.GetAttributeValues("memberOf") {
+	for _, dn := range entry.GetEqualFoldAttributeValues("memberOf") {
 		first, _, _ := strings.Cut(dn, ",")
 		if name, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(first)), "cn="); ok && protectedGroupNames[name] {
 			return true

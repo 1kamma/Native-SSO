@@ -134,6 +134,7 @@ type Backend interface {
 	SyncAppSCIMNow(context.Context, string, string) (domain.AppSCIMPlan, error)
 	AppSCIMFailures(context.Context, string, string) ([]domain.AppSCIMFailure, error)
 	SetSAMLSourceEmailTrusted(context.Context, string, string, bool, string) error
+	SetSAMLSourceEmailVerifiedTrusted(context.Context, string, string, bool, string) error
 	SetSAMLSourceActive(context.Context, string, string, bool, string) error
 	DeleteSAMLSource(context.Context, string, string, string) error
 	SetSAMLLoginRequestID(context.Context, string, string) error
@@ -368,6 +369,10 @@ type handler struct {
 }
 
 type page struct {
+	// AccessUserLookup: the viewer lacks users.read, so the access test takes a username instead of a list.
+	AccessUserLookup   bool
+	AccessTestUserName string
+
 	Title                         string
 	User                          *domain.User
 	Users                         []domain.User
@@ -444,6 +449,8 @@ type page struct {
 	SyncHolds                                                []store.LDAPSyncHold
 	CanManageUsers                                           bool
 	NewAPIToken                                              string
+	NewAPITokenShortened                                     bool
+	APITokenCapUntil                                         time.Time
 	NewAPITokenExpiry                                        time.Time
 	MyAPIPermissions                                         []string
 	Brand                                                    domain.Brand
@@ -554,6 +561,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("POST /admin/saml/sources", h.samlSourceCreate)
 	h.mux.HandleFunc("POST /admin/saml/sources/status", h.samlSourceStatus)
 	h.mux.HandleFunc("POST /admin/saml/sources/email-trust", h.samlSourceEmailTrust)
+	h.mux.HandleFunc("POST /admin/saml/sources/email-verified-trust", h.samlSourceEmailVerifiedTrust)
 	h.mux.HandleFunc("POST /admin/saml/sources/delete", h.samlSourceDelete)
 	h.mux.HandleFunc("GET /login/social/{id}", h.socialStart)
 	h.mux.HandleFunc("POST /account/security/social/link", h.socialLink)

@@ -121,8 +121,15 @@ func TestSQLiteTOTPRecoveryAndLoginChallenge(t *testing.T) {
 	if _, _, _, err = database.CompleteMFAChallenge(ctx, challenge, recovery[2], "127.0.0.1:1234"); err == nil {
 		t.Fatal("reused login challenge")
 	}
+	_, mfaToken, err := database.CreateUserAPIToken(ctx, admin.ID, "", time.Hour, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = database.DisableMFA(ctx, admin.ID, recovery[2], "127.0.0.1:1234"); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, err = database.UserByAPIToken(ctx, mfaToken); err == nil {
+		t.Error("a personal API token survived turning multifactor authentication off")
 	}
 	status, err = database.MFAStatus(ctx, admin.ID)
 	if err != nil || status.Enabled {

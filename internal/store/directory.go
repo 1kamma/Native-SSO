@@ -86,6 +86,10 @@ func (s *Store) RemoveGroupMember(ctx context.Context, actorID, groupID, userID,
 	if n, _ := result.RowsAffected(); n == 0 {
 		return fmt.Errorf("membership not found")
 	}
+	// The group may have granted rights (a role or administrator status) that the user's tokens were minted under.
+	if err = s.revokeUserAPITokens(ctx, userID); err != nil {
+		return err
+	}
 	return s.Audit(ctx, actorID, "group.member_removed", remote, withSource(map[string]any{"group_id": groupID, "user_id": userID}, sourceID))
 }
 
@@ -96,6 +100,10 @@ func (s *Store) RemoveGroupChild(ctx context.Context, actorID, parentID, childID
 	}
 	sourceID, err := s.writeLDAPChild(ctx, parentID, childID, false)
 	if err != nil {
+		return err
+	}
+	// Members of the child group may lose what the parent granted: end their tokens before the link goes.
+	if err = s.revokeGroupAPITokens(ctx, childID); err != nil {
 		return err
 	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM group_parents WHERE parent_group_id=$1 AND child_group_id=$2`), parentID, childID)
@@ -120,6 +128,41 @@ func withSource(payload map[string]any, sourceID string) map[string]any {
 func (s *Store) DeleteRole(ctx context.Context, actorID, roleID, remote string) error {
 	if err := s.requireRoleCovered(ctx, roleID); err != nil {
 		return err
+	}
+	// Everyone who held the role loses its permissions, so their personal tokens end too (as in UnassignRole).
+	// The assignments cascade with the role, so who held it is read first.
+	var userIDs, groupIDs []string
+	for statement, target := range map[string]*[]string{
+		`SELECT user_id FROM user_roles WHERE role_id=$1`:   &userIDs,
+		`SELECT group_id FROM group_roles WHERE role_id=$1`: &groupIDs,
+	} {
+		rows, err := s.db.QueryContext(ctx, s.query(statement), roleID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			*target = append(*target, id)
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	for _, id := range userIDs {
+		if err := s.revokeUserAPITokens(ctx, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range groupIDs {
+		if err := s.revokeGroupAPITokens(ctx, id); err != nil {
+			return err
+		}
 	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM roles WHERE id=$1`), roleID)
 	if err != nil {
@@ -153,6 +196,18 @@ func (s *Store) UnassignRole(ctx context.Context, actorID, roleID, subjectType, 
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
 		return fmt.Errorf("role assignment not found")
+	}
+	// Whoever held the role loses its permissions; tokens minted under them end too. (Service-account tokens are
+	// a different credential and are not touched.)
+	switch subjectType {
+	case "user":
+		if err = s.revokeUserAPITokens(ctx, subjectID); err != nil {
+			return err
+		}
+	case "group":
+		if err = s.revokeGroupAPITokens(ctx, subjectID); err != nil {
+			return err
+		}
 	}
 	return s.Audit(ctx, actorID, "role.unassigned", remote, map[string]any{"role_id": roleID, "subject_type": subjectType, "subject_id": subjectID})
 }
