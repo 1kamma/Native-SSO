@@ -215,7 +215,7 @@ func TestExistingSAMLSourcesAreNotVerifiedTrusted(t *testing.T) {
 	if _, err := database.db.ExecContext(ctx, database.query(`INSERT INTO saml_sources(id,name,idp_entity_id,sso_url,idp_cert_pem) VALUES('old','Old','e','https://idp.example.com/sso',$1)`), cert); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.db.ExecContext(ctx, `DELETE FROM nativesso_schema WHERE version IN (60,72)`); err != nil {
+	if _, err := database.db.ExecContext(ctx, `DELETE FROM nativesso_schema WHERE version IN (60,73)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Migrate(ctx); err != nil {
