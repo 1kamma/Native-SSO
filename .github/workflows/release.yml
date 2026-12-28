@@ -23,11 +23,9 @@ jobs:
           package-manager-cache: false
       - name: Check tracked dependencies and assets
         run: bash tools/check-release.sh
-  build:
+  # Tests run once, natively. The platform builds below only cross-compile: every target is pure Go (CGO off).
+  test:
     needs: check
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -62,10 +60,50 @@ jobs:
           go mod verify
           env -u NATIVESSO_TEST_POSTGRES_URL go test -mod=readonly -count=1 ./...
           go test -mod=readonly -count=1 ./...
+  build:
+    needs: [check, test]
+    # Keep this list the same as PLATFORMS in the Makefile (tools/check-release.sh checks it). The SQLite driver rules out
+    # aix, dragonfly, illumos, solaris, MIPS, big-endian PPC64, and NetBSD/OpenBSD on their other architectures.
+    # Windows and macOS builds are for development, testing and small installs (no systemd; no maintenance lock on Windows).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {goos: darwin, goarch: arm64}
+          - {goos: darwin, goarch: amd64}
+          - {goos: freebsd, goarch: amd64}
+          - {goos: freebsd, goarch: arm64}
+          - {goos: freebsd, goarch: arm}
+          - {goos: freebsd, goarch: "386"}
+          - {goos: linux, goarch: amd64}
+          - {goos: linux, goarch: arm64}
+          - {goos: linux, goarch: arm}
+          - {goos: linux, goarch: "386"}
+          - {goos: linux, goarch: riscv64}
+          - {goos: linux, goarch: ppc64le}
+          - {goos: linux, goarch: s390x}
+          - {goos: linux, goarch: loong64}
+          - {goos: netbsd, goarch: amd64}
+          - {goos: openbsd, goarch: amd64}
+          - {goos: openbsd, goarch: arm64}
+          - {goos: windows, goarch: amd64, ext: .exe}
+          - {goos: windows, goarch: arm64, ext: .exe}
+          - {goos: windows, goarch: "386", ext: .exe}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.12
+          cache: false
       - name: Build static binary
         env:
-          GOOS: linux
-          GOARCH: ${{ matrix.arch }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: "7"
+          EXT: ${{ matrix.ext }}
           CGO_ENABLED: 0
           GOFLAGS: -mod=readonly
           GOPROXY: https://proxy.golang.org
@@ -80,12 +118,12 @@ jobs:
           mkdir -p dist
           go build -trimpath -buildvcs=true \
             -ldflags "-s -w -X nativesso/internal/version.Version=${GITHUB_REF_NAME} -X nativesso/internal/update.TrustedKeyFingerprint=${UPDATE_KEY_FINGERPRINT}" \
-            -o "dist/nativesso-linux-${GOARCH}" ./cmd/nativesso
+            -o "dist/nativesso-${GOOS}-${GOARCH}${EXT}" ./cmd/nativesso
           cd dist
-          sha256sum "nativesso-linux-${GOARCH}" > "nativesso-linux-${GOARCH}.sha256"
+          sha256sum "nativesso-${GOOS}-${GOARCH}${EXT}" > "nativesso-${GOOS}-${GOARCH}${EXT}.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: nativesso-linux-${{ matrix.arch }}
+          name: nativesso-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
   # The binaries are scanned in a job of their own, with a pinned scanner, after they are built.
   vulncheck:
@@ -98,17 +136,17 @@ jobs:
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: nativesso-linux-*
+          pattern: nativesso-*
           path: dist
           merge-multiple: true
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - run: |
-          for binary in dist/nativesso-linux-*; do
+          for binary in dist/nativesso-*; do
             case "$binary" in *.sha256) continue ;; esac
             "$(go env GOPATH)/bin/govulncheck" -mode=binary "$binary"
           done
   publish:
-    needs: [check, build, vulncheck]
+    needs: [check, test, build, vulncheck]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -117,7 +155,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: nativesso-linux-*
+          pattern: nativesso-*
           path: dist
           merge-multiple: true
       # Signed update manifests, bound to the product, the stable channel and 90 days, for `nativesso update apply`.
@@ -134,11 +172,18 @@ jobs:
           umask 077
           keyfile="$(mktemp)"
           printf '%s' "$UPDATE_SIGNING_KEY" > "$keyfile"
-          for arch in amd64 arm64; do
-            dist/nativesso-linux-amd64 update sign --binary "dist/nativesso-linux-${arch}" --version "${GITHUB_REF_NAME}" \
-              --key "$keyfile" --os linux --arch "${arch}" --channel stable --valid-days 90
+          for binary in dist/nativesso-*; do
+            case "$binary" in *.sha256) continue ;; esac
+            name="$(basename "$binary")"; name="${name%.exe}"; name="${name#nativesso-}"
+            os="${name%%-*}"; arch="${name#*-}"
+            dist/nativesso-linux-amd64 update sign --binary "$binary" --version "${GITHUB_REF_NAME}" \
+              --key "$keyfile" --os "${os}" --arch "${arch}" --channel stable --valid-days 90
           done
           rm -f "$keyfile"
+      - name: Combined checksums
+        run: |
+          cd dist
+          sha256sum $(ls nativesso-* | grep -v -E '\.sha256$') > SHA256SUMS
       # Build provenance needs GitHub's Sigstore OIDC issuer; Gitea Actions has none (and no `gh` for its API), so the
       # attestation is produced on GitHub only. Elsewhere the release carries .sha256 files and the signed update
       # manifests (verified against the release key built into the binary) instead. See SECURITY.md.

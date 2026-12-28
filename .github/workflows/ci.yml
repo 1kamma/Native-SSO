@@ -42,3 +42,25 @@ jobs:
       - run: go test -mod=readonly -race -count=1 -timeout=30m ./...
       - name: Known vulnerabilities in dependencies and the standard library
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+  # Every release platform must keep compiling: nothing here runs the binaries, but a Linux-only syscall or a new
+  # dependency that drops a platform fails the build here, not on release day.
+  cross-compile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.12
+          cache: true
+      - name: Build every release platform
+        env:
+          CGO_ENABLED: 0
+          GOFLAGS: -mod=readonly
+          GOARM: "7"
+        run: |
+          for platform in $(make -s platforms); do
+            echo "== ${platform}"
+            GOOS="${platform%/*}" GOARCH="${platform#*/}" go build -trimpath -o /dev/null ./cmd/nativesso
+          done
