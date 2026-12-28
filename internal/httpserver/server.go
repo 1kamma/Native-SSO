@@ -369,6 +369,10 @@ type handler struct {
 }
 
 type page struct {
+	// AccessUserLookup: the viewer lacks users.read, so the access test takes a username instead of a list.
+	AccessUserLookup   bool
+	AccessTestUserName string
+
 	Title                         string
 	User                          *domain.User
 	Users                         []domain.User
