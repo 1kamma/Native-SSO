@@ -722,6 +722,11 @@ type SAMLSource struct {
 	// EmailTrusted: the identity provider's email address counts as verified (for the allowed-domain check and for
 	// the address stored on a new account). Off by default; sources that existed before the setting keep it on.
 	EmailTrusted bool
+	// EmailVerifiedTrusted: an address the provider asserts at just-in-time sign-up is recorded as verified (and so
+	// released as email_verified=true). Needs EmailTrusted. Off for every source unless an administrator opts in.
+	EmailVerifiedTrusted bool
+	// VerifiedAccounts: accounts whose current address is recorded as verified through this source (display only).
+	VerifiedAccounts int
 }
 
 // SAMLLink ties a local user to a NameID at a SAML source.

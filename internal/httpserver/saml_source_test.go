@@ -212,3 +212,23 @@ func TestSAMLSourceValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// RG-8: the admin page tells the administrator that a source trusted for email is not recorded as verified, and
+// offers the opt-in; after the opt-in the notice is gone.
+func TestSAMLSourcesPageShowsVerifiedTrustNotice(t *testing.T) {
+	p := newSAMLPair(t, true)
+	p.local.login()
+	_, body := p.local.page("/admin/saml/sources")
+	if !strings.Contains(body, "data-saml-verify-notice") || !strings.Contains(body, "Record emails as verified") || !strings.Contains(body, "mail attribute") {
+		t.Fatalf("no notice for a source trusted for email only:\n%s", body)
+	}
+	if !strings.Contains(body, `name="email_verified_trusted"`) {
+		t.Error("no checkbox on the add form")
+	}
+	if err := p.local.db.SetSAMLSourceEmailVerifiedTrusted(context.Background(), "", p.sourceID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, body = p.local.page("/admin/saml/sources"); strings.Contains(body, "data-saml-verify-notice") || !strings.Contains(body, "Stop recording emails as verified") {
+		t.Error("the notice remained after the opt-in")
+	}
+}

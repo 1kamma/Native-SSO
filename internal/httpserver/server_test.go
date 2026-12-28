@@ -496,6 +496,9 @@ func (fakeBackend) NotifyAccountChange(context.Context, string, string, string) 
 func (fakeBackend) SetSAMLSourceEmailTrusted(context.Context, string, string, bool, string) error {
 	return nil
 }
+func (fakeBackend) SetSAMLSourceEmailVerifiedTrusted(context.Context, string, string, bool, string) error {
+	return nil
+}
 func (fakeBackend) SetOIDCClientScopes(context.Context, string, string, []string, string) error {
 	return nil
 }

@@ -38,6 +38,9 @@ func (s *Store) CreateSAMLSource(ctx context.Context, actorID string, src domain
 	if err != nil {
 		return err
 	}
+	if src.EmailVerifiedTrusted && !src.EmailTrusted {
+		return fmt.Errorf("recording addresses as verified needs the provider's email to be trusted first")
+	}
 	for _, p := range []*string{&src.UsernameAttr, &src.EmailAttr, &src.DisplayAttr} {
 		*p = strings.TrimSpace(*p)
 	}
@@ -60,7 +63,52 @@ func (s *Store) CreateSAMLSource(ctx context.Context, actorID string, src domain
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_source_options(source_id,email_trusted) VALUES($1,$2)`), id, src.EmailTrusted); err != nil {
 		return err
 	}
-	return s.Audit(ctx, actorID, "saml_source.created", remote, map[string]any{"source_id": id, "name": src.Name, "email_trusted": src.EmailTrusted})
+	if src.EmailVerifiedTrusted {
+		if err = s.storeSAMLEmailVerifiedTrusted(ctx, id, true); err != nil {
+			return err
+		}
+	}
+	return s.Audit(ctx, actorID, "saml_source.created", remote, map[string]any{"source_id": id, "name": src.Name, "email_trusted": src.EmailTrusted, "email_verified_trusted": src.EmailVerifiedTrusted})
+}
+
+func (s *Store) storeSAMLEmailVerifiedTrusted(ctx context.Context, id string, trusted bool) error {
+	_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO saml_source_verified_trust(source_id,email_verified_trusted) VALUES($1,$2) ON CONFLICT(source_id) DO UPDATE SET email_verified_trusted=excluded.email_verified_trusted`), id, trusted)
+	return err
+}
+
+// samlEmailVerifiedTrusted reads the flag that lets the source's addresses count as verified (RG-8). A source without
+// a row, including every source that existed before the flag, is not.
+func (s *Store) samlEmailVerifiedTrusted(ctx context.Context, id string) bool {
+	var trusted bool
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT email_verified_trusted FROM saml_source_verified_trust WHERE source_id=$1`), id).Scan(&trusted); err != nil {
+		return false
+	}
+	return trusted
+}
+
+// samlVerifiedAccounts counts the accounts whose current address is recorded as verified through this source.
+func (s *Store) samlVerifiedAccounts(ctx context.Context, id string) int {
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM users u JOIN user_verified_emails v ON v.user_id=u.id AND lower(v.email)=lower(u.email) WHERE u.email<>'' AND v.verified_by=$1`), "source:"+id).Scan(&n); err != nil {
+		return 0
+	}
+	return n
+}
+
+// SetSAMLSourceEmailVerifiedTrusted decides whether an address the provider asserts is recorded as verified (and so
+// sent as email_verified=true). It needs the email to be trusted. Addresses already recorded are not changed.
+func (s *Store) SetSAMLSourceEmailVerifiedTrusted(ctx context.Context, actorID, id string, trusted bool, remote string) error {
+	src, err := s.SAMLSource(ctx, id)
+	if err != nil {
+		return err
+	}
+	if trusted && !src.EmailTrusted {
+		return fmt.Errorf("recording addresses as verified needs the provider's email to be trusted first")
+	}
+	if err = s.storeSAMLEmailVerifiedTrusted(ctx, id, trusted); err != nil {
+		return err
+	}
+	return s.Audit(ctx, actorID, "saml_source.email_verified_trust_changed", remote, map[string]any{"source_id": id, "email_verified_trusted": trusted})
 }
 
 // samlEmailTrusted reads the trust setting; a source without a row (created by an older release before the setting
@@ -85,6 +133,13 @@ func (s *Store) SetSAMLSourceEmailTrusted(ctx context.Context, actorID, id strin
 	}
 	if _, err = s.db.ExecContext(ctx, s.query(`INSERT INTO saml_source_options(source_id,email_trusted) VALUES($1,$2) ON CONFLICT(source_id) DO UPDATE SET email_trusted=excluded.email_trusted`), id, trusted); err != nil {
 		return err
+	}
+	// Verification is meaningless without trust, so withdrawing trust withdraws the opt-in with it.
+	if !trusted && src.EmailVerifiedTrusted {
+		if err = s.storeSAMLEmailVerifiedTrusted(ctx, id, false); err != nil {
+			return err
+		}
+		_ = s.Audit(ctx, actorID, "saml_source.email_verified_trust_changed", remote, map[string]any{"source_id": id, "email_verified_trusted": false})
 	}
 	return s.Audit(ctx, actorID, "saml_source.email_trust_changed", remote, map[string]any{"source_id": id, "email_trusted": trusted})
 }
@@ -115,6 +170,8 @@ func (s *Store) ListSAMLSources(ctx context.Context, activeOnly bool) ([]domain.
 	rows.Close()
 	for i := range out {
 		out[i].EmailTrusted = s.samlEmailTrusted(ctx, out[i].ID)
+		out[i].EmailVerifiedTrusted = out[i].EmailTrusted && s.samlEmailVerifiedTrusted(ctx, out[i].ID)
+		out[i].VerifiedAccounts = s.samlVerifiedAccounts(ctx, out[i].ID)
 	}
 	return out, nil
 }
@@ -127,6 +184,7 @@ func (s *Store) SAMLSource(ctx context.Context, id string) (domain.SAMLSource, e
 	}
 	if err == nil {
 		x.EmailTrusted = s.samlEmailTrusted(ctx, x.ID)
+		x.EmailVerifiedTrusted = x.EmailTrusted && s.samlEmailVerifiedTrusted(ctx, x.ID)
 	}
 	return x, err
 }
@@ -201,7 +259,8 @@ func samlClaims(src domain.SAMLSource, res saml.Result) (socialoidc.Claims, stri
 	}
 	// An assertion is signed by the provider the administrator chose, but that does not make every address it asserts a
 	// verified one (a directory may let people edit their own mail attribute). It counts as verified only for a source
-	// the administrator marked as authoritative for email.
+	// the administrator marked as authoritative for email. This claim feeds the allowed-domain check; recording the
+	// address as verified additionally needs src.EmailVerifiedTrusted (SAMLSourceSignIn).
 	c.EmailVerified = c.Email != "" && src.EmailTrusted
 	return c, res.NameID
 }
@@ -270,7 +329,9 @@ func (s *Store) SAMLSourceSignIn(ctx context.Context, src domain.SAMLSource, res
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO saml_identities(source_id,name_id,user_id,email,provisioned) VALUES($1,$2,$3,$4,true)`), src.ID, nameID, id, claims.Email); err != nil {
 		return domain.User{}, err
 	}
-	if claims.Email != "" && claims.EmailVerified {
+	// Only a source the administrator opted in for verification records the address as verified (RG-8); email_trusted
+	// alone only lets the address pass the domain check.
+	if claims.Email != "" && claims.EmailVerified && src.EmailVerifiedTrusted {
 		if err = s.recordVerifiedEmail(ctx, tx, id, claims.Email, "source:"+src.ID); err != nil {
 			return domain.User{}, err
 		}
