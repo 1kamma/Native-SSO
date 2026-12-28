@@ -156,3 +156,45 @@ func configuredProtection(connection *conn, source domain.LDAPSource, entry *lda
 	}
 	return false, nil
 }
+
+// protectedGroupReason says why the directory group at dn must not be written (members added or removed, or
+// groups nested into it), or "" when it may be. A group is protected when it is one of the source's protected
+// groups, lies beneath a protected DN, or carries the name of a well-known administrative group (the built-in
+// heuristic). Without this a write_groups admin could add themselves to a directory admin group.
+func protectedGroupReason(source domain.LDAPSource, dn string) string {
+	for _, root := range source.ProtectedDNs {
+		if dnWithin(dn, root) {
+			return "lies under a protected DN"
+		}
+	}
+	for _, group := range source.ProtectedGroups {
+		if dnEqual(dn, group) {
+			return "is a protected group"
+		}
+	}
+	if parsed, err := ldap.ParseDN(strings.TrimSpace(dn)); err == nil && len(parsed.RDNs) > 0 && len(parsed.RDNs[0].Attributes) > 0 {
+		if protectedGroupNames[strings.ToLower(strings.TrimSpace(parsed.RDNs[0].Attributes[0].Value))] {
+			return "has the name of a built-in administrative group"
+		}
+	}
+	return ""
+}
+
+// checkGroupWritable refuses a write to a protected directory group. what names the role of the group in the
+// message.
+func checkGroupWritable(source domain.LDAPSource, dn, what string) error {
+	if reason := protectedGroupReason(source, dn); reason != "" {
+		return fmt.Errorf("%s %s %s: change it in the directory", what, dn, reason)
+	}
+	return nil
+}
+
+// checkCreateAllowed refuses creating an entry at dn when it would lie under a protected DN.
+func checkCreateAllowed(source domain.LDAPSource, dn string) error {
+	for _, root := range source.ProtectedDNs {
+		if dnWithin(dn, root) {
+			return fmt.Errorf("cannot create %s: it would lie under the protected DN %s", dn, root)
+		}
+	}
+	return nil
+}

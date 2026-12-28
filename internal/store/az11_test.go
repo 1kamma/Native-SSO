@@ -103,3 +103,79 @@ func TestPersonalAPITokensEndWhenRightsOrCredentialsChange(t *testing.T) {
 		t.Errorf("service-account token revoked by a user change: %v", err)
 	}
 }
+
+// Deleting a role ends the personal tokens of everyone who held it, directly or through a (nested) group.
+func TestDeletingARoleRevokesHoldersTokens(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t, "az11role.db")
+	admin, _ := database.UserByUsername(ctx, "admin")
+	mk := func(name string) (string, string) {
+		t.Helper()
+		if err := database.CreateUser(ctx, admin.ID, name, name+"@example.com", name, "correct horse battery 9", ""); err != nil {
+			t.Fatal(err)
+		}
+		u, _ := database.UserByUsername(ctx, name)
+		_, token, err := database.CreateUserAPIToken(ctx, u.ID, "", time.Hour, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.ID, token
+	}
+	alive := func(token string) bool { _, _, err := database.UserByAPIToken(ctx, token); return err == nil }
+	if err := database.CreateRole(ctx, admin.ID, "Reader", "", []string{"groups.read"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	roles, _ := database.ListRoles(ctx)
+	roleID := roles[0].ID
+	for _, name := range []string{"Parent", "Child"} {
+		if err := database.CreateGroup(ctx, admin.ID, name, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := map[string]string{}
+	groups, _ := database.ListGroups(ctx)
+	for _, g := range groups {
+		ids[g.Name] = g.ID
+	}
+	if err := database.AddGroupChild(ctx, admin.ID, ids["Parent"], ids["Child"], ""); err != nil {
+		t.Fatal(err)
+	}
+	directID, direct := mk("dina")
+	viaID, via := mk("vera")
+	nestedID, nested := mk("nell")
+	_, other := mk("otto")
+	if err := database.AssignRole(ctx, admin.ID, roleID, "user", directID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.AddGroupMember(ctx, admin.ID, ids["Parent"], viaID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.AddGroupMember(ctx, admin.ID, ids["Child"], nestedID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.AssignRole(ctx, admin.ID, roleID, "group", ids["Parent"], ""); err != nil {
+		t.Fatal(err)
+	}
+	// Assigning the role and joining groups may itself end tokens; mint fresh ones now.
+	for id, token := range map[string]*string{directID: &direct, viaID: &via, nestedID: &nested} {
+		_, fresh, err := database.CreateUserAPIToken(ctx, id, "", time.Hour, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		*token = fresh
+	}
+	if !alive(direct) || !alive(via) || !alive(nested) {
+		t.Fatal("tokens dead before the role was deleted")
+	}
+	if err := database.DeleteRole(ctx, admin.ID, roleID, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, token := range map[string]string{"direct": direct, "group member": via, "nested group member": nested} {
+		if alive(token) {
+			t.Errorf("%s token survived deleting the role", name)
+		}
+	}
+	if !alive(other) {
+		t.Error("an unrelated user's token was revoked")
+	}
+}
