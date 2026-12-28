@@ -211,6 +211,10 @@ func (s *Store) DisableMFA(ctx context.Context, userID, code, remote string) err
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	// Tokens minted while the second factor was in force must not outlast it.
+	if err = s.revokeUserAPITokens(ctx, userID); err != nil {
+		return err
+	}
 	return s.Audit(ctx, userID, "mfa.disabled", remote, map[string]any{})
 }
 

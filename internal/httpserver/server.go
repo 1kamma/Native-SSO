@@ -444,6 +444,8 @@ type page struct {
 	SyncHolds                                                []store.LDAPSyncHold
 	CanManageUsers                                           bool
 	NewAPIToken                                              string
+	NewAPITokenShortened                                     bool
+	APITokenCapUntil                                         time.Time
 	NewAPITokenExpiry                                        time.Time
 	MyAPIPermissions                                         []string
 	Brand                                                    domain.Brand
