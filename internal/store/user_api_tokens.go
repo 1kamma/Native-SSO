@@ -114,3 +114,20 @@ func (s *Store) UserByAPIToken(ctx context.Context, token string) (domain.User, 
 	_, _ = s.db.ExecContext(ctx, s.query(`UPDATE user_api_tokens SET last_used_at=$1 WHERE id=$2 AND (last_used_at IS NULL OR last_used_at<$3)`), now, t.ID, now.Add(-time.Minute))
 	return user, t, nil
 }
+
+// revokeUserAPITokens ends every personal API token of one user. A token carries the rights its owner held when
+// it was minted, so a change that lowers those rights (MFA turned off, administrator rights lost) ends the tokens
+// rather than leaving them to come back to life if the rights are granted again.
+func (s *Store) revokeUserAPITokens(ctx context.Context, userID string) error {
+	_, err := s.db.ExecContext(ctx, s.query(`DELETE FROM user_api_tokens WHERE user_id=$1`), userID)
+	return err
+}
+
+// revokeGroupAPITokens ends the personal API tokens of everyone in a group, directly or through a nested child
+// group: the people whose rights a change to that group can lower.
+func (s *Store) revokeGroupAPITokens(ctx context.Context, groupID string) error {
+	_, err := s.db.ExecContext(ctx, s.query(`DELETE FROM user_api_tokens WHERE user_id IN (
+		WITH RECURSIVE eg(user_id,gid) AS (SELECT user_id,group_id FROM group_memberships UNION SELECT e.user_id,p.parent_group_id FROM group_parents p JOIN eg e ON p.child_group_id=e.gid)
+		SELECT user_id FROM eg WHERE gid=$1)`), groupID)
+	return err
+}
