@@ -207,15 +207,30 @@ native TLS configuration is implemented.
 
 ## Release binaries
 
-Push a signed `v*` tag. The release workflow tests the repository, builds with
-`CGO_ENABLED=0`, and publishes these assets:
+Push a signed `v*` tag. The release workflow tests the repository once, then
+cross-compiles with `CGO_ENABLED=0` for every platform below and publishes one
+binary per platform with a `.sha256` file next to it, plus a combined `SHA256SUMS`:
 
-```text
-nativesso-linux-amd64
-nativesso-linux-amd64.sha256
-nativesso-linux-arm64
-nativesso-linux-arm64.sha256
-```
+| OS | Architectures | Asset name |
+| --- | --- | --- |
+| Linux | amd64, arm64, arm (ARMv7), 386, riscv64, ppc64le, s390x, loong64 | `nativesso-linux-<arch>` |
+| FreeBSD | amd64, arm64, arm (ARMv7), 386 | `nativesso-freebsd-<arch>` |
+| OpenBSD | amd64, arm64 | `nativesso-openbsd-<arch>` |
+| NetBSD | amd64 | `nativesso-netbsd-amd64` |
+| macOS | arm64, amd64 | `nativesso-darwin-<arch>` |
+| Windows | amd64, arm64, 386 | `nativesso-windows-<arch>.exe` |
+
+Linux and the BSDs are the supported server platforms. macOS and Windows builds are
+for development, testing and small installs: there is no systemd there, and on Windows
+the maintenance lock and the updater lock do nothing, so do not run two maintenance
+commands against one database at once. Some platforms cannot be built at all because
+the pure-Go SQLite driver does not support them: AIX, DragonFly, illumos, Solaris,
+MIPS, big-endian PPC64, NetBSD on 386/arm/arm64, and OpenBSD on 386/arm/ppc64/riscv64.
+32-bit ARM is built for ARMv7 (Raspberry Pi 2 and later; not the Pi 1 or Zero).
+
+Signed update manifests are published for every platform when the release signing
+key is configured. CI cross-compiles every platform on each push, and
+`tools/check-release.sh` fails if the Makefile's `PLATFORMS` and the release matrix differ.
 
 No runtime archive or filesystem image is included.
 
@@ -226,7 +241,9 @@ make test
 NATIVESSO_TEST_POSTGRES_URL='postgres://nativesso:password@127.0.0.1/nativesso_test?sslmode=disable' make test-postgres
 make build VERSION=v0.1.0
 make build GOOS=linux GOARCH=arm64 OUTPUT=dist
-make release VERSION=v0.1.0
+make build-all VERSION=v0.1.0   # every platform, no tests
+make release VERSION=v0.1.0     # tests, every platform, SHA256SUMS
+make release-linux VERSION=v0.1.0  # linux/amd64 and linux/arm64 only
 ```
 
 ## Native LDAP/LDAPS server
