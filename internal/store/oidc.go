@@ -77,7 +77,7 @@ func (s *Store) CreateOIDCClient(ctx context.Context, actorID, name string, redi
 }
 
 func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false),sc.scopes FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id LEFT JOIN oidc_client_scopes sc ON sc.client_id=c.id ORDER BY lower(c.name)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false),sc.scopes,COALESCE(pp.allow_popup,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id LEFT JOIN oidc_client_scopes sc ON sc.client_id=c.id LEFT JOIN oidc_client_popup pp ON pp.client_id=c.id ORDER BY lower(c.name)`)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func (s *Store) ListOIDCClients(ctx context.Context) ([]domain.OIDCClient, error
 		var client domain.OIDCClient
 		var redirects []byte
 		var scopes sql.NullString
-		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent, &scopes); err != nil {
+		if err = rows.Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent, &scopes, &client.AllowPopupSignIn); err != nil {
 			return nil, err
 		}
 		client.ScopesRestricted, client.AllowedScopes = scopes.Valid, scopes.String
@@ -114,8 +114,8 @@ func (s *Store) OIDCClient(ctx context.Context, id string) (domain.OIDCClient, e
 	var client domain.OIDCClient
 	var redirects []byte
 	var scopes sql.NullString
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false),sc.scopes FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id LEFT JOIN oidc_client_scopes sc ON sc.client_id=c.id WHERE c.id=$1`), id).
-		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent, &scopes)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT c.id,c.name,c.redirect_uris,c.secret_hash IS NOT NULL,c.created_at,COALESCE(o.pkce_optional,false),COALESCE(cc.skip_consent,false),sc.scopes,COALESCE(pp.allow_popup,false) FROM oidc_clients c LEFT JOIN oidc_client_options o ON o.client_id=c.id LEFT JOIN oidc_client_consent cc ON cc.client_id=c.id LEFT JOIN oidc_client_scopes sc ON sc.client_id=c.id LEFT JOIN oidc_client_popup pp ON pp.client_id=c.id WHERE c.id=$1`), id).
+		Scan(&client.ID, &client.Name, &redirects, &client.Confidential, &client.CreatedAt, &client.PKCEOptional, &client.SkipConsent, &scopes, &client.AllowPopupSignIn)
 	if err != nil {
 		return domain.OIDCClient{}, err
 	}
@@ -183,6 +183,26 @@ func (s *Store) SetOIDCClientSkipConsent(ctx context.Context, actorID, id string
 	}
 	_ = s.Audit(ctx, actorID, "oidc.client_consent_changed", remote, map[string]any{"client_id": id, "skip_consent": skip})
 	return nil
+}
+
+// SetOIDCClientPopupSignIn lets the sign-in pages of one application be opened in a popup window that keeps its link to the opener
+// (Cross-Origin-Opener-Policy: unsafe-none on those pages only).
+func (s *Store) SetOIDCClientPopupSignIn(ctx context.Context, actorID, id string, allow bool, remote string) error {
+	if _, err := s.OIDCClient(ctx, id); err != nil {
+		return fmt.Errorf("application not found")
+	}
+	if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO oidc_client_popup(client_id,allow_popup) VALUES($1,$2) ON CONFLICT(client_id) DO UPDATE SET allow_popup=excluded.allow_popup`), id, allow); err != nil {
+		return err
+	}
+	_ = s.Audit(ctx, actorID, "oidc.client_popup_signin_changed", remote, map[string]any{"client_id": id, "allow_popup_signin": allow})
+	return nil
+}
+
+// OIDCClientAllowsPopup reports whether the application exists and allows its sign-in pages in a popup. Any error means false.
+func (s *Store) OIDCClientAllowsPopup(ctx context.Context, id string) bool {
+	var allow bool
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT p.allow_popup FROM oidc_client_popup p JOIN oidc_clients c ON c.id=p.client_id WHERE p.client_id=$1`), id).Scan(&allow)
+	return err == nil && allow
 }
 
 func (s *Store) AuthenticateOIDCClient(ctx context.Context, id, secret string) (domain.OIDCClient, error) {

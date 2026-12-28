@@ -749,6 +749,11 @@ func (fakeBackend) TouchSessionIdle(_ context.Context, _ string, _ int) (bool, e
 func (fakeBackend) SetOIDCClientSkipConsent(context.Context, string, string, bool, string) error {
 	return nil
 }
+func (fakeBackend) SetOIDCClientPopupSignIn(context.Context, string, string, bool, string) error {
+	return nil
+}
+func (fakeBackend) OIDCClientAllowsPopup(context.Context, string) bool { return false }
+func (fakeBackend) MFAChallengeNext(context.Context, string) string    { return "" }
 
 func TestRootRedirectsToLogin(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)

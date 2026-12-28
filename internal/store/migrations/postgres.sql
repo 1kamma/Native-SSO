@@ -735,3 +735,8 @@ CREATE TABLE IF NOT EXISTS saml_source_verified_trust (
     source_id TEXT PRIMARY KEY REFERENCES saml_sources(id) ON DELETE CASCADE, email_verified_trusted BOOLEAN NOT NULL DEFAULT false
 );
 INSERT INTO nativesso_schema(version) VALUES (73) ON CONFLICT (version) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS oidc_client_popup (
+    client_id TEXT PRIMARY KEY REFERENCES oidc_clients(id) ON DELETE CASCADE, allow_popup BOOLEAN NOT NULL DEFAULT false
+);
+INSERT INTO nativesso_schema(version) VALUES (74) ON CONFLICT (version) DO NOTHING;
