@@ -721,7 +721,7 @@ func (s *Store) CreateLDAPSource(ctx context.Context, actorID string, source dom
 	if err = tx.Commit(); err != nil {
 		return domain.LDAPSource{}, err
 	}
-	_ = s.Audit(ctx, actorID, "ldap_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups, "import_attributes": source.ImportAttributes})
+	_ = s.Audit(ctx, actorID, "ldap_source.created", remote, map[string]any{"source_id": id, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups, "import_attributes": source.ImportAttributes, "protected_dns": source.ProtectedDNs, "protected_groups": source.ProtectedGroups})
 	return source, nil
 }
 
@@ -776,7 +776,7 @@ func (s *Store) UpdateLDAPSource(ctx context.Context, actorID string, source dom
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups, "import_attributes": source.ImportAttributes})
+	return s.Audit(ctx, actorID, "ldap_source.updated", remote, map[string]any{"source_id": source.ID, "name": source.Name, "url": source.URL, "write_profile": source.WriteProfile, "password_write": source.PasswordWrite, "write_groups": source.WriteGroups, "create_users": source.Provision.CreateUsers, "create_groups": source.Provision.CreateGroups, "import_attributes": source.ImportAttributes, "protected_dns": source.ProtectedDNs, "protected_groups": source.ProtectedGroups})
 }
 
 // saveLDAPWriteback stores which changes are written back to the source's directory.
@@ -788,6 +788,9 @@ func (s *Store) saveLDAPWriteback(ctx context.Context, tx *sql.Tx, source domain
 		return err
 	}
 	if err := s.saveLDAPImportAttributes(ctx, tx, source); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.query(`INSERT INTO ldap_source_protection(source_id,protected_dns,protected_groups) VALUES($1,$2,$3) ON CONFLICT(source_id) DO UPDATE SET protected_dns=$2,protected_groups=$3`), source.ID, strings.Join(source.ProtectedDNs, "\n"), strings.Join(source.ProtectedGroups, "\n")); err != nil {
 		return err
 	}
 	return s.saveLDAPProvisioning(ctx, tx, source)
@@ -816,9 +819,25 @@ func (s *Store) loadLDAPProvisioning(ctx context.Context, source *domain.LDAPSou
 	if err = s.loadLDAPImportAttributes(ctx, source); err != nil {
 		return err
 	}
+	var dns, groups string
+	err = s.db.QueryRowContext(ctx, s.query(`SELECT protected_dns,protected_groups FROM ldap_source_protection WHERE source_id=$1`), source.ID).Scan(&dns, &groups)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	source.ProtectedDNs, source.ProtectedGroups = splitLines(dns), splitLines(groups)
 	mode, attr, err := s.ldapIdentity(ctx, s.db, source.ID)
 	source.IdentityMode, source.IdentityAttr = mode, attr
 	return err
+}
+
+func splitLines(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 func (s *Store) RecordLDAPSourceInspection(ctx context.Context, actorID, sourceID string, users, groups int, status, remote string) error {

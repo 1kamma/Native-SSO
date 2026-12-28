@@ -153,6 +153,11 @@ type LDAPSource struct {
 	// IdentityAttr is the unique ID attribute of the UUID mode: objectGUID on Active Directory, entryUUID on
 	// OpenLDAP, nsUniqueId on 389 Directory Server, ipaUniqueID on FreeIPA, or another that never changes.
 	IdentityAttr string
+	// ProtectedDNs and ProtectedGroups extend the built-in Active Directory heuristic that keeps write-back away
+	// from privileged entries. A DN matches itself and everything beneath it; a group DN protects its members,
+	// direct or through nested groups. Sign-in is not affected.
+	ProtectedDNs    []string
+	ProtectedGroups []string
 	// ImportAttributes are extra directory attributes copied to each user on
 	// synchronization, for release in OIDC claims and SAML attributes.
 	ImportAttributes []string

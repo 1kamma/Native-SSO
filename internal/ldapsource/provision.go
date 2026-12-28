@@ -797,7 +797,7 @@ func SetGroupMember(source domain.LDAPSource, groupDN, username string, add bool
 		return err
 	}
 	defer connection.Close()
-	userEntryDN, err := userDN(connection, source, username)
+	userEntryDN, err := writableUserDN(connection, source, username)
 	if err != nil {
 		return err
 	}

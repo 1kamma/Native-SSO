@@ -550,7 +550,15 @@ func ldapSourceFromForm(r *http.Request) (domain.LDAPSource, error) {
 	if err != nil {
 		return domain.LDAPSource{}, err
 	}
-	source := domain.LDAPSource{ImportAttributes: imports,
+	protectedDNs, err := ldapsource.ParseDNList(r.FormValue("protected_dns"))
+	if err != nil {
+		return domain.LDAPSource{}, fmt.Errorf("protected DNs: %w", err)
+	}
+	protectedGroups, err := ldapsource.ParseDNList(r.FormValue("protected_groups"))
+	if err != nil {
+		return domain.LDAPSource{}, fmt.Errorf("protected groups: %w", err)
+	}
+	source := domain.LDAPSource{ImportAttributes: imports, ProtectedDNs: protectedDNs, ProtectedGroups: protectedGroups,
 		Name: strings.TrimSpace(r.FormValue("name")), URL: strings.TrimSpace(r.FormValue("url")), StartTLS: r.FormValue("start_tls") == "true", Active: r.FormValue("active") == "true",
 		BaseDN: base, UserBaseDN: valueOr(r.FormValue("user_base_dn"), base), GroupBaseDN: valueOr(r.FormValue("group_base_dn"), base),
 		UserFilter: valueOr(r.FormValue("user_filter"), "(objectClass=inetOrgPerson)"), GroupFilter: valueOr(r.FormValue("group_filter"), "(objectClass=groupOfNames)"),

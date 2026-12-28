@@ -24,7 +24,8 @@
 * New applications require assignment or an explicit decision to open access. Review legacy applications separately.
 * **LDAP write-back** acts with the source's bind account. Its directory permissions set the real limit
   of what NativeSSO can change there: delegate only password reset and the profile attributes, only on
-  the users NativeSSO manages, never on privileged directory accounts. The same applies to the optional
+  the users NativeSSO manages, never on privileged directory accounts. Per-source protected DNs and groups (plus the built-in Active Directory check) additionally make
+  write-back refuse listed accounts. The same applies to the optional
   group-membership write-back and to creating users and groups in the directory, which also let anyone with
   `users.write` / `groups.write` add entries there; leave them off unless the bind account is confined.
 * A group designated as administrators grants full control to whoever can add members to it: directory or SCIM sources that feed such a group are part of your trusted base.
