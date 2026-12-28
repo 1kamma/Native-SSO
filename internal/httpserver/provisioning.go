@@ -139,8 +139,15 @@ func (h *handler) provisioningPreview(w http.ResponseWriter, r *http.Request) {
 		if err := h.requireUsersRead(r); err != nil {
 			return nil, "", err
 		}
+		start := time.Now()
+		if session, ok := currentSession(r); ok && !h.connectorAllow(session.User.ID) {
+			return nil, "", fmt.Errorf("too many connection tests; wait a moment")
+		}
 		plan, err := h.backend.PreviewAppSCIM(r.Context(), kind, id)
-		return &plan, "This is what the next synchronization would do. Nothing was sent.", err
+		if err != nil {
+			return nil, "", errors.New(h.connectorFailure(r, start, "provisioning.preview", "", err))
+		}
+		return &plan, "This is what the next synchronization would do. Nothing was sent.", nil
 	})
 }
 
@@ -149,8 +156,15 @@ func (h *handler) provisioningSync(w http.ResponseWriter, r *http.Request) {
 		if err := h.requireUsersRead(r); err != nil {
 			return nil, "", err
 		}
+		start := time.Now()
+		if session, ok := currentSession(r); ok && !h.connectorAllow(session.User.ID) {
+			return nil, "", fmt.Errorf("too many connection tests; wait a moment")
+		}
 		plan, err := h.backend.SyncAppSCIMNow(r.Context(), kind, id)
-		return &plan, "Synchronized.", err
+		if err != nil {
+			return nil, "", errors.New(h.connectorFailure(r, start, "provisioning.sync", "", err))
+		}
+		return &plan, "Synchronized.", nil
 	})
 }
 
