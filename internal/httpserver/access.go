@@ -98,6 +98,9 @@ type accessPanel struct {
 	Return     string
 	FreeGroups []domain.Group
 	FreeUsers  []domain.User
+	// LookupUsers and LookupGroups are set when the viewer lacks users.read or groups.read: that list is not shown,
+	// and subjects of that kind are added by exact name instead. ShowUserLinks says the viewer may open user pages.
+	LookupUsers, LookupGroups, ShowUserLinks bool
 	// Methods offers every sign-in method; MethodNames lists those accepted.
 	Methods     []methodOption
 	MethodNames []string
@@ -128,6 +131,10 @@ func (h *handler) attachAccess(r *http.Request, session domain.Session, returnTo
 	}
 	var users []domain.User
 	var groups []domain.Group
+	reach, err := h.subjectReach(r.Context(), session.User.ID)
+	if err != nil {
+		return err
+	}
 	methods, err := h.backend.SignInMethods(r.Context())
 	if err != nil {
 		return err
@@ -139,11 +146,15 @@ func (h *handler) attachAccess(r *http.Request, session domain.Session, returnTo
 		}
 		row := accessRow{AppAccess: access, CanChange: view.canChange(access.Kind, access.ID)}
 		panel := &accessPanel{Row: row, CSRF: session.CSRFToken, Return: returnTo, Methods: methodOptions(methods, access.Methods), MethodNames: methodLabels(methods, access.Methods)}
+		panel.ShowUserLinks = reach.users
 		if row.CanChange {
-			if users == nil {
+			panel.LookupUsers, panel.LookupGroups = !reach.users, !reach.groups
+			if reach.users && users == nil {
 				if users, err = h.backend.ListUsers(r.Context()); err != nil {
 					return err
 				}
+			}
+			if reach.groups && groups == nil {
 				if groups, err = h.backend.ListGroups(r.Context()); err != nil {
 					return err
 				}
@@ -167,6 +178,104 @@ func (h *handler) attachAccess(r *http.Request, session domain.Session, returnTo
 	}
 	return nil
 }
+
+// subjectReach says which directory lists the actor may see in full. Someone who administers one application
+// without users.read or groups.read sees only the subjects assigned to it and adds others by exact name.
+type subjectReach struct{ users, groups bool }
+
+func (h *handler) subjectReach(ctx context.Context, userID string) (subjectReach, error) {
+	var reach subjectReach
+	var err error
+	if reach.users, err = h.backend.HasPermission(ctx, userID, "users.read"); err != nil {
+		return reach, err
+	}
+	reach.groups, err = h.backend.HasPermission(ctx, userID, "groups.read")
+	return reach, err
+}
+
+// errNoSuchSubject is the one answer to every failed lookup, so it cannot tell a missing subject from a disabled one.
+var errNoSuchSubject = fmt.Errorf("no such user or group")
+
+// errLookupLimited is returned when the actor has used up the exact-name lookup allowance.
+var errLookupLimited = fmt.Errorf("too many lookups; wait a moment")
+
+// resolveSubject finds one user (by username) or group (by name) by exact, case-insensitive name. Disabled users
+// count as not found. Every lookup takes from the connector-style allowance so names cannot be swept.
+func (h *handler) resolveSubject(ctx context.Context, actorID, kind, name string) (string, error) {
+	if !h.connectorAllow(actorID) {
+		return "", errLookupLimited
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errNoSuchSubject
+	}
+	switch kind {
+	case "user":
+		users, err := h.backend.ListUsers(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, u := range users {
+			if u.Active && strings.EqualFold(u.Username, name) {
+				return u.ID, nil
+			}
+		}
+	case "group":
+		groups, err := h.backend.ListGroups(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, g := range groups {
+			if strings.EqualFold(g.Name, name) {
+				return g.ID, nil
+			}
+		}
+	}
+	return "", errNoSuchSubject
+}
+
+// assignedUsers returns the ids of the users who hold an application's assignments: those assigned directly and
+// the members of assigned groups, including members of nested child groups (the rule CheckAppAccess applies).
+func (h *handler) assignedUsers(ctx context.Context, access domain.AppAccess) (map[string]bool, error) {
+	result := map[string]bool{}
+	var byID map[string]domain.Group
+	for _, a := range access.Assignments {
+		if a.SubjectKind == "user" {
+			result[a.SubjectID] = true
+			continue
+		}
+		if byID == nil {
+			groups, err := h.backend.ListGroups(ctx)
+			if err != nil {
+				return nil, err
+			}
+			byID = map[string]domain.Group{}
+			for _, g := range groups {
+				byID[g.ID] = g
+			}
+		}
+		seen := map[string]bool{}
+		var walk func(id string)
+		walk = func(id string) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			for _, m := range byID[id].Members {
+				result[m.ID] = true
+			}
+			for _, c := range byID[id].Children {
+				walk(c.ID)
+			}
+		}
+		walk(a.SubjectID)
+	}
+	return result, nil
+}
+
+// errTestRefused is the single answer when someone without users.read tests access for a user who does not
+// already hold the application through its assignments. It does not say whether the user exists.
+const errTestRefused = "You can test access only for users who already have access to this application through its assignments."
 
 func kindLabel(kind string) string {
 	return map[string]string{domain.AppOIDC: "OIDC", domain.AppSAML: "SAML", domain.AppProxy: "Proxy"}[kind]
@@ -193,15 +302,22 @@ func (h *handler) accessPageData(r *http.Request, view accessView) (page, error)
 			rows = append(rows, accessRow{AppAccess: access, CanChange: view.canChange(access.Kind, access.ID)})
 		}
 	}
-	users, err := h.backend.ListUsers(r.Context())
+	reach, err := h.subjectReach(r.Context(), view.session.User.ID)
 	if err != nil {
 		return page{}, err
 	}
-	groups, err := h.backend.ListGroups(r.Context())
-	if err != nil {
-		return page{}, err
+	data := page{Title: "Test access", User: &view.session.User, CSRF: view.session.CSRFToken, AccessRows: rows, AccessUserLookup: !reach.users}
+	if reach.users {
+		if data.Users, err = h.backend.ListUsers(r.Context()); err != nil {
+			return page{}, err
+		}
 	}
-	return page{Title: "Test access", User: &view.session.User, CSRF: view.session.CSRFToken, AccessRows: rows, Users: users, Groups: groups}, nil
+	if reach.groups {
+		if data.Groups, err = h.backend.ListGroups(r.Context()); err != nil {
+			return page{}, err
+		}
+	}
+	return data, nil
 }
 
 func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
@@ -219,14 +335,39 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, err)
 		return
 	}
+	data.AccessTestUserName = r.URL.Query().Get("test_user")
 	// The access test is read-only, so it is a plain GET that can be bookmarked.
 	testUser, testApp := r.URL.Query().Get("test_user"), r.URL.Query().Get("test_app")
 	data.AccessTestUser, data.AccessTestApp = testUser, testApp
 	if testUser != "" && testApp != "" {
 		kind, id, _ := strings.Cut(testApp, ":")
+		var access domain.AppAccess
+		for _, row := range data.AccessRows {
+			if row.Kind == kind && row.ID == id {
+				access = row.AppAccess
+			}
+		}
+		mayReadUsers, permErr := h.backend.HasPermission(r.Context(), view.session.User.ID, "users.read")
+		if permErr != nil {
+			h.internalError(w, permErr)
+			return
+		}
+		var decision domain.AccessDecision
+		var checkErr error
+		run := true
 		if !view.canSee(kind, id) {
-			data.Error = "Choose an application you can see."
-		} else if decision, checkErr := h.backend.CheckAppAccess(r.Context(), testUser, kind, id); checkErr != nil {
+			data.Error, run = "Choose an application you can see.", false
+		} else if !mayReadUsers {
+			// Without users.read the tool works only for users who already hold the application through its
+			// assignments. The input is a username (or id); every miss gets the same answer.
+			testUser, run, data.Error = h.restrictedTestUser(r.Context(), view.session.User.ID, testUser, access)
+		}
+		if run {
+			decision, checkErr = h.backend.CheckAppAccess(r.Context(), testUser, kind, id)
+		}
+		if !run {
+			// the message is already set
+		} else if checkErr != nil {
 			data.Error = checkErr.Error()
 		} else {
 			data.AccessDecision = &decision
@@ -237,16 +378,17 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 			}
 			// Whether someone has enrolled a second factor is account information: it needs users.read, which
 			// administering one application does not include.
-			mayReadUsers, _ := h.backend.HasPermission(r.Context(), view.session.User.ID, "users.read")
 			if mayReadUsers {
 				if status, statusErr := h.backend.MFAStatus(r.Context(), testUser); statusErr == nil {
 					data.MFAStatus = status
 				}
 			}
-			for _, user := range data.Users {
-				if user.ID == testUser {
-					u := user
-					data.DetailUser = &u
+			if users, usersErr := h.backend.ListUsers(r.Context()); usersErr == nil {
+				for _, user := range users {
+					if user.ID == testUser {
+						u := user
+						data.DetailUser = &u
+					}
 				}
 			}
 			// The released data (email, groups, directory attributes) is account information too.
@@ -262,6 +404,33 @@ func (h *handler) accessPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.render(w, "access.html", data)
+}
+
+// restrictedTestUser resolves the user named in a test by someone without users.read and decides whether the test
+// may run. It returns the user id, whether to run, and the message when not.
+func (h *handler) restrictedTestUser(ctx context.Context, actorID, input string, access domain.AppAccess) (string, bool, string) {
+	if !h.connectorAllow(actorID) {
+		return "", false, errLookupLimited.Error()
+	}
+	users, err := h.backend.ListUsers(ctx)
+	if err != nil {
+		return "", false, errTestRefused
+	}
+	input = strings.TrimSpace(input)
+	id := ""
+	for _, u := range users {
+		if strings.EqualFold(u.Username, input) {
+			id = u.ID
+		}
+	}
+	if id == "" {
+		id = input // a bookmarked link carries the id
+	}
+	assigned, err := h.assignedUsers(ctx, access)
+	if err != nil || !assigned[id] {
+		return "", false, errTestRefused
+	}
+	return id, true, ""
 }
 
 // accessAction checks the caller may change the application named in the
@@ -312,9 +481,27 @@ func (h *handler) accessSettings(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) accessAssign(w http.ResponseWriter, r *http.Request) {
 	h.accessAction(w, r, "Assignment added", func(s domain.Session, kind, id string) error {
-		subjectKind, subjectID, _ := strings.Cut(r.FormValue("subject"), ":")
-		if subjectID == "" {
-			return fmt.Errorf("choose a user or a group")
+		var subjectKind, subjectID string
+		if name := strings.TrimSpace(r.FormValue("lookup_name")); name != "" {
+			// Add by exact name: the way to assign a subject whose list the actor may not browse.
+			subjectKind = r.FormValue("lookup_kind")
+			var err error
+			if subjectID, err = h.resolveSubject(r.Context(), s.User.ID, subjectKind, name); err != nil {
+				return err
+			}
+		} else {
+			subjectKind, subjectID, _ = strings.Cut(r.FormValue("subject"), ":")
+			if subjectID == "" {
+				return fmt.Errorf("choose a user or a group")
+			}
+			// An id cannot be used to reach a subject whose list the actor may not read.
+			reach, err := h.subjectReach(r.Context(), s.User.ID)
+			if err != nil {
+				return err
+			}
+			if (subjectKind == "user" && !reach.users) || (subjectKind == "group" && !reach.groups) {
+				return errNoSuchSubject
+			}
 		}
 		return h.backend.AddAppAssignment(r.Context(), s.User.ID, kind, id, subjectKind, subjectID, r.RemoteAddr)
 	})
