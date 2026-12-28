@@ -14,7 +14,12 @@ import (
 
 type directoryBackend struct {
 	snapshot domain.DirectorySnapshot
-	allowed  map[string]bool // userID -> may bind under the policy
+	allowed  map[string]bool   // userID -> may bind under the policy
+	versions map[string]string // userID -> credential version; nil means a constant one
+}
+
+func (b directoryBackend) LDAPCredentialVersion(_ context.Context, userID string) (string, error) {
+	return b.versions[userID], nil
 }
 
 func (b directoryBackend) LDAPBindAllowed(_ context.Context, userID, groupID string) (bool, error) {

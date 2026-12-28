@@ -29,6 +29,7 @@ func (fakeBackend) DirectorySnapshot(context.Context) (domain.DirectorySnapshot,
 	return domain.DirectorySnapshot{}, nil
 }
 func (fakeBackend) LDAPBindAllowed(context.Context, string, string) (bool, error)       { return true, nil }
+func (fakeBackend) LDAPCredentialVersion(context.Context, string) (string, error)       { return "v1", nil }
 func (fakeBackend) Audit(context.Context, string, string, string, map[string]any) error { return nil }
 
 func TestSimpleBind(t *testing.T) {

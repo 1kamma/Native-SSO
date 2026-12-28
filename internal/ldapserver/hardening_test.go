@@ -152,7 +152,7 @@ func TestSearchFailsForADisabledBoundUser(t *testing.T) {
 	message, _ := readElement(bufio.NewReader(bytes.NewReader(request)))
 	parts, _ := children(message.value)
 	var out bytes.Buffer
-	if err := s.search(t.Context(), &out, 9, parts[1], nil, "u1"); err != nil {
+	if err := s.search(t.Context(), &out, 9, parts[1], nil, "u1", ""); err != nil {
 		t.Fatal(err)
 	}
 	reply, _ := readElement(bufio.NewReader(&out))
