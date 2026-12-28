@@ -593,6 +593,8 @@ func (h *handler) manageApplication(w http.ResponseWriter, r *http.Request) {
 		err = h.backend.SetOIDCClientScopes(r.Context(), session.User.ID, id, r.Form["scope"], r.RemoteAddr)
 	case "consent":
 		err = h.backend.SetOIDCClientSkipConsent(r.Context(), session.User.ID, id, r.FormValue("skip_consent") == "true", r.RemoteAddr)
+	case "popup":
+		err = h.backend.SetOIDCClientPopupSignIn(r.Context(), session.User.ID, id, r.FormValue("allow_popup") == "true", r.RemoteAddr)
 	default:
 		err = fmt.Errorf("unknown action")
 	}

@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"nativesso/internal/ratelimit"
@@ -78,4 +79,49 @@ func securityHeadersFor(issuer string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// popupSignInCOOP relaxes Cross-Origin-Opener-Policy from same-origin to unsafe-none on the pages of the sign-in flow of an
+// application that opted in ("Allow sign-in in a popup window"). Some clients (HashiCorp Vault) open the sign-in in a popup
+// and poll window.closed; same-origin severs that link and they report the window as closed. Only the pages that serve the
+// flow are affected: /oauth2/authorize and the login, second-factor and step-up pages, and only when the application they
+// serve is known (client_id, or the return path of the sign-in, or the pending second-factor challenge) and has the flag.
+// Anything unknown or doubtful keeps same-origin.
+func (h *handler) popupSignInCOOP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id := h.signInClientID(r); id != "" && h.backend.OIDCClientAllowsPopup(r.Context(), id) {
+			w.Header().Set("Cross-Origin-Opener-Policy", "unsafe-none")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// signInClientID names the OIDC application the request's sign-in page serves, or "".
+func (h *handler) signInClientID(r *http.Request) string {
+	switch r.URL.Path {
+	case "/oauth2/authorize":
+		if r.Method == http.MethodPost {
+			return r.PostFormValue("client_id")
+		}
+		return r.URL.Query().Get("client_id")
+	case "/login", "/login/challenge", "/step-up", "/step-up/totp":
+		return authorizeClientID(r.FormValue("next"))
+	case "/login/mfa":
+		if c, err := r.Cookie("nativesso_mfa_challenge"); err == nil && c.Value != "" {
+			return authorizeClientID(h.backend.MFAChallengeNext(r.Context(), c.Value))
+		}
+	}
+	return ""
+}
+
+// authorizeClientID returns the client_id of a local /oauth2/authorize return path, and "" for any other value.
+func authorizeClientID(next string) string {
+	if !strings.HasPrefix(next, "/oauth2/authorize") || safeNext(next) == "" {
+		return ""
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Path != "/oauth2/authorize" {
+		return ""
+	}
+	return u.Query().Get("client_id")
 }

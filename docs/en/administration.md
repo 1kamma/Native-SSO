@@ -160,7 +160,7 @@ verifier sent for a code issued without a challenge is refused. Public clients a
 **Skip consent screen** can be enabled per application (under Manage, all client types) to bypass
 the user-facing authorization page for trusted first-party apps; authorization codes are then
 issued immediately without user interaction. When `prompt=consent` is passed the screen is still
-shown. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
+shown. **Allow sign-in in a popup window** (under Manage, off by default) is for software such as HashiCorp Vault that opens the sign-in in a popup and watches whether it closed; NativeSSO normally sends `Cross-Origin-Opener-Policy: same-origin`, which cuts that link. When on, `unsafe-none` is sent instead on the sign-in pages shown while signing in to that application (the authorization page, sign-in, second factor, step-up and consent), which weakens cross-origin window isolation for those pages only; every other page keeps `same-origin`. Tokens can be revoked at `/oauth2/revoke` (RFC 7009). Unsupported: request objects, implicit/hybrid flows, dynamic registration.
 
 ### SAML 2.0 applications (`/admin/applications`) and identity provider (`/admin/saml`) — `applications.read/write`
 Requires `NATIVESSO_SAML_ENABLED=true`. SAML service providers are listed on **Applications** next to

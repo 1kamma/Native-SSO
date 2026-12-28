@@ -353,6 +353,9 @@ type OIDCClient struct {
 	// SkipConsent bypasses the user-facing consent screen for trusted first-party
 	// applications. The authorization code is issued immediately.
 	SkipConsent bool
+	// AllowPopupSignIn sends Cross-Origin-Opener-Policy: unsafe-none on this application's sign-in pages so a cross-origin
+	// opener (e.g. Vault) can track the popup it opened. Off by default.
+	AllowPopupSignIn bool
 	// ScopesRestricted is true when the client has an allow-list (AllowedScopes). Clients created before the list
 	// existed have none and may ask for every scope the server supports.
 	ScopesRestricted bool

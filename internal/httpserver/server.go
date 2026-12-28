@@ -339,6 +339,9 @@ type Backend interface {
 	UserDirectoryAttributes(context.Context, string) ([]domain.DirectoryAttribute, error)
 	SetOIDCClientScopes(context.Context, string, string, []string, string) error
 	SetOIDCClientSkipConsent(context.Context, string, string, bool, string) error
+	SetOIDCClientPopupSignIn(context.Context, string, string, bool, string) error
+	OIDCClientAllowsPopup(context.Context, string) bool
+	MFAChallengeNext(context.Context, string) string
 }
 
 type handler struct {
@@ -707,7 +710,7 @@ func New(cfg config.Config, backend Backend) http.Handler {
 	h.mux.HandleFunc("GET /admin/session-settings", h.sessionSettingsGet)
 	h.mux.HandleFunc("POST /admin/session-settings", h.sessionSettingsSave)
 	setCSRFKey(cfg.EncryptionKey)
-	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(h.logRejected(securityHeadersFor(cfg.Issuer, h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h)))))))))
+	return hostCookies(cfg.Issuer, clientInfo(cfg.TrustedProxies, h.rateLimit(h.proxyIntercept(h.logRejected(securityHeadersFor(cfg.Issuer, h.popupSignInCOOP(h.withBrand(h.loadSession(h.enforceAuthenticationPolicies(h))))))))))
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
